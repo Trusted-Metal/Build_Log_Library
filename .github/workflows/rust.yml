@@ -8,6 +8,7 @@ name: Rust
 #                   and an ADVISORY leg on ubuntu-26.04 (it cannot fail the required check; see the matrix).
 #                   Each leg reports and checks the libhdf5 it linked (phase 1I).
 #   Feature matrix  the facade builds with each feature combination of BL-AR-07.
+#   Minimum Rust    the whole workspace tested on the Rust version that `rust-version` in Cargo.toml declares, read from there. Ubuntu only (see the job).
 #   Commit messages commitlint over the commits of the change.
 #   WebAssembly check (advisory) and Static libhdf5 (advisory) are not part of the required check: they show on the pull request but never block it.
 #   Release         after `Test`, on a push to `main` or `release` only (IP-26 phase 26I): a candidate or a stable version. A manual run is a dry run.
@@ -330,11 +331,56 @@ jobs:
       - name: Test the IO crate with libhdf5 compiled from source
         run: cargo test --locked -p build-log-io --features static-hdf5
 
+  # The minimum Rust version of the workspace. `rust-version` in the root Cargo.toml names the floor, and the resolver ("3") keeps the lock to versions that build on it
+  # when the lock changes; this job proves that the whole workspace builds AND tests on it. The version is READ from Cargo.toml, so raising the floor is one edit there.
+  # Ubuntu only: a Windows leg would need vcpkg for a near-duplicate. The Windows packages of the lock are covered by the resolver when it changes, and the Windows leg
+  # of Test runs the current compiler.
+  msrv:
+    name: Minimum Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the minimum Rust version from Cargo.toml
+        id: msrv
+        shell: bash
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::no rust-version in the workspace Cargo.toml"
+            exit 1
+          fi
+          echo "The workspace declares Rust $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # the IO crate's build script needs the HDF5 headers
+      - name: Install libhdf5
+        timeout-minutes: 5
+        run: sudo apt-get update && sudo apt-get install -y libhdf5-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+
+      # See the Lint job: a cached `target/` must not outlive the libhdf5 it was built against.
+      - name: Work out the libhdf5 cache key
+        id: hdf5-key
+        shell: bash
+        run: echo "key=libhdf5-$(dpkg-query -W -f='${Version}' libhdf5-dev | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ steps.hdf5-key.outputs.key }}
+
+      - name: Run the tests on the minimum Rust version
+        run: cargo test --locked --workspace
+
   # The required check (decision D01-5). A matrix renames its jobs, so the name the ruleset requires lives here, on one job that depends on all the
   # gating ones. It runs even when they fail, and a job that was skipped or cancelled counts as a failure: a skipped job tested nothing.
   required-check:
     name: Test
-    needs: [lint, test, test-bookworm, features, commitlint]
+    needs: [lint, test, test-bookworm, features, commitlint, msrv]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -347,6 +393,7 @@ jobs:
             test-bookworm=${{ needs.test-bookworm.result }}
             features=${{ needs.features.result }}
             commitlint=${{ needs.commitlint.result }}
+            msrv=${{ needs.msrv.result }}
         run: |
           bad=0
           if [ -z "$RESULTS" ]; then bad=1; fi
