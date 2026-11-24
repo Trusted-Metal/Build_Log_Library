@@ -69,7 +69,7 @@ pub struct StoredWidths {
 }
 
 /// The width of a stored type in bits: that of a number, and none for anything else.
-fn width_of(dtype: &ChannelDType) -> Option<u32> {
+pub(crate) fn width_of(dtype: &ChannelDType) -> Option<u32> {
     let ChannelDType::Numeric(number) = dtype else {
         return None;
     };
@@ -136,17 +136,17 @@ impl ZCalibration {
 }
 
 /// The file's origin of a named value of the snapshot, if the adapter recorded one.
-fn file_origin(parameters: Option<&LaserParameters>, name: &str) -> Option<Origin> {
+pub(crate) fn file_origin(parameters: Option<&LaserParameters>, name: &str) -> Option<Origin> {
     parameters.and_then(|p| p.origins.get(name).cloned())
 }
 
 /// A quantity read as the number Vision reads: the value, whatever unit the file states.
-fn number(quantity: &Option<Quantity>) -> Option<f64> {
+pub(crate) fn number(quantity: &Option<Quantity>) -> Option<f64> {
     quantity.as_ref().map(|q| q.value)
 }
 
 /// The user's value if there is one, else the file's, else absent.
-fn resolve<T: Copy>(
+pub(crate) fn resolve<T: Copy>(
     overridden: Option<T>,
     from_file: Option<T>,
     origin_of_file: impl FnOnce() -> Option<Origin>,

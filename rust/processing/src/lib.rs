@@ -10,9 +10,11 @@
 //!
 //! * [`calibration`]: **the Z calibration of a laser as the file and the user give it** (IP-27 phase 27D): the user's override over the file's value, each with its origin, and **an absent value
 //!   reported as absent**. There are no defaults here.
+//! * [`correction_inputs`]: **the inputs of the correction of X and Y for one laser** (IP-28 phase L3a): the request, the field sizes, offsets, rotation, bit resolutions and flips with the origin of each,
+//!   the narrower-dataset rule, the common resolution, and the typed reasons a laser cannot be corrected. **No call to the corrector yet.**
 //! * [`z_conversion`]: **the linear conversion of Z from bits to millimetres**, in Vision's order of operations, built from explicit numbers, with the reason when a series cannot be converted.
 //!   Only Z is built.
-//! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, shifted, corrected), so that a result can say which it is at (decision D27-21).
+//! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, corrected, shifted), so that a result can say which it is at (decision D27-21).
 //! * [`timing_offsets`]: **the scanner card's timing offsets of a laser** in seconds and in the shifter's convention (IP-27 phase 27F): what the format means (a bare number is native steps,
 //!   a text may carry a unit, the sign depends on the galvo protocol) is applied here, and **what the file does not say is reported and answered by the caller's explicit
 //!   [`TimingFallbacks`]**.
@@ -33,6 +35,7 @@
 pub mod beam;
 pub mod beam_units;
 pub mod calibration;
+pub mod correction_inputs;
 pub mod spot_size;
 pub mod spot_size_access;
 pub mod stage;
@@ -49,6 +52,11 @@ pub use beam_units::{
     AngleUnit, LengthUnit,
 };
 pub use calibration::{resolve_z_calibration, Resolved, StoredWidths, ZCalibration};
+pub use correction_inputs::{
+    resolve_correction_inputs, resolve_xy_calibration, AxisInputs, CalibrationProblem,
+    CorrectionAssumptions, CorrectionFinding, CorrectionInputs, CorrectionKind, CorrectionRequest,
+    CorrectionUnavailable, PositionStream, SeriesDepth, StoredXyWidths, XyCalibration,
+};
 pub use spot_size::{
     actual_defocus, commanded_defocus, compute_spot_size, propagate, spot_size_from_z, BeamShape,
     SpotKernelInput, SpotSeries, SpotSize, SpotSizeResult, SPOT_SIZE_ALGORITHM_VERSION,
