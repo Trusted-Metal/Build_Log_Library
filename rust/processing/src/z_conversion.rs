@@ -27,7 +27,8 @@
 //! refused, and checks the commanded series first; a caller that wants that builds the commanded converter, then the actual one, and takes the first refusal. A caller that wants to keep a
 //! laser's X and Y when its Z cannot be converted has the information to do so.
 //!
-//! **Only Z is built.** [`bits_to_mm`] takes the axis so that X and Y arrive with the physical stage without changing its shape (decision D27-3); for them it says it is not built.
+//! **Only Z is built here.** [`bits_to_mm`] takes the axis so that X and Y arrive with the physical stage without changing its shape (decision D27-3); for them it says it is not built. X and Y are
+//! converted inside the correction, after the rotation and the scaling to the common resolution, by [`crate::xy_correction`], which uses the same formula (the one copy, below).
 
 use std::fmt;
 
@@ -89,13 +90,13 @@ impl fmt::Display for ZRefusal {
 
 impl std::error::Error for ZRefusal {}
 
-/// The largest code of a resolution, `2^resolution - 1`, as a number. The resolution is `1..=32`.
-fn max_code(resolution: u32) -> f64 {
+/// The largest code of a resolution, `2^resolution - 1`, as a number. The resolution is `1..=32`. (Shared with [`crate::xy_correction`], so the library holds one copy of the arithmetic.)
+pub(crate) fn max_code(resolution: u32) -> f64 {
     ((1_u64 << resolution) - 1) as f64
 }
 
-/// The linear conversion, in Vision's order of operations.
-fn convert(code: f64, field_size_mm: f64, resolution: u32, offset_mm: f64) -> f64 {
+/// The linear conversion, in Vision's order of operations. (Shared with [`crate::xy_correction`]: X and Y convert with the same formula as Z.)
+pub(crate) fn convert(code: f64, field_size_mm: f64, resolution: u32, offset_mm: f64) -> f64 {
     (code * field_size_mm / max_code(resolution)) - offset_mm
 }
 

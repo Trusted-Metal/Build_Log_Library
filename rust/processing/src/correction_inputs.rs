@@ -6,7 +6,7 @@
 //!
 //! # What is here, and what is not
 //!
-//! This is the **resolution of the inputs**, and **no call to the corrector**: the composition that turns codes into millimetres comes with L3b (Identity) and L3c (BitsGrid). Here the library
+//! This is the **resolution of the inputs**, and **no call to the corrector**: the composition that turns codes into millimetres is [`crate::xy_correction`] (L3b, Identity; L3c adds BitsGrid). Here the library
 //! gathers, for one laser, the scanner's field sizes, offsets and rotation, the bit resolution of each position series, the flips and the width at which each dataset is stored, each with its
 //! origin, and checks what the chosen kind needs.
 //!
@@ -26,6 +26,14 @@
 //! A series is converted at the width of its stored type when that is narrower than the calibrated resolution (the rule that Vision's reader applies to legacy files, decision D27-21): the
 //! result says so with [`CorrectionFinding::NarrowerDataset`]. **The common resolution of an axis** is the larger of the two streams' working resolutions, as the corrector's `StreamDepth::common_target`
 //! chooses it; it is worked out here, so that the library does not need the corrector to know it.
+//!
+//! # The stream that is not given (the mirror rule, IP-28 phase L3b)
+//!
+//! A caller may give codes for only one of the two streams ([`PositionStreams`], both by default). **The common resolution is then the resolution of the stream that is given**: the stream that
+//! is not given takes that stream's resolution on each axis, as Vision's reader does ("the placeholder stream must not drive the common-resolution upscale of the real one"), and the result says
+//! so with [`CorrectionFinding::AbsentStreamMirrored`]. Without the rule a 16-bit commanded stream read alone would be scaled up to the 20 bits that the calibration gives the actual stream. The
+//! difference is in the last bit of some millimetres only (scaling up and then converting is the same arithmetic as converting at the stream's own resolution, to rounding), which is why it is
+//! written to match: the vectors compare every bit. **A stream that is not given is not checked**: its calibrated resolution may be missing or out of range and nothing is refused for it.
 //!
 //! # What the checks are
 //!
@@ -85,21 +93,65 @@ pub enum PositionStream {
     Actual,
 }
 
-/// What the caller decides for a correction: **the kind it wants**. There is no request without it. (The grid's own meaning, its domain and axis order, joins it with the BitsGrid phase, L3c.)
+/// Which of a laser's two position streams the caller has codes for. **At least one is needed to correct anything.** The stream that is not given does not drive the common resolution of the
+/// ones that are (see the module documentation).
+// constructed-by: caller-options
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PositionStreams {
+    commanded: bool,
+    actual: bool,
+}
+
+impl PositionStreams {
+    pub fn new(commanded: bool, actual: bool) -> Self {
+        PositionStreams { commanded, actual }
+    }
+
+    /// Both streams: the default.
+    pub fn both() -> Self {
+        PositionStreams::new(true, true)
+    }
+
+    /// Whether the caller has codes for the stream.
+    pub fn has(&self, stream: PositionStream) -> bool {
+        match stream {
+            PositionStream::Commanded => self.commanded,
+            PositionStream::Actual => self.actual,
+        }
+    }
+}
+
+/// What the caller decides for a correction: **the kind it wants**, and which of the two position streams it gives codes for (both unless it says otherwise). There is no request without the
+/// kind. (The grid's own meaning, its domain and axis order, joins it with the BitsGrid phase, L3c.)
 // constructed-by: caller-options
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CorrectionAssumptions {
     kind: CorrectionKind,
+    streams: PositionStreams,
 }
 
 impl CorrectionAssumptions {
     pub fn new(kind: CorrectionKind) -> Self {
-        CorrectionAssumptions { kind }
+        CorrectionAssumptions {
+            kind,
+            streams: PositionStreams::both(),
+        }
+    }
+
+    /// The streams that the caller gives codes for.
+    pub fn with_streams(mut self, streams: PositionStreams) -> Self {
+        self.streams = streams;
+        self
     }
 
     /// The kind of correction asked for.
     pub fn kind(&self) -> CorrectionKind {
         self.kind
+    }
+
+    /// The streams that the caller gives codes for.
+    pub fn streams(&self) -> PositionStreams {
+        self.streams
     }
 }
 
@@ -377,11 +429,19 @@ pub enum CorrectionUnavailable {
     NotSupported(CorrectionKind),
     /// The numbers that the kind needs are missing or unusable.
     BadCalibration(CalibrationProblem),
+    /// The caller gives codes for neither stream, so there is nothing to correct (Vision refuses a laser with no position stream in the same way).
+    NoPositionStream,
 }
 
 impl fmt::Display for CorrectionUnavailable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            CorrectionUnavailable::NoPositionStream => {
+                write!(
+                    f,
+                    "no position stream is given, so there is nothing to correct"
+                )
+            }
             CorrectionUnavailable::NotSupported(kind) => {
                 write!(
                     f,
@@ -410,6 +470,9 @@ pub enum CorrectionFinding {
         stored: u32,
         calibrated: i64,
     },
+    /// The caller gives no codes for a stream, so it took the resolution of the other one on each axis, and the common resolution is that stream's own (the mirror rule, which Vision's reader
+    /// applies; see the module documentation).
+    AbsentStreamMirrored { absent: PositionStream },
 }
 
 /// The resolution of one position series: what the calibration says, what is stored, and the resolution it is converted at.
@@ -419,12 +482,18 @@ pub struct SeriesDepth {
     calibrated: Resolved<i64>,
     stored: Option<u32>,
     effective: u32,
+    mirrored: bool,
 }
 
 impl SeriesDepth {
-    /// The calibrated bit resolution, with its origin.
+    /// The calibrated bit resolution, with its origin. **For a stream that is not given** ([`SeriesDepth::mirrored`]) it is the other stream's.
     pub fn calibrated(&self) -> &Resolved<i64> {
         &self.calibrated
+    }
+
+    /// Whether the caller gives no codes for this stream, so that its resolution is the other stream's (the mirror rule).
+    pub fn mirrored(&self) -> bool {
+        self.mirrored
     }
 
     /// The width of the stored type, if the laser has the channel.
@@ -581,7 +650,35 @@ fn series_depth(
         calibrated: calibrated.clone(),
         stored,
         effective,
+        mirrored: false,
     })
+}
+
+/// The two streams of one axis, and the mirror rule: a stream that is not given takes the resolution of the one that is.
+fn stream_pair(
+    commanded: Option<SeriesDepth>,
+    actual: Option<SeriesDepth>,
+    axis: Axis,
+    widths: &StoredXyWidths,
+) -> Result<(SeriesDepth, SeriesDepth), CorrectionUnavailable> {
+    let mirror = |stream: PositionStream, real: &SeriesDepth| SeriesDepth {
+        calibrated: real.calibrated.clone(),
+        stored: widths.width(stream, axis),
+        effective: real.effective,
+        mirrored: true,
+    };
+    match (commanded, actual) {
+        (Some(c), Some(a)) => Ok((c, a)),
+        (Some(c), None) => {
+            let a = mirror(PositionStream::Actual, &c);
+            Ok((c, a))
+        }
+        (None, Some(a)) => {
+            let c = mirror(PositionStream::Commanded, &a);
+            Ok((c, a))
+        }
+        (None, None) => Err(CorrectionUnavailable::NoPositionStream),
+    }
 }
 
 /// The inputs of the correction of one laser for the kind the caller asked for: the numbers resolved, **checked in Vision's order** (the field sizes, the offsets, the rotation, then the bit
@@ -597,6 +694,11 @@ pub fn resolve_correction_inputs(
     if !kind.is_supported() {
         return Err(CorrectionUnavailable::NotSupported(kind));
     }
+    let streams = assumptions.streams();
+    // Vision refuses a laser with no position stream before it looks at the calibration
+    if !streams.has(PositionStream::Commanded) && !streams.has(PositionStream::Actual) {
+        return Err(CorrectionUnavailable::NoPositionStream);
+    }
     let identity = kind == CorrectionKind::Identity;
     let cal = resolve_xy_calibration(parameters, overrides);
 
@@ -607,9 +709,12 @@ pub fn resolve_correction_inputs(
     let offset_y = needed_number("scanner.offset_y", cal.offset_mm(Axis::Y), true)?;
     let rotation = needed_number("scanner.rotation", cal.rotation_deg(), identity)?;
 
-    // the bit resolutions, then the narrower-dataset rule and the common resolution
+    // the bit resolutions of the streams that are given, then the narrower-dataset rule; a stream that is not given is not looked at here
     let mut findings = Vec::new();
     let mut depth = |name: &'static str, stream: PositionStream, axis: Axis| {
+        if !streams.has(stream) {
+            return Ok(None);
+        }
         series_depth(
             name,
             cal.resolution(stream, axis),
@@ -618,6 +723,7 @@ pub fn resolve_correction_inputs(
             widths,
             &mut findings,
         )
+        .map(Some)
     };
     let commanded_x = depth(
         "galvo_x.commanded_bit_resolution",
@@ -639,6 +745,14 @@ pub fn resolve_correction_inputs(
         PositionStream::Actual,
         Axis::Y,
     )?;
+    // the mirror rule: the stream that is not given takes the other one's resolution, so the common resolution is the given stream's own
+    let (commanded_x, actual_x) = stream_pair(commanded_x, actual_x, Axis::X, widths)?;
+    let (commanded_y, actual_y) = stream_pair(commanded_y, actual_y, Axis::Y, widths)?;
+    for stream in [PositionStream::Commanded, PositionStream::Actual] {
+        if !streams.has(stream) {
+            findings.push(CorrectionFinding::AbsentStreamMirrored { absent: stream });
+        }
+    }
 
     let axis_inputs = |field: Option<Resolved<f64>>,
                        offset: Option<Resolved<f64>>,
@@ -1010,6 +1124,136 @@ mod tests {
             inputs.axis(Axis::X).map(AxisInputs::common_target),
             Some(16)
         );
+    }
+
+    #[test]
+    fn a_stream_that_is_not_given_takes_the_resolution_of_the_one_that_is_and_the_result_says_so() {
+        // the commanded stream is calibrated at 16 and the actual one at 20: both given, the common resolution is 20 and the commanded stream is scaled up
+        let mut p = march();
+        for galvo in [&mut p.galvo_x, &mut p.galvo_y] {
+            galvo.commanded_bit_resolution = Some(16);
+            galvo.actual_bit_resolution = Some(20);
+        }
+        let both =
+            resolve_correction_inputs(Some(&p), &widths(), &none(), &identity()).expect("ok");
+        assert_eq!(both.axis(Axis::X).map(AxisInputs::common_target), Some(20));
+        assert!(both.findings().is_empty());
+        // only the commanded stream is given: the actual one takes its 16 and the common resolution is 16, on both axes
+        let commanded_only = identity().with_streams(PositionStreams::new(true, false));
+        let inputs =
+            resolve_correction_inputs(Some(&p), &widths(), &none(), &commanded_only).expect("ok");
+        for axis in [Axis::X, Axis::Y] {
+            let a = inputs.axis(axis).expect("an axis");
+            assert_eq!(a.common_target(), 16);
+            assert!(!a.depth(PositionStream::Commanded).mirrored());
+            let actual = a.depth(PositionStream::Actual);
+            assert!(actual.mirrored());
+            // it holds the commanded stream's resolution, not the calibrated 20 that the file gives it
+            assert_eq!((actual.effective(), actual.calibrated().value()), (16, 16));
+        }
+        assert_eq!(
+            inputs.findings(),
+            [CorrectionFinding::AbsentStreamMirrored {
+                absent: PositionStream::Actual
+            }]
+        );
+        // and the other way round
+        let actual_only = identity().with_streams(PositionStreams::new(false, true));
+        let inputs =
+            resolve_correction_inputs(Some(&p), &widths(), &none(), &actual_only).expect("ok");
+        let x = inputs.axis(Axis::X).expect("X");
+        assert_eq!(x.common_target(), 20);
+        assert_eq!(x.depth(PositionStream::Commanded).effective(), 20);
+        assert!(x.depth(PositionStream::Commanded).mirrored());
+        assert_eq!(
+            inputs.findings(),
+            [CorrectionFinding::AbsentStreamMirrored {
+                absent: PositionStream::Commanded
+            }]
+        );
+    }
+
+    #[test]
+    fn a_stream_that_is_not_given_is_not_checked_and_the_narrower_rule_of_the_given_one_is_mirrored(
+    ) {
+        // the actual stream's calibration is missing on X and out of range on Y: nothing is refused when only the commanded stream is given
+        let mut p = march();
+        p.galvo_x.actual_bit_resolution = None;
+        p.galvo_y.actual_bit_resolution = Some(99);
+        let commanded_only = identity().with_streams(PositionStreams::new(true, false));
+        assert!(resolve_correction_inputs(Some(&p), &widths(), &none(), &commanded_only).is_ok());
+        // and the same values are refused when that stream is given, the missing one first (X is checked before Y)
+        assert_eq!(
+            problem(resolve_correction_inputs(
+                Some(&p),
+                &widths(),
+                &none(),
+                &identity()
+            )),
+            CalibrationProblem::Missing {
+                name: "galvo_x.actual_bit_resolution"
+            }
+        );
+        // a commanded stream stored narrower than its calibration is converted at its width, and the mirrored actual stream takes that width
+        let w = StoredXyWidths::new(Some(16), Some(16), Some(32), Some(32));
+        let inputs =
+            resolve_correction_inputs(Some(&march()), &w, &none(), &commanded_only).expect("ok");
+        let y = inputs.axis(Axis::Y).expect("Y");
+        assert_eq!(y.common_target(), 16);
+        assert_eq!(y.depth(PositionStream::Actual).effective(), 16);
+        // the mirrored stream keeps its own stored width, which says nothing about the codes it does not have
+        assert_eq!(y.depth(PositionStream::Actual).stored(), Some(32));
+        assert_eq!(inputs.findings().len(), 3, "{:?}", inputs.findings());
+        // the checks of the numbers do not depend on the streams
+        let ovr = none().with_field_size_x_mm(f64::NAN);
+        for streams in [
+            PositionStreams::new(true, false),
+            PositionStreams::new(false, true),
+        ] {
+            match resolve_correction_inputs(
+                Some(&march()),
+                &widths(),
+                &ovr,
+                &identity().with_streams(streams),
+            ) {
+                Err(CorrectionUnavailable::BadCalibration(CalibrationProblem::NotFinite {
+                    name,
+                    ..
+                })) => assert_eq!(name, "scanner.field_size_x"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn with_no_stream_there_is_nothing_to_correct_and_it_is_said_before_the_numbers_are_looked_at()
+    {
+        let nothing = identity().with_streams(PositionStreams::new(false, false));
+        // even a calibration that would be refused first is not looked at
+        let ovr = none().with_field_size_x_mm(f64::NAN);
+        for kind in [CorrectionKind::Identity, CorrectionKind::BitsGrid] {
+            let assumptions =
+                CorrectionAssumptions::new(kind).with_streams(PositionStreams::new(false, false));
+            assert_eq!(
+                resolve_correction_inputs(Some(&march()), &widths(), &ovr, &assumptions)
+                    .expect_err("nothing to correct"),
+                CorrectionUnavailable::NoPositionStream
+            );
+        }
+        assert_eq!(
+            CorrectionUnavailable::NoPositionStream.to_string(),
+            "no position stream is given, so there is nothing to correct"
+        );
+        // a kind that is not served is refused as before, whatever the streams are
+        let geometric =
+            CorrectionAssumptions::new(CorrectionKind::Geometric).with_streams(nothing.streams());
+        assert_eq!(
+            resolve_correction_inputs(Some(&march()), &widths(), &none(), &geometric)
+                .expect_err("not served"),
+            CorrectionUnavailable::NotSupported(CorrectionKind::Geometric)
+        );
+        assert!(PositionStreams::both().has(PositionStream::Commanded));
+        assert!(!PositionStreams::new(false, true).has(PositionStream::Commanded));
     }
 
     #[test]

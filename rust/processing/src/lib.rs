@@ -11,7 +11,9 @@
 //! * [`calibration`]: **the Z calibration of a laser as the file and the user give it** (IP-27 phase 27D): the user's override over the file's value, each with its origin, and **an absent value
 //!   reported as absent**. There are no defaults here.
 //! * [`correction_inputs`]: **the inputs of the correction of X and Y for one laser** (IP-28 phase L3a): the request, the field sizes, offsets, rotation, bit resolutions and flips with the origin of each,
-//!   the narrower-dataset rule, the common resolution, and the typed reasons a laser cannot be corrected. **No call to the corrector yet.**
+//!   the narrower-dataset rule, the common resolution (and the mirror rule for a stream that is not given), and the typed reasons a laser cannot be corrected.
+//! * [`xy_correction`]: **the correction of X and Y from codes to millimetres, Identity** (IP-28 phase L3b): Vision's rotation, scaling, conversion and flips in Vision's order, one stream at a time, built from
+//!   those inputs. BitsGrid arrives with L3c. **No call to the corrector yet:** the arithmetic is the library's own, held by the vectors.
 //! * [`z_conversion`]: **the linear conversion of Z from bits to millimetres**, in Vision's order of operations, built from explicit numbers, with the reason when a series cannot be converted.
 //!   Only Z is built.
 //! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, corrected, shifted), so that a result can say which it is at (decision D27-21).
@@ -41,6 +43,7 @@ pub mod spot_size_access;
 pub mod stage;
 pub mod time_shift;
 pub mod timing_offsets;
+pub mod xy_correction;
 pub mod z_conversion;
 
 pub use beam::{
@@ -55,7 +58,8 @@ pub use calibration::{resolve_z_calibration, Resolved, StoredWidths, ZCalibratio
 pub use correction_inputs::{
     resolve_correction_inputs, resolve_xy_calibration, AxisInputs, CalibrationProblem,
     CorrectionAssumptions, CorrectionFinding, CorrectionInputs, CorrectionKind, CorrectionRequest,
-    CorrectionUnavailable, PositionStream, SeriesDepth, StoredXyWidths, XyCalibration,
+    CorrectionUnavailable, PositionStream, PositionStreams, SeriesDepth, StoredXyWidths,
+    XyCalibration,
 };
 pub use spot_size::{
     actual_defocus, commanded_defocus, compute_spot_size, propagate, spot_size_from_z, BeamShape,
@@ -74,6 +78,7 @@ pub use timing_offsets::{
     OffsetReading, ParsedOffset, RecordedOffset, RecordedTiming, ResolvedOffset, TimingFallbacks,
     TimingResolution, UnknownUnitAs,
 };
+pub use xy_correction::{CorrectedXy, XyCorrection, XyRefusal};
 pub use z_conversion::{
     bits_to_mm, ZConverter, ZRefusal, ZSeries, MAX_BIT_RESOLUTION, MIN_BIT_RESOLUTION,
 };
