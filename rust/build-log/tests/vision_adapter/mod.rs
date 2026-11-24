@@ -11,13 +11,15 @@
 
 use build_log::testing::miniature_path;
 use build_log::{
-    open, Axis, BuildSource, ChannelKind, ColumnRequest, ErrorKind, LaserKey, LaserParameters,
-    LayerId, NativeIndex, Precision, Quantity, ReadContext, ReadSelection, StateRows,
-    ZCalibrationOverride,
+    open, Axis, BuildSource, ChannelKind, ColumnRequest, CorrectionOverride, ErrorKind, LaserKey,
+    LaserParameters, LayerId, NativeIndex, Precision, Quantity, ReadContext, ReadSelection,
+    StateRows, ZCalibrationOverride,
 };
 use build_log_conformance::vectors::{bits, digest_f64, head_and_tail, whole, Columns};
 use build_log_processing::{
-    resolve_z_calibration, Resolved, SpotSeries, StoredWidths, ZConverter, ZSeries,
+    resolve_correction_inputs, resolve_xy_calibration, resolve_z_calibration,
+    CorrectionAssumptions, CorrectionKind, PositionStream, PositionStreams, Resolved, SpotSeries,
+    StoredWidths, StoredXyWidths, XyCorrection, ZConverter, ZSeries,
 };
 
 use build_log::{Shared, TimingOverride};
@@ -216,6 +218,172 @@ pub fn kept_layer(
         });
     }
     KeptLayer {
+        layer_id: format!("Layer_{layer}"),
+        lasers,
+    }
+}
+
+// ---------------------------------------------------------------- the correction of X and Y, as Vision's reader applies it (IP-28 phase L3b)
+
+/// Vision's defaults for the X and Y calibration that neither the file nor the user gives (Vision's `CalibrationParams::default()`, and a rotation of 0 for a laser with no optical train).
+pub const VISION_FIELD_SIZE_XY_MM: f64 = 400.0;
+pub const VISION_OFFSET_XY_MM: f64 = 0.0;
+pub const VISION_ROTATION_DEG: f64 = 0.0;
+
+/// The user's override with Vision's defaults added where neither the user nor the file gives a value: **Vision's decision, made as the adapter of the correction will make it.** The library
+/// reports an absent value as absent, and a correction needs every value it uses, so the adapter gives them.
+pub fn vision_xy_override(
+    user: &CorrectionOverride,
+    parameters: Option<&LaserParameters>,
+) -> CorrectionOverride {
+    let cal = resolve_xy_calibration(parameters, user);
+    let mut o = user.clone();
+    if cal.field_size_mm(Axis::X).is_none() {
+        o = o.with_field_size_x_mm(VISION_FIELD_SIZE_XY_MM);
+    }
+    if cal.field_size_mm(Axis::Y).is_none() {
+        o = o.with_field_size_y_mm(VISION_FIELD_SIZE_XY_MM);
+    }
+    if cal.offset_mm(Axis::X).is_none() {
+        o = o.with_offset_x_mm(VISION_OFFSET_XY_MM);
+    }
+    if cal.offset_mm(Axis::Y).is_none() {
+        o = o.with_offset_y_mm(VISION_OFFSET_XY_MM);
+    }
+    if cal.rotation_deg().is_none() {
+        o = o.with_rotation_deg(VISION_ROTATION_DEG);
+    }
+    if cal.resolution(PositionStream::Commanded, Axis::X).is_none() {
+        o = o.with_commanded_bit_resolution_x(VISION_BIT_RESOLUTION);
+    }
+    if cal.resolution(PositionStream::Commanded, Axis::Y).is_none() {
+        o = o.with_commanded_bit_resolution_y(VISION_BIT_RESOLUTION);
+    }
+    if cal.resolution(PositionStream::Actual, Axis::X).is_none() {
+        o = o.with_actual_bit_resolution_x(VISION_BIT_RESOLUTION);
+    }
+    if cal.resolution(PositionStream::Actual, Axis::Y).is_none() {
+        o = o.with_actual_bit_resolution_y(VISION_BIT_RESOLUTION);
+    }
+    o
+}
+
+/// A laser that Vision keeps, with its X and Y in millimetres: all four series, `n` values each.
+pub struct KeptXyLaser {
+    /// The position of the laser in the layer's list.
+    pub index: usize,
+    /// How many rows Vision keeps: the shortest of the streams that were read.
+    pub n: usize,
+    pub commanded_x: Vec<f64>,
+    pub commanded_y: Vec<f64>,
+    pub actual_x: Vec<f64>,
+    pub actual_y: Vec<f64>,
+}
+
+pub struct KeptXyLayer {
+    pub layer_id: String,
+    pub lasers: Vec<KeptXyLaser>,
+}
+
+/// A miniature's layer corrected as Vision's reader does it with `CorrectionMode::None` (Identity): **a laser is kept when a stream that was asked for has its X and Y rows**, and `n` is the
+/// shortest of the streams that have rows; a stream that was not read is **NaN** in the answer and takes the other stream's resolution before the common resolution is chosen (the mirror rule,
+/// which the library applies from the streams it is told are given); **a laser whose correction is refused is dropped whole**. Vision's defaults fill what neither the file nor the user gives.
+pub fn kept_xy_layer(
+    miniature: &str,
+    position: usize,
+    selection: &ReadSelection,
+    asked: PositionStreams,
+    user: &CorrectionOverride,
+) -> KeptXyLayer {
+    let opened = open(miniature_path(miniature)).expect("the miniature opens");
+    let source = opened.source();
+    let layer = source.layers().expect("the layers")[position];
+    let detail = source.layer_meta(layer).expect("the layer");
+    let build = source.build().expect("the build");
+
+    let mut lasers = Vec::new();
+    for (index, found) in detail.lasers.iter().enumerate() {
+        let rows = match source.laser_rows(layer, &found.key, selection, &ReadContext::new()) {
+            Ok(rows) => rows,
+            Err(e) if matches!(e.kind(), ErrorKind::NotPresent { .. }) => continue,
+            Err(e) => panic!("laser {}: {e}", found.key.number),
+        };
+        let laser = Laser {
+            source,
+            layer,
+            key: found.key.clone(),
+            channels: found.channels.clone(),
+            rows,
+        };
+        // the streams that were asked for and have their X and Y rows are the ones that are read
+        let commanded_rows = asked
+            .has(PositionStream::Commanded)
+            .then(|| laser.stream(|axis| ChannelKind::CommandedPosition { axis }))
+            .flatten();
+        let actual_rows = asked
+            .has(PositionStream::Actual)
+            .then(|| laser.stream(|axis| ChannelKind::ActualPosition { axis }))
+            .flatten();
+        let Some(n) = [&commanded_rows, &actual_rows]
+            .into_iter()
+            .flatten()
+            .map(|(len, _)| *len)
+            .min()
+        else {
+            continue;
+        };
+        let present = PositionStreams::new(commanded_rows.is_some(), actual_rows.is_some());
+
+        let parameters = build.laser(&found.key).and_then(|l| l.parameters.as_ref());
+        let filled = vision_xy_override(user, parameters);
+        let assumptions =
+            CorrectionAssumptions::new(CorrectionKind::Identity).with_streams(present);
+        let widths = StoredXyWidths::of_channels(&found.channels);
+        // Vision's decision: a laser whose correction is refused is dropped
+        let Ok(inputs) = resolve_correction_inputs(parameters, &widths, &filled, &assumptions)
+        else {
+            continue;
+        };
+        let Ok(correction) = XyCorrection::new(inputs) else {
+            continue;
+        };
+
+        let codes = |kind: fn(Axis) -> ChannelKind, axis: Axis| -> Vec<f64> {
+            let (mut values, _) = laser.read(kind(axis)).expect("a stream that has rows");
+            values.truncate(n);
+            values
+        };
+        let corrected =
+            |is_present: bool, kind: fn(Axis) -> ChannelKind, stream: PositionStream| {
+                if !is_present {
+                    // the stream that was not read is NaN, as Vision overwrites its placeholder
+                    return (vec![f64::NAN; n], vec![f64::NAN; n]);
+                }
+                correction
+                    .correct(stream, &codes(kind, Axis::X), &codes(kind, Axis::Y))
+                    .expect("equal lengths")
+                    .into_parts()
+            };
+        let (commanded_x, commanded_y) = corrected(
+            present.has(PositionStream::Commanded),
+            |axis| ChannelKind::CommandedPosition { axis },
+            PositionStream::Commanded,
+        );
+        let (actual_x, actual_y) = corrected(
+            present.has(PositionStream::Actual),
+            |axis| ChannelKind::ActualPosition { axis },
+            PositionStream::Actual,
+        );
+        lasers.push(KeptXyLaser {
+            index,
+            n,
+            commanded_x,
+            commanded_y,
+            actual_x,
+            actual_y,
+        });
+    }
+    KeptXyLayer {
         layer_id: format!("Layer_{layer}"),
         lasers,
     }
