@@ -12,10 +12,11 @@ pub enum Stage {
     Raw,
     /// In physical units: bits converted to millimetres ([`crate::z_conversion`], phase 27D). Only Z is built.
     Physical,
+    /// Corrected with the correction grids (IP-28): **X and Y only**, since Z has no correction grid and goes from physical to shifted. **It comes before the time shift** (decision D27-31):
+    /// Vision corrects the codes at load and shifts the corrected millimetres, so the library does the same.
+    Corrected,
     /// Moved in time by the scanner card's timing offsets ([`crate::time_shift`], phase 27F).
     Shifted,
-    /// Corrected with the correction grids. Not built yet: it comes when the corrector is ported over.
-    Corrected,
 }
 
 impl Stage {
@@ -37,17 +38,17 @@ mod tests {
     #[test]
     fn the_stages_are_in_the_order_the_data_goes_through_them() {
         assert!(Stage::Raw < Stage::Physical);
-        assert!(Stage::Physical < Stage::Shifted);
-        assert!(Stage::Shifted < Stage::Corrected);
+        assert!(Stage::Physical < Stage::Corrected);
+        assert!(Stage::Corrected < Stage::Shifted);
         let names: Vec<&str> = [
             Stage::Raw,
             Stage::Physical,
-            Stage::Shifted,
             Stage::Corrected,
+            Stage::Shifted,
         ]
         .into_iter()
         .map(Stage::name)
         .collect();
-        assert_eq!(names, ["raw", "physical", "shifted", "corrected"]);
+        assert_eq!(names, ["raw", "physical", "corrected", "shifted"]);
     }
 }
