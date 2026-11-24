@@ -63,7 +63,7 @@ pub use grids::{CorrectionGrid, GridData, GridInterpretation, GridRequest, GridR
 pub use identity::{Availability, ByLayer, ChannelKey, LaserKey, LayerId, Presence};
 pub use image_regions::{ImageData, ImageRegion, ImageRequest};
 pub use meta::{BuildIdentity, BuildMeta, LaserLayerMeta, LaserMeta, LayerMeta};
-pub use overrides::{SpotSizeOverride, TimingOverride, ZCalibrationOverride};
+pub use overrides::{CorrectionOverride, SpotSizeOverride, TimingOverride, ZCalibrationOverride};
 pub use overview::{BuildOverview, LaserInLayer, LaserOverview, LayerDetail};
 pub use params::{
     Equation, EquationKind, GalvoParameters, GalvoProtocol, LaserParameters, LightSourceParameters,
