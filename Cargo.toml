@@ -1,5 +1,6 @@
 [workspace]
-resolver = "2"
+# "3" picks, for each dependency, the newest version that builds on the `rust-version` below, so adding a dependency (the corrector, IP-28 L1) or running `cargo update` cannot lift the lock above the minimum compiler. It changed no version in `Cargo.lock` when it was set (measured 2026-11-24).
+resolver = "3"
 members = ["rust/*"]
 
 [workspace.package]
