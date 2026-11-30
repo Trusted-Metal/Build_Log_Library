@@ -259,6 +259,85 @@ pub fn bench(a: &Args) -> Res<()> {
         "{}",
         json!({"what": "codec_whole_dataset", "plain_ms": t_plain * 1000.0, "encoded_ms": t_whole * 1000.0, "overhead_x": t_whole / t_plain})
     );
+
+    // The same reads through the library's column engine (`columns::read_column`, `ColumnReader`): what a consumer pays, with the
+    // block walk, the stored-type dispatch and (for `cached`) the decoded-block cache.
+    {
+        use build_log_io::columns::{read_column, ColumnReader, Located, Locator};
+        use build_log_model::{
+            ChannelKey, ColumnRange, ColumnRequest, Error, ErrorKind, LayerId, ReadContext,
+        };
+
+        struct Both(File);
+        impl Locator for Both {
+            fn version(&self) -> &str {
+                "18"
+            }
+            fn locate(&self, request: &ColumnRequest) -> Result<Located, Error> {
+                let name = request.channel.to_string();
+                self.0
+                    .dataset(name.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'))
+                    .map(Located::new)
+                    .map_err(|e| {
+                        Error::new(ErrorKind::Corrupt {
+                            detail: e.to_string(),
+                        })
+                    })
+            }
+        }
+        let request = |name: &str, range: std::ops::Range<usize>| {
+            ColumnRequest::new(LayerId(1), None, ChannelKey::new([name]))
+                .with_range(ColumnRange::Indices(range.start as u64..range.end as u64))
+        };
+        let locator = Both(File::open(&p)?);
+        let ctx = ReadContext::new();
+        for len in [1_000usize, 100_000, 1_000_000] {
+            if len > n / 2 {
+                continue;
+            }
+            let reps = 40usize;
+            let offsets: Vec<usize> = (0..reps)
+                .map(|i| (12_345 + i * ((n - len - 20_000) / reps)).min(n - len - 1))
+                .collect();
+            let time = |name: &str| -> Res<f64> {
+                let t = Instant::now();
+                for &o in &offsets {
+                    std::hint::black_box(read_column(&request(name, o..o + len), &locator, &ctx)?);
+                }
+                Ok(t.elapsed().as_secs_f64() * 1000.0 / reps as f64)
+            };
+            let (tp, te) = (time("plain")?, time("enc")?);
+            println!(
+                "{}",
+                json!({"what": "engine_ranged_read_ms", "samples": len, "plain_ms": tp, "encoded_ms": te, "overhead_x": te / tp})
+            );
+        }
+        let t = Instant::now();
+        let a = read_column(&request("plain", 0..n), &locator, &ctx)?;
+        let tp = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let b = read_column(&request("enc", 0..n), &locator, &ctx)?;
+        let te = t.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{}",
+            json!({"what": "engine_whole_dataset_ms", "plain_ms": tp, "encoded_ms": te, "overhead_x": te / tp, "equal": a == b})
+        );
+        // a block read twice through the cache is decoded once: first read (miss) against second read (hit)
+        let reader = ColumnReader::new(Both(File::open(&p)?));
+        let kept = ReadContext::new().with_cache_budget(256 << 20);
+        for name in ["plain", "enc"] {
+            let t = Instant::now();
+            reader.read(&request(name, 0..n), &kept)?;
+            let miss = t.elapsed().as_secs_f64() * 1000.0;
+            let t = Instant::now();
+            reader.read(&request(name, 0..n), &kept)?;
+            let hit = t.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "{}",
+                json!({"what": "engine_cached_whole_dataset_ms", "column": name, "first_read_ms": miss, "second_read_ms": hit})
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

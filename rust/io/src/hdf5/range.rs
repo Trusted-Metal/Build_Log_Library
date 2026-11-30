@@ -28,6 +28,7 @@ mod sealed {
     pub trait Sealed {}
     impl Sealed for i16 {}
     impl Sealed for i32 {}
+    impl Sealed for u32 {}
     impl Sealed for u64 {}
     impl Sealed for f32 {}
     impl Sealed for f64 {}
@@ -39,6 +40,8 @@ mod sealed {
 pub trait Element: H5Type + Copy + sealed::Sealed {}
 impl Element for i16 {}
 impl Element for i32 {}
+/// Only for reading the stored form of a coded column (`delta`); the engine has no `uint32` column.
+impl Element for u32 {}
 impl Element for u64 {}
 impl Element for f32 {}
 impl Element for f64 {}

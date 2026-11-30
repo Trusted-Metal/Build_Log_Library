@@ -23,6 +23,7 @@
 
 pub mod attr;
 pub mod dataset;
+pub mod delta;
 pub mod error;
 pub mod extra;
 pub mod file;
