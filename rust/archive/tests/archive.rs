@@ -615,6 +615,52 @@ fn a_damaged_directory_is_corrupt_and_a_zip_that_is_not_an_lbl_is_refused() {
 // ---------------------------------------------------------------- unsealing
 
 #[test]
+fn a_machine_configuration_sealed_under_a_folder_is_found_by_the_manifest_and_survives_an_unseal() {
+    let dir = TempDir::new("mcf-at");
+    let (path, _) = working_file(&dir, "build.lbl", 3, 60_000, 31);
+    let name = "machine_configuration/machine_config.h5";
+    let options = SealOptions::new()
+        .with_machine_config_at(name, MemberSource::Bytes(vec![7; 500]))
+        .with_member("logs/capture.log", MemberSource::Bytes(vec![1; 10]));
+    seal(&path, &options).unwrap();
+    let archive = FileArchive::open_path(&path).unwrap();
+    assert_eq!(archive.manifest().machine_config.as_deref(), Some(name));
+    assert_eq!(
+        archive.machine_config().map(|m| m.name.as_str()),
+        Some(name)
+    );
+    assert!(
+        archive.manifest().attachments.iter().all(|a| a != name),
+        "the machine configuration is not an attachment"
+    );
+    drop(archive);
+
+    // the folder name is checked like any member's, and may not collide with another member
+    for bad in ["/machine_config.h5", "a/../b.h5"] {
+        let refused = SealOptions::new().with_machine_config_at(bad, MemberSource::Bytes(vec![1]));
+        let (p, _) = working_file(&dir, "bad.lbl", 3, 60_000, 32);
+        assert!(matches!(
+            error_kind(seal(&p, &refused)),
+            ErrorKind::ValidationError { .. }
+        ));
+    }
+
+    let detached = unseal(&path, 1 << 30).unwrap();
+    seal(&path, &detached.to_options()).unwrap();
+    detached.finish().unwrap();
+    let archive = FileArchive::open_path(&path).unwrap();
+    assert_eq!(
+        archive.machine_config().map(|m| m.name.as_str()),
+        Some(name)
+    );
+    assert_eq!(
+        archive
+            .read_member(archive.machine_config().unwrap(), 1 << 20)
+            .unwrap(),
+        vec![7; 500]
+    );
+}
+#[test]
 fn unsealing_cuts_the_file_back_to_a_working_file_and_sealing_again_restores_every_other_member() {
     let dir = TempDir::new("unseal");
     let (path, bytes) = working_file(&dir, "build.lbl", 3, 120_000, 21);

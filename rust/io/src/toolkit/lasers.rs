@@ -34,8 +34,8 @@ use hdf5::{Dataset, Group};
 use super::content::{is_about_the_content, numeric_type};
 use super::values::optional_integer;
 use crate::hdf5::{
-    describe_shape, from_binding, keep_dataset_remainder, keep_group_remainder_named, keep_node,
-    keep_other_attributes, keep_other_nodes, Class,
+    delta, describe_shape, from_binding, keep_dataset_remainder, keep_group_remainder_named,
+    keep_node, keep_other_attributes, keep_other_nodes, Class,
 };
 
 fn corrupt(detail: String) -> Error {
@@ -67,7 +67,10 @@ pub struct LaserLayout {
     pub layer_prefix: &'static str,
     /// The prefix of a laser's group name, followed by the laser's number.
     pub laser_prefix: &'static str,
-    /// The channels, in the order that a laser's channels are listed.
+    /// `None` for a version whose layers hold the lasers (`layers_group/layer/laser/channels`). `Some(group)` for a version whose lasers hold the layers
+    /// (`group/laser/layers_group/layer/channels`): the group of the mount that holds the lasers.
+    pub lasers_group: Option<&'static str>,
+    /// The channels, in the order that a laser's channels are listed. A channel whose `group` is empty is a dataset of the laser's group in the layer itself.
     pub channels: Vec<ChannelSpec>,
     /// The attributes of a laser's group that hold its window: the start and the end, as written. A version with none says `None`.
     pub window: Option<(&'static str, &'static str)>,
@@ -89,6 +92,24 @@ impl LaserLayout {
             }
         }
         groups
+    }
+
+    /// The group that holds a laser's channels in a layer, for a request that names the layer and the laser. `None` if the file has no such group.
+    pub fn laser_group(&self, mount: &Group, layer: LayerId, laser: &LaserKey) -> Option<Group> {
+        let layer_name = format!("{}{}", self.layer_prefix, layer.0);
+        match self.lasers_group {
+            None => mount
+                .group(self.layers_group)
+                .and_then(|layers| layers.group(&layer_name))
+                .and_then(|layer| layer.group(&laser.key))
+                .ok(),
+            Some(lasers_group) => mount
+                .group(lasers_group)
+                .and_then(|lasers| lasers.group(&laser.key))
+                .and_then(|laser| laser.group(self.layers_group))
+                .and_then(|layers| layers.group(&layer_name))
+                .ok(),
+        }
     }
 }
 
@@ -112,12 +133,17 @@ fn laser_number_of(prefix: &str, name: &str) -> Result<Option<u32>, Error> {
 
 /// The dataset of a channel under a laser's group, or `None` if the laser has no such group or dataset in this layer.
 pub fn channel_dataset(laser: &Group, spec: &ChannelSpec) -> Result<Option<Dataset>, Error> {
-    if !laser.link_exists(spec.group) {
-        return Ok(None);
-    }
-    let group = laser
-        .group(spec.group)
-        .map_err(|e| corrupt(format!("`{}` is not a group: {e}", spec.group)))?;
+    // a channel with no group of its own is a dataset of the laser's group itself
+    let group = if spec.group.is_empty() {
+        laser.clone()
+    } else {
+        if !laser.link_exists(spec.group) {
+            return Ok(None);
+        }
+        laser
+            .group(spec.group)
+            .map_err(|e| corrupt(format!("`{}` is not a group: {e}", spec.group)))?
+    };
     if !group.link_exists(spec.dataset) {
         return Ok(None);
     }
@@ -135,14 +161,18 @@ struct Holder {
     names: Vec<String>,
 }
 
-/// The group of channels called `name` under a laser, or `None` if the laser has none.
+/// The group of channels called `name` under a laser, or `None` if the laser has none. An empty name is the laser's own group.
 fn open_holder(laser: &Group, name: &'static str) -> Result<Option<Holder>, Error> {
-    if !laser.link_exists(name) {
+    if !name.is_empty() && !laser.link_exists(name) {
         return Ok(None);
     }
-    let group = laser
-        .group(name)
-        .map_err(|e| corrupt(format!("`{name}` is not a group: {e}")))?;
+    let group = if name.is_empty() {
+        laser.clone()
+    } else {
+        laser
+            .group(name)
+            .map_err(|e| corrupt(format!("`{name}` is not a group: {e}")))?
+    };
     let names = group
         .member_names()
         .map_err(|e| from_binding("listing the members of a group", e))?;
@@ -198,6 +228,20 @@ fn channel_facts(dataset: &Dataset, spec: &ChannelSpec) -> Result<Facts, Error> 
                 )))
             }
         }
+    } else if delta::restart_of(dataset)?.is_some() {
+        // a column in the delta coding is stored as `uint32` and is the `int32` that a read gives (`hdf5::delta`, the engine's registered exception)
+        match descriptor.class {
+            Class::Integer {
+                bits: 32,
+                signed: false,
+                ..
+            } => ChannelDType::Numeric(build_log_model::NumericType::I32),
+            other => {
+                return Err(corrupt(format!(
+                    "a channel in the delta coding is stored as {other:?}, and it is stored as `uint32`"
+                )))
+            }
+        }
     } else {
         ChannelDType::Numeric(numeric_type(&descriptor.class)?)
     };
@@ -231,16 +275,16 @@ fn descriptor_for(spec: &ChannelSpec, dtype: ChannelDType) -> ChannelDescriptor 
 // ---------------------------------------------------------------- the lasers of a build
 
 /// The lasers of a build, collected layer by layer.
-pub struct Lasers {
+pub struct LaserCollector {
     mount: Group,
     layout: LaserLayout,
     lasers: BTreeMap<u32, LaserMeta>,
     periods: BTreeMap<u32, Option<Quantity>>,
 }
 
-impl Lasers {
+impl LaserCollector {
     pub fn new(mount: &Group, layout: LaserLayout) -> Self {
-        Lasers {
+        LaserCollector {
             mount: mount.clone(),
             layout,
             lasers: BTreeMap::new(),
@@ -286,15 +330,74 @@ impl Lasers {
             }
         }
         for (name, number) in &here {
-            self.know(name, *number)?;
-            let period = self.periods.get(number).cloned().flatten();
+            self.read_one(group, name, name, *number, group.group(name), layer)?;
+        }
+        Ok(here.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// The same for a version whose lasers hold the layers (`layout.lasers_group`): `lasers` is the group that holds the lasers, and the layer's channels are in each laser, in
+    /// the group that the layer is named for. A laser that has no group for this layer has no entry for it, which is "not recorded". What else a laser holds is not the layer's, and
+    /// the adapter keeps it. Returns nothing: no child of the layer's own is dealt with here.
+    pub fn read_layer_across(
+        &mut self,
+        lasers: &Group,
+        layer: &mut LayerMeta,
+    ) -> Result<(), Error> {
+        let names = lasers
+            .member_names()
+            .map_err(|e| from_binding("listing the lasers", e))?;
+        let layer_name = format!("{}{}", self.layout.layer_prefix, layer.id.0);
+        for name in &names {
+            let Some(number) = laser_number_of(self.layout.laser_prefix, name)? else {
+                continue;
+            };
+            let laser_group = lasers
+                .group(name)
+                .map_err(|e| corrupt(format!("`{name}` is not a group: {e}")))?;
+            if !laser_group.link_exists(self.layout.layers_group) {
+                continue;
+            }
+            let layers = laser_group.group(self.layout.layers_group).map_err(|e| {
+                corrupt(format!(
+                    "`{}` is not a group: {e}",
+                    self.layout.layers_group
+                ))
+            })?;
+            if !layers.link_exists(&layer_name) {
+                continue;
+            }
+            self.read_one(
+                &layers,
+                name,
+                &layer_name,
+                number,
+                layers.group(&layer_name),
+                layer,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// One laser in one layer: made known, read, and entered in the layer's lasers. `holder` is the group that holds the group of the laser's channels, `laser_name` is the name of
+    /// the laser's own group (its key), `group_name` is the name of the group that holds its channels in the layer, and `opened` is that group, opened.
+    fn read_one(
+        &mut self,
+        holder: &Group,
+        laser_name: &str,
+        group_name: &str,
+        number: u32,
+        opened: hdf5::Result<Group>,
+        layer: &mut LayerMeta,
+    ) -> Result<(), Error> {
+        {
+            self.know(laser_name, number)?;
+            let period = self.periods.get(&number).cloned().flatten();
             let laser = self
                 .lasers
-                .get_mut(number)
+                .get_mut(&number)
                 .expect("the laser was just made known");
-            let read = group
-                .group(name)
-                .map_err(|e| corrupt(format!("`{name}` is not a group: {e}")))
+            let read = opened
+                .map_err(|e| corrupt(format!("`{group_name}` is not a group: {e}")))
                 .and_then(|laser_group| {
                     read_laser_in_layer(
                         &laser_group,
@@ -310,7 +413,7 @@ impl Lasers {
                     // reported on itself: not recorded, with the reason, and what the group holds is kept
                     let mut entry = LaserLayerMeta::new(Presence::NotRecorded);
                     entry.origins.record("laser", Origin::not_read(&error));
-                    keep_node(group, name, &[], &mut layer.extra)?;
+                    keep_node(holder, group_name, &[], &mut layer.extra)?;
                     entry
                 }
                 Err(error) => return Err(error),
@@ -322,12 +425,12 @@ impl Lasers {
                 )));
             }
         }
-        Ok(here.into_iter().map(|(name, _)| name).collect())
+        Ok(())
     }
 
     /// Adds the lasers to the build, in numeric order, with their channels in the order of the layout.
     pub fn finish(self, build: &mut BuildMeta) {
-        let Lasers { layout, lasers, .. } = self;
+        let LaserCollector { layout, lasers, .. } = self;
         for (_, mut laser) in lasers {
             laser
                 .channels
@@ -337,10 +440,10 @@ impl Lasers {
     }
 
     /// What the lasers collected from the layer `layer` alone say of it (IP-26 phase 26K): for each laser recorded in the layer, in numeric order, its entry there and its
-    /// channels in the order of the layout, each with the layer alone in its presence. It is what [`Lasers::finish`] leaves in the build for that layer, without the merge
+    /// channels in the order of the layout, each with the layer alone in its presence. It is what [`LaserCollector::finish`] leaves in the build for that layer, without the merge
     /// of the layers.
     pub fn into_layer_parts(self, layer: LayerId) -> Vec<LaserInLayer> {
-        let Lasers { layout, lasers, .. } = self;
+        let LaserCollector { layout, lasers, .. } = self;
         lasers
             .into_values()
             .filter_map(|mut laser| {
@@ -440,16 +543,30 @@ fn read_laser_in_layer(
         keep_dataset_remainder(
             &dataset,
             &[],
-            &[spec.group.to_string(), spec.dataset.to_string()],
+            &[spec.group, spec.dataset]
+                .iter()
+                .filter(|part| !part.is_empty())
+                .map(|part| part.to_string())
+                .collect::<Vec<_>>(),
             &mut entry.extra,
         )?;
     }
 
-    // what else the group holds: its attributes, its children that are not the groups of channels, and what the groups of channels hold besides
-    // the channels
+    // what else the group holds: its attributes, its children that are not the groups of channels (or the channels that sit in the laser's own group), and what the groups
+    // of channels hold besides the channels
+    let mut dealt_with: Vec<&str> = group_names
+        .iter()
+        .copied()
+        .filter(|name| !name.is_empty())
+        .collect();
+    dealt_with.extend(
+        all.iter()
+            .filter(|spec| spec.group.is_empty())
+            .map(|spec| spec.dataset),
+    );
     keep_other_attributes(group, layout.typed_attributes, &mut entry.extra)?;
-    keep_other_nodes(group, &group_names, &[], &mut entry.extra)?;
-    for holder in holders.iter().flatten() {
+    keep_other_nodes(group, &dealt_with, &[], &mut entry.extra)?;
+    for holder in holders.iter().flatten().filter(|h| !h.name.is_empty()) {
         let typed: Vec<&str> = all
             .iter()
             .filter(|s| s.group == holder.name)

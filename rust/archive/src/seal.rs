@@ -58,6 +58,7 @@ pub struct SealMember {
 pub struct SealOptions {
     primary_name: String,
     machine_config: Option<MemberSource>,
+    machine_config_name: String,
     members: Vec<SealMember>,
     schema_version: Option<i64>,
     created_by: String,
@@ -84,6 +85,7 @@ impl Default for SealOptions {
         SealOptions {
             primary_name: DEFAULT_PRIMARY.to_string(),
             machine_config: None,
+            machine_config_name: MACHINE_CONFIG_MEMBER.to_string(),
             members: Vec::new(),
             schema_version: None,
             created_by: format!("build-log-archive/{}", env!("CARGO_PKG_VERSION")),
@@ -108,6 +110,14 @@ impl SealOptions {
     /// The machine configuration file, sealed in as `machine_config.h5` and named in the manifest. It is copied as it is, and never read by this library.
     pub fn with_machine_config(mut self, source: MemberSource) -> Self {
         self.machine_config = Some(source);
+        self
+    }
+
+    /// The machine configuration file, sealed in under `name` (`machine_configuration/machine_config.h5`) and named in the manifest. Everything else is as for
+    /// [`SealOptions::with_machine_config`]; the name follows the rules of any member's.
+    pub fn with_machine_config_at(mut self, name: impl Into<String>, source: MemberSource) -> Self {
+        self.machine_config = Some(source);
+        self.machine_config_name = name.into();
         self
     }
 
@@ -148,9 +158,14 @@ impl SealOptions {
         let mut violations = Vec::new();
         let mut seen: Vec<&str> = vec![MIMETYPE_MEMBER, MANIFEST_MEMBER, &self.primary_name];
         if self.machine_config.is_some() {
-            seen.push(MACHINE_CONFIG_MEMBER);
+            seen.push(&self.machine_config_name);
         }
         let names = std::iter::once(self.primary_name.as_str())
+            .chain(
+                self.machine_config
+                    .is_some()
+                    .then_some(self.machine_config_name.as_str()),
+            )
             .chain(self.members.iter().map(|m| m.name.as_str()));
         for name in names {
             if name.is_empty()
@@ -534,7 +549,7 @@ pub fn seal(path: &Path, options: &SealOptions) -> Result<SealReport, Error> {
         written.push(append_member(
             &mut file,
             &mut pos,
-            MACHINE_CONFIG_MEMBER,
+            &options.machine_config_name,
             source,
             options.zip64,
             stamp,
@@ -557,7 +572,7 @@ pub fn seal(path: &Path, options: &SealOptions) -> Result<SealReport, Error> {
         machine_config: options
             .machine_config
             .as_ref()
-            .map(|_| MACHINE_CONFIG_MEMBER.to_string()),
+            .map(|_| options.machine_config_name.clone()),
         schema_version: options.schema_version,
         attachments: options.members.iter().map(|m| m.name.clone()).collect(),
         created_by: Some(options.created_by.clone()),
@@ -648,7 +663,7 @@ pub fn pack(source: &Path, dest: &Path, options: &SealOptions) -> Result<SealRep
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detached {
     primary_name: String,
-    machine_config: bool,
+    machine_config: Option<String>,
     schema_version: Option<i64>,
     members: Vec<SealMember>,
     sidecar: PathBuf,
@@ -677,8 +692,9 @@ impl Detached {
         let mut options = SealOptions::new().with_primary_name(self.primary_name.clone());
         options.schema_version = self.schema_version;
         for member in &self.members {
-            if self.machine_config && member.name == MACHINE_CONFIG_MEMBER {
+            if self.machine_config.as_deref() == Some(member.name.as_str()) {
                 options.machine_config = Some(member.source.clone());
+                options.machine_config_name = member.name.clone();
             } else {
                 options.members.push(member.clone());
             }
@@ -704,7 +720,7 @@ impl Detached {
             .ok_or_else(|| corrupt(format!("`{}` is not an archive", sidecar.display())))?;
         let mut detached = Detached {
             primary_name: DEFAULT_PRIMARY.to_string(),
-            machine_config: false,
+            machine_config: None,
             schema_version: None,
             members: Vec::new(),
             sidecar: sidecar.clone(),
@@ -723,12 +739,16 @@ impl Detached {
             detached.primary_name = primary.clone();
         }
         detached.schema_version = manifest.schema_version;
+        let named = manifest
+            .machine_config
+            .clone()
+            .unwrap_or_else(|| MACHINE_CONFIG_MEMBER.to_string());
         for m in &listed {
             if m.name == MIMETYPE_MEMBER || m.name == MANIFEST_MEMBER {
                 continue;
             }
-            if m.name == MACHINE_CONFIG_MEMBER {
-                detached.machine_config = true;
+            if m.name == named {
+                detached.machine_config = Some(named.clone());
             }
             detached.members.push(SealMember {
                 name: m.name.clone(),
@@ -758,7 +778,7 @@ pub fn unseal(path: &Path, limit: u64) -> Result<Detached, Error> {
     }
     let mut detached = Detached {
         primary_name: primary.name.clone(),
-        machine_config: false,
+        machine_config: None,
         schema_version: archive.manifest().schema_version,
         members: Vec::new(),
         sidecar: sidecar.clone(),
@@ -778,9 +798,12 @@ pub fn unseal(path: &Path, limit: u64) -> Result<Detached, Error> {
             needed_bytes: needed,
         }));
     }
+    let machine_config_name = archive.machine_config().map(|m| m.name.clone());
     for member in &others {
         archive.verify(member)?;
-        detached.machine_config |= member.name == MACHINE_CONFIG_MEMBER;
+        if machine_config_name.as_deref() == Some(member.name.as_str()) {
+            detached.machine_config = machine_config_name.clone();
+        }
         detached.members.push(SealMember {
             name: member.name.clone(),
             source: MemberSource::Bytes(archive.read_member(member, limit)?),
@@ -827,9 +850,7 @@ pub fn unseal(path: &Path, limit: u64) -> Result<Detached, Error> {
     }
     let manifest = Manifest {
         primary: Some(detached.primary_name.clone()),
-        machine_config: detached
-            .machine_config
-            .then(|| MACHINE_CONFIG_MEMBER.to_string()),
+        machine_config: detached.machine_config.clone(),
         schema_version: detached.schema_version,
         attachments: detached.members.iter().map(|m| m.name.clone()).collect(),
         ..Manifest::default()
