@@ -11,6 +11,11 @@
 //!   working resolution is the larger of the two streams'), and the library cannot be put in that state, so there is nothing to compare.
 //! * **The depth of a case is given to the library as the resolutions of the two streams**: the stream that is corrected has the case's own resolution and the other stream has the working one, so
 //!   the common resolution is the case's.
+//! * **A rotation that is not a multiple of a right angle is compared within the platform's sine and cosine, not bit for bit.** Vision generated the vectors on Windows. Its C runtime gives
+//!   `sin(-45 degrees) = -0.7071067811865476`; glibc, on the Linux runners, gives the correctly rounded `-0.7071067811865475`, one unit in the last place less. The first Linux run of the CI
+//!   (2026-11-30) showed it: replaying the library's arithmetic with each sine reproduces Vision's bits and the runner's bits exactly, so the difference is the platform's and not the library's.
+//!   Vision on Linux would give the runner's values. The two cases at 33.3 and -45 degrees are compared per sample within [`allowance`]; **every other case, including the ones at 0, 90 and 180
+//!   degrees, stays bit for bit**, and the test names the cases it compares by the allowance so that no other one can join them unseen.
 //!
 //! The 25 cases on the miniatures are run by `rust/build-log/tests/xy_correction_vectors.rs`, because they need a file to be opened.
 
@@ -242,11 +247,83 @@ fn recorded_words(expected: &Columns) -> Vec<String> {
     }
 }
 
+// ---------------------------------------------------------------- what the platform's sine and cosine can change
+
+/// Whether a case rotates by an angle at which the platforms' sine and cosine may differ in the last bit: any rotation that is not a multiple of a right angle. No rotation, and the right angles,
+/// agree on both platforms tried (the cases at 90 and 180 degrees pass bit for bit on Windows and on Linux).
+fn rotation_depends_on_the_platform(inputs: &Value) -> bool {
+    let degrees = match exact_opt_f64(&inputs["override"], "scanner_rotation_deg") {
+        Some(user) => user,
+        None => exact_f64(inputs, "file_rotation_deg"),
+    };
+    degrees.is_finite()
+        && degrees.to_radians().abs() > f64::EPSILON
+        && (degrees / 90.0).fract() != 0.0
+}
+
+/// `2^res - 1`, the largest code of a `res`-bit axis.
+fn code_range(resolution: i64) -> f64 {
+    ((1_u64 << resolution) - 1) as f64
+}
+
+/// How far one converted value may move when the platform's sine and cosine each differ by one unit in the last place (a relative `f64::EPSILON` at most). The rotated code
+/// `x cos - y sin` then moves by at most `EPSILON * (|x| + |y|)`; the two products and the subtraction add rounding of the same order; four times that is allowed. `mm_per_code` takes it to
+/// millimetres, and four units in the last place of the result cover the conversion's own rounding. A rotation that is wrong by a real amount moves a value by orders of magnitude more.
+fn allowance(x_code: f64, y_code: f64, mm_per_code: f64, result: f64) -> f64 {
+    4.0 * f64::EPSILON * ((x_code.abs() + y_code.abs()) * mm_per_code + result.abs())
+}
+
+/// The places where the millimetres of a rotated case differ from Vision's by more than [`allowance`]. A value that is not finite on either side must be bit for bit the same.
+fn differences_beyond_the_platform(
+    label: &str,
+    inputs: &Value,
+    expected: &Columns,
+    actual: &Columns,
+) -> Vec<String> {
+    let (xs, ys) = (codes(&inputs["codes_x"]), codes(&inputs["codes_y"]));
+    let mut lines = Vec::new();
+    for (name, field_key, src_key) in [
+        ("x_mm", "field_size_x", "src_x"),
+        ("y_mm", "field_size_y", "src_y"),
+    ] {
+        let (Some(Col::F64(want)), Some(Col::F64(got)), Some(Col::F64(field))) =
+            (expected.get(name), actual.get(name), actual.get(field_key))
+        else {
+            lines.push(format!("{label}: {name}: not numbers on both sides"));
+            continue;
+        };
+        if want.len() != got.len() || want.len() != xs.len() || field.len() != 1 {
+            lines.push(format!(
+                "{label}: {name}: Vision recorded {} values and the library gave {}, for {} codes",
+                want.len(),
+                got.len(),
+                xs.len()
+            ));
+            continue;
+        }
+        // a stream that is scaled up to the working resolution is converted back by the same factor: millimetres per code of the stored resolution
+        let mm_per_code = f64::from_bits(field[0]).abs() / code_range(depth(inputs, src_key));
+        for (k, (&w, &g)) in want.iter().zip(got).enumerate() {
+            if w == g {
+                continue;
+            }
+            let (w, g) = (f64::from_bits(w), f64::from_bits(g));
+            let limit = allowance(xs[k], ys[k], mm_per_code, w.abs().max(g.abs()));
+            if !(w.is_finite() && g.is_finite() && (w - g).abs() <= limit) {
+                lines.push(format!(
+                    "{label}: {name}[{k}]: Vision recorded {w:e}, the library gave {g:e}; the platforms' sine and cosine allow {limit:e}"
+                ));
+            }
+        }
+    }
+    lines
+}
+
 #[test]
 fn the_pure_cases_of_the_vectors_pass_bit_for_bit() {
     let doc = load_vectors(CHUNK).expect("the vectors");
     let (mut compared, mut not_run) = (0, Vec::new());
-    let mut lines = Vec::new();
+    let (mut by_allowance, mut lines) = (Vec::new(), Vec::new());
     for case in pure_cases(&doc) {
         let label = case["case"].as_str().expect("case");
         let expected = expected_columns(case);
@@ -255,9 +332,21 @@ fn the_pure_cases_of_the_vectors_pass_bit_for_bit() {
             continue;
         };
         let exact_words = run.exact_words;
+        // a rotation that is not a right angle: its millimetres are compared within the platform's sine and cosine (see the header); every other column, and every other case, bit for bit
+        let by_the_platform = rotation_depends_on_the_platform(&case["inputs"]);
         lines.extend(differences(label, &expected, &run.columns, &|name| {
-            name == "unavailable" && !exact_words
+            (name == "unavailable" && !exact_words)
+                || (by_the_platform && (name == "x_mm" || name == "y_mm"))
         }));
+        if by_the_platform {
+            lines.extend(differences_beyond_the_platform(
+                label,
+                &case["inputs"],
+                &expected,
+                &run.columns,
+            ));
+            by_allowance.push(label.to_string());
+        }
         // a refusal whose words are not compared is still compared in its cause: Vision recorded a refusal, and a resolution of zero
         if !exact_words {
             let recorded = recorded_words(&expected);
@@ -281,6 +370,70 @@ fn the_pure_cases_of_the_vectors_pass_bit_for_bit() {
         "the one case that the library cannot be put in"
     );
     assert_eq!(compared, 22, "the file holds 23 pure cases, 22 of them run");
+    assert_eq!(
+        by_allowance,
+        [
+            "pure_the_files_rotation_33_3",
+            "pure_the_files_rotation_minus_45"
+        ],
+        "the cases compared within the platform's sine and cosine: these two, and no other"
+    );
+}
+
+/// The allowance, tried on the numbers of the first Linux run of the CI (2026-11-30): it accepts every value that glibc's sine gave for the -45 degree case, which is not Vision's last bit in 6 of
+/// 10 places of X and 5 of 10 of Y, and it refuses a value that is wrong by a real amount.
+#[test]
+fn the_allowance_accepts_what_linux_gave_and_refuses_a_value_that_is_wrong() {
+    let doc = load_vectors(CHUNK).expect("the vectors");
+    let case = pure_cases(&doc)
+        .into_iter()
+        .find(|c| c["case"] == "pure_the_files_rotation_minus_45")
+        .expect("the case");
+    let expected = expected_columns(case);
+    let on_linux_x: Vec<u64> = vec![
+        4635857824411949689,
+        4635857568164788127,
+        4635860500771192668,
+        4643978795125879494,
+        13861842639297628954,
+        4647710650663284998,
+        4647710679135191839,
+        4651271728527820365,
+        4635857653580516335,
+        4635857653580497135,
+    ];
+    let on_linux_y: Vec<u64> = vec![
+        13850679347051468316,
+        13850680599815369285,
+        13850668413839241678,
+        13850679802601977754,
+        13850680030377232486,
+        13850680030377232472,
+        13850679802601977749,
+        13854642230890150998,
+        13923586689051544158,
+        4700214450333305438,
+    ];
+    let mut actual = Columns::new();
+    actual.insert("field_size_x".into(), bits(&[600.0]));
+    actual.insert("field_size_y".into(), bits(&[600.0]));
+    actual.insert("x_mm".into(), Col::F64(on_linux_x.clone()));
+    actual.insert("y_mm".into(), Col::F64(on_linux_y));
+    // the runner's values really are not Vision's, or the test shows nothing
+    assert_ne!(expected["x_mm"], actual["x_mm"]);
+    assert_ne!(expected["y_mm"], actual["y_mm"]);
+    assert_eq!(
+        differences_beyond_the_platform("linux", &case["inputs"], &expected, &actual),
+        Vec::<String>::new()
+    );
+
+    // one value moved by a nanometre, a size that no rotation of the platform's sine and cosine can explain, is refused
+    let mut wrong = on_linux_x;
+    wrong[3] = (f64::from_bits(wrong[3]) + 1e-9).to_bits();
+    actual.insert("x_mm".into(), Col::F64(wrong));
+    let refused = differences_beyond_the_platform("wrong", &case["inputs"], &expected, &actual);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("x_mm[3]"), "{refused:?}");
 }
 
 #[test]
