@@ -81,8 +81,10 @@ jobs:
         with:
           key: ${{ steps.hdf5-key.outputs.key }}
 
+      # The workspace's members, not `--all`: `--all` also formats path dependencies, and the vendored corrector (vendor/tmscanfieldcorrector, IP-29 D29-22) is one. It is a verbatim
+      # copy of another repository's code, held to hashes, and never edited here, so it is not formatted here either.
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: cargo fmt -- --check
 
       - name: Run clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

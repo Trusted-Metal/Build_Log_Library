@@ -43,7 +43,7 @@ V18 is still being finalized by its owner. A test that asserts a fact about V18 
 cargo test --workspace                                 # everything that can run here
 cargo test --workspace -- --nocapture                  # and the reasons for the skips
 cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
+cargo fmt -- --check
 ```
 
 **On a machine without libhdf5**, add `--features build-log/static-hdf5` to each command that builds the workspace (`test`, `clippy`, `check`, `build`): the IO layer links libhdf5, and this feature compiles it from source (the first build takes a few minutes; see the README). Where libhdf5 is installed, drop the flag. The feature-matrix test passes the flag on to the combinations that include the IO layer when it is given.

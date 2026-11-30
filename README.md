@@ -41,7 +41,7 @@ The IO layer links the HDF5 library (libhdf5), so building needs one. **Minimum 
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
+cargo fmt -- --check
 ```
 
 To install libhdf5 as CI does: on Debian or Ubuntu, `sudo apt-get install libhdf5-dev pkg-config`. On Windows, `vcpkg install hdf5:x64-windows`, then set `HDF5_DIR` to `<vcpkg root>\installed\x64-windows` and put its `bin` folder on `PATH` so the DLLs are found.
@@ -52,7 +52,7 @@ To install libhdf5 as CI does: on Debian or Ubuntu, `sudo apt-get install libhdf
 cargo build --workspace --features build-log/static-hdf5
 cargo test --workspace --features build-log/static-hdf5
 cargo clippy --workspace --all-targets --features build-log/static-hdf5 -- -D warnings
-cargo fmt --all -- --check
+cargo fmt -- --check
 ```
 
 **On Windows, keep the path short.** CMake fails to detect the compiler when a path passes 260 characters, and this build's own folders add about 125 to the path of `target/`. Keep the checkout path under about 130 characters, or set `CARGO_TARGET_DIR` to a short folder.
