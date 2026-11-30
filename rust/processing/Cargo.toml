@@ -8,6 +8,9 @@ description = "The Processing layer of the Build Log Library: derived computatio
 
 [dependencies]
 build-log-model = { workspace = true }
+# The corrector's arithmetic and grid functions, called directly (IP-28 L2 and L3c). `default-features = false` is essential: the defaults add the C interface (all of the crate's `unsafe`) and
+# the ZIP loader. The copy is vendored (see vendor/README.md) and a guard test holds this line to it.
+tmscanfieldcorrector = { path = "../../vendor/tmscanfieldcorrector", default-features = false }
 
 [dev-dependencies]
 build-log-testkit = { workspace = true }

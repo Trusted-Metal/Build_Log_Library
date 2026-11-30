@@ -1,0 +1,10 @@
+# Written by vendor/refresh-corrector.sh. Do not edit by hand: the guard test (rust/testkit/tests/vendored_corrector.rs) holds the copy to this record and to the sums beside it.
+crate = "tmscanfieldcorrector"
+version = "0.1.0-rc.1"
+status = "provisional"
+repository = "https://github.com/Trusted-Metal/tmScanfieldCorrector"
+tag = ""
+snapshot_commit = ""
+tree = ""
+source_tag = ""
+source_commit = "d59f46b5a1b821281e491fb1da1051de3379e48e"
