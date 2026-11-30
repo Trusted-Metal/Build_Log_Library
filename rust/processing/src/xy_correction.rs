@@ -13,8 +13,9 @@
 //!
 //! 1. **Rotate the codes** by the scanner's rotation, about zero, if its angle in radians is larger than [`f64::EPSILON`]: `x' = x cos - y sin`, `y' = x sin + y cos`. This is done on the **raw codes**,
 //!    before the scaling and the offset, as Vision's pipeline does it.
-//! 2. **Scale up** to the axis's common resolution when the stream's own is lower: the codes of a `src`-bit axis are multiplied by `(2^target - 1) / (2^src - 1)`. A stream is never scaled down.
-//! 3. **Codes to millimetres**: `mm = code x field_size / (2^target - 1) - offset`, the formula of the Z conversion (one copy, [`crate::z_conversion`]).
+//! 2. **Scale up** to the axis's common resolution when the stream's own is lower: the codes of a `src`-bit axis are multiplied by `(2^target - 1) / (2^src - 1)`. A stream is never scaled down. This is
+//!    the corrector's `upscale_in_place`.
+//! 3. **Codes to millimetres**: `mm = code x field_size / (2^target - 1) - offset`, the corrector's `bits_to_mm`, which the Z conversion calls too ([`crate::z_conversion`]).
 //! 4. **Flip**: an axis that is flipped is negated, last, so the flip mirrors the result about zero (a `+0.0` becomes `-0.0`).
 //!
 //! The resolutions are the ones L3a worked out: the stream's own (narrower-dataset rule applied) and the axis's common resolution, which is that of the stream that is given when the other is not
@@ -34,7 +35,7 @@ use crate::correction_inputs::{
     CalibrationProblem, CorrectionInputs, CorrectionKind, CorrectionUnavailable, PositionStream,
 };
 use crate::stage::Stage;
-use crate::z_conversion::{convert, max_code};
+use tmscanfieldcorrector::bits::{bits_to_mm, upscale_in_place};
 
 /// Why the codes of a stream cannot be corrected.
 // open-domain: the refusals grow with the kinds that are served, and a consumer matches on the ones it knows
@@ -231,10 +232,10 @@ impl XyCorrection {
         upscale_in_place(y, depth.src_y, depth.target_y);
         // 3. codes to millimetres, the offset subtracted
         for v in x.iter_mut() {
-            *v = convert(*v, self.field_size_x_mm, depth.target_x, self.offset_x_mm);
+            *v = bits_to_mm(*v, self.field_size_x_mm, depth.target_x, self.offset_x_mm);
         }
         for v in y.iter_mut() {
-            *v = convert(*v, self.field_size_y_mm, depth.target_y, self.offset_y_mm);
+            *v = bits_to_mm(*v, self.field_size_y_mm, depth.target_y, self.offset_y_mm);
         }
         // 4. the flips, last
         flip_in_place(x, self.flip_x);
@@ -250,16 +251,6 @@ fn rotate_in_place(x: &mut [f64], y: &mut [f64], radians: f64) {
         let (xf, yf) = (*xv, *yv);
         *xv = xf * cos - yf * sin;
         *yv = xf * sin + yf * cos;
-    }
-}
-
-/// Multiplies the codes of a `src`-bit axis by the factor that brings them to `target` bits; a stream is only ever scaled up.
-fn upscale_in_place(codes: &mut [f64], src: u32, target: u32) {
-    if src > 0 && src < target {
-        let factor = max_code(target) / max_code(src);
-        for v in codes.iter_mut() {
-            *v *= factor;
-        }
     }
 }
 
