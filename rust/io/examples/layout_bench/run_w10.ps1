@@ -12,7 +12,9 @@ param(
     [string]$Results = "$env:TEMP\lb_results_w10",
     [int]$Runs = 40,
     [int]$SealRuns = 20,
-    [double]$SealBaseGb = 2
+    [double]$SealBaseGb = 2,
+    # store coordinates delta + zigzag encoded; the seal kill is skipped (the seal does not touch coordinate data)
+    [switch]$Encode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +36,8 @@ $configs = @(
     @{ Name = 'per_layer_flush';         Layout = 'per_layer';  Flush = 1; Tail = 0 }
 )
 foreach ($c in $configs) {
-    Invoke-Step "w10_$($c.Name)" @('kill-test', '--layout', $c.Layout, '--runs', $Runs, '--flush-layers', $c.Flush, '--tail-flush-layers', $c.Tail, '--layer-seconds', 3, '--dir', (Join-Path $env:TEMP "lb_kill_$($c.Name)"))
+    $extra = if ($Encode) { @('--encode') } else { @() }
+    Invoke-Step "w10_$($c.Name)" (@('kill-test', '--layout', $c.Layout, '--runs', $Runs, '--flush-layers', $c.Flush, '--tail-flush-layers', $c.Tail, '--layer-seconds', 3, '--dir', (Join-Path $env:TEMP "lb_kill_$($c.Name)")) + $extra)
 }
-Invoke-Step 'w10b_seal_kill' @('seal-kill', '--runs', $SealRuns, '--base-gb', $SealBaseGb, '--dir', (Join-Path $env:TEMP 'lb_sealkill'))
+if (-not $Encode) { Invoke-Step 'w10b_seal_kill' @('seal-kill', '--runs', $SealRuns, '--base-gb', $SealBaseGb, '--dir', (Join-Path $env:TEMP 'lb_sealkill')) }
 Write-Output "done: $Results"
