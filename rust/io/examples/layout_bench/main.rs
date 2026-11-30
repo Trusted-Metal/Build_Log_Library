@@ -339,6 +339,7 @@ fn write(a: &Args) -> Res<()> {
         gen_time += tg.elapsed();
 
         timed(&mut l_begin, || lay.core().begin_layer(layer))?;
+        lay.core().clock_sample(layer, start_ns);
         let mut next = 0usize;
         for b in 0..n.div_ceil(block) {
             let (lo, hi) = (b * block, ((b + 1) * block).min(n));
@@ -414,6 +415,7 @@ fn write(a: &Args) -> Res<()> {
     let write_elapsed = started.elapsed();
     let tf = Instant::now();
     let stages = lay.finish(layers)?;
+    lay.core().write_clock_offsets()?;
     let finish_s = tf.elapsed().as_secs_f64();
     let h5_calls_s: f64 = [&l_laser, &l_opc, &l_begin, &l_end, &l_flush]
         .iter()

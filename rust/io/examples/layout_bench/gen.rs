@@ -147,6 +147,21 @@ pub fn laser_layer(rng: &mut Rng, p: &LaserParams, laser: u32, layer: u32, n: us
 /// PLC do not share a hardware clock).
 pub const OPC_EPOCH_NS: u64 = 1_787_072_590_000_000_000;
 pub const LASER_EPOCH_US: i64 = 1_787_071_705_620_000;
+/// How fast the synthetic PLC clock runs ahead of the FPGA clock, in parts per million.
+pub const OPC_DRIFT_PPM: f64 = 50.0;
+/// Largest error, in either direction, of one clock-offset sample (the two clocks are sampled a moment apart).
+pub const CLOCK_SAMPLE_JITTER_NS: u64 = 5_000_000;
+
+/// The PLC clock reading for `rel_ns` nanoseconds into the build on the FPGA clock.
+pub fn opc_clock(rel_ns: u64) -> u64 {
+    OPC_EPOCH_NS + rel_ns + (rel_ns as f64 * OPC_DRIFT_PPM / 1e6) as u64
+}
+
+/// A deterministic error in -jitter..=jitter for the clock sample of `layer`.
+pub fn clock_sample_jitter(layer: u32) -> i64 {
+    let h = (layer as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
+    (h % (2 * CLOCK_SAMPLE_JITTER_NS + 1)) as i64 - CLOCK_SAMPLE_JITTER_NS as i64
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct OpcRec {
@@ -217,7 +232,7 @@ pub fn opcua_layer(
             if rng.unit() < 0.3 {
                 st.value[s] += (rng.unit() - 0.5) * 0.2;
             }
-            let mut ts = OPC_EPOCH_NS + arrival;
+            let mut ts = opc_clock(arrival);
             if rng.unit() < st.disorder {
                 ts = ts.saturating_sub(rng.next() % 2_000_000_000);
             }

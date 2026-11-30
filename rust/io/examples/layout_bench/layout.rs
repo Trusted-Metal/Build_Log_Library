@@ -12,7 +12,10 @@ use hdf5::types::VarLenUnicode;
 use hdf5::{Dataset, File, Group, H5Type};
 
 use crate::codec;
-use crate::gen::{sensor_names, LaserLayer, OpcRec, LASER_CHANNELS, LASER_EPOCH_US};
+use crate::gen::{
+    clock_sample_jitter, opc_clock, sensor_names, LaserLayer, OpcRec, LASER_CHANNELS,
+    LASER_EPOCH_US,
+};
 
 pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -172,6 +175,8 @@ pub struct Core {
     pub encode: bool,
     /// Time spent encoding, in nanoseconds (it is part of the laser block latency; reported separately).
     pub encode_ns: u64,
+    /// One sample per layer of both clocks at the layer start: (layer, FPGA ns, PLC ns). Written by `write_clock_offsets`.
+    clock_samples: Vec<(u32, u64, u64)>,
 }
 
 impl Core {
@@ -202,7 +207,29 @@ impl Core {
             rate_hz,
             encode: false,
             encode_ns: 0,
+            clock_samples: Vec::new(),
         })
+    }
+
+    /// Records both clocks at the start of `layer` (H3): the FPGA time, and the PLC time as sampled a moment apart, so with an
+    /// error of up to `CLOCK_SAMPLE_JITTER_NS`. `rel_ns` is the layer start on the FPGA clock, from the start of the build.
+    pub fn clock_sample(&mut self, layer: u32, rel_ns: u64) {
+        let fpga = LASER_EPOCH_US as u64 * 1000 + rel_ns;
+        let plc = (opc_clock(rel_ns) as i64 + clock_sample_jitter(layer)) as u64;
+        self.clock_samples.push((layer, fpga, plc));
+    }
+
+    /// `Build/Clock_Offsets`: the samples taken at the layer starts, for mapping between the two clock domains.
+    pub fn write_clock_offsets(&mut self) -> Res<()> {
+        let g = ensure_path(&self.file, "Build/Clock_Offsets")?;
+        let f = self.filters;
+        let layers: Vec<u32> = self.clock_samples.iter().map(|s| s.0).collect();
+        let fpga: Vec<u64> = self.clock_samples.iter().map(|s| s.1).collect();
+        let plc: Vec<u64> = self.clock_samples.iter().map(|s| s.2).collect();
+        make::<u32>(&g, "Layer", 1024, &f, layers.len(), false)?.write(&layers)?;
+        make::<u64>(&g, "Fpga_Ns", 1024, &f, fpga.len(), false)?.write(&fpga)?;
+        make::<u64>(&g, "Plc_Ns", 1024, &f, plc.len(), false)?.write(&plc)?;
+        Ok(())
     }
 
     pub fn begin_layer(&mut self, layer: u32) -> Res<()> {

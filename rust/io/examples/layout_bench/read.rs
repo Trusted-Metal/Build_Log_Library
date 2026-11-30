@@ -165,8 +165,183 @@ pub fn run(a: &Args) -> Res<()> {
             json!({"what": "R7_scan_one_channel_whole_build", "layers": layers, "bytes": bytes, "seconds": s, "mb_s": bytes as f64 / 1e6 / s})
         );
     }
+    // R8 (F29's acceptance test): one layer's sensor data found from timestamps. The layer's start and end come from the laser
+    // data, are mapped to the PLC clock through `Clock_Offsets`, widened by a margin, and read as a window across every sensor.
+    // It is compared with the machine's own layer label (the set a consumer would otherwise get from `Layer_Index`).
+    if cx.file.group("Build/Clock_Offsets").is_ok() {
+        let margin_ms: u64 = a.get("margin-ms", 50);
+        for (pos, l) in [
+            ("first", 1u32),
+            ("middle", (layers / 2).max(1)),
+            ("last", layers),
+        ] {
+            let (first, best, r) = runs(repeat, || by_time(&cx, l, lasers, margin_ms * 1_000_000))?;
+            let label_rows = label_rows(&cx, l)?;
+            println!(
+                "{}",
+                rec(
+                    "R8_layer_by_timestamps",
+                    json!({"layer": l, "at": pos, "margin_ms": margin_ms, "layout": layout, "label_rows": label_rows,
+                           "hits": r.1, "recall": ratio(r.1, label_rows), "precision": ratio(r.1, r.0)}),
+                    first,
+                    best,
+                    r.0
+                )
+            );
+        }
+        // How well the timestamp route reproduces the label, over layers spread across the build, for several margins.
+        let picks: Vec<u32> = (0..30u32)
+            .map(|k| 1 + k * layers.saturating_sub(1) / 29)
+            .collect();
+        for margin_ms in [0u64, 20, 250, 3000] {
+            let (mut rows, mut hits, mut label) = (0u64, 0u64, 0u64);
+            let t = Instant::now();
+            for &l in &picks {
+                let r = by_time(&cx, l, lasers, margin_ms * 1_000_000)?;
+                rows += r.0;
+                hits += r.1;
+                label += label_rows(&cx, l)?;
+            }
+            println!(
+                "{}",
+                json!({"what": "R8_accuracy_over_layers", "layers_checked": picks.len(), "margin_ms": margin_ms, "layout": layout,
+                       "rows_returned": rows, "label_rows": label, "hits": hits,
+                       "recall": ratio(hits, label), "precision": ratio(hits, rows), "total_s": t.elapsed().as_secs_f64()})
+            );
+        }
+    }
+
     let _ = LASER_CHANNELS;
     Ok(())
+}
+
+fn ratio(a: u64, b: u64) -> f64 {
+    if b == 0 {
+        1.0
+    } else {
+        (a as f64 / b as f64 * 10_000.0).round() / 10_000.0
+    }
+}
+
+/// Maps a time on the FPGA clock to the PLC clock by interpolating between the neighbouring clock samples (extrapolating with
+/// the last interval after the last sample).
+fn to_plc(fpga: &[u64], plc: &[u64], t: u64) -> u64 {
+    let n = fpga.len();
+    if n == 1 {
+        return plc[0] + t.saturating_sub(fpga[0]);
+    }
+    let k = fpga.partition_point(|&f| f <= t).clamp(1, n - 1);
+    let (f0, f1, p0, p1) = (
+        fpga[k - 1] as i128,
+        fpga[k] as i128,
+        plc[k - 1] as i128,
+        plc[k] as i128,
+    );
+    (p0 + (t as i128 - f0) * (p1 - p0) / (f1 - f0)).max(0) as u64
+}
+
+/// The timestamp route for one layer. Returns (rows returned, of which carry the layer's label).
+fn by_time(cx: &Ctx, layer: u32, lasers: u32, margin_ns: u64) -> Res<(u64, u64)> {
+    let (mut start, mut end) = (i64::MAX, i64::MIN);
+    for l in 1..=lasers {
+        let g = cx.file.group(&format!(
+            "Build/Lasers/Laser_{l}/Monitoring_Data/Layer_{layer}"
+        ))?;
+        start = start.min(g.attr("Start_Laser_Time")?.read_scalar::<i64>()?);
+        end = end.max(g.attr("End_Laser_Time")?.read_scalar::<i64>()?);
+    }
+    let co = cx.file.group("Build/Clock_Offsets")?;
+    let fpga = co.dataset("Fpga_Ns")?.read_raw::<u64>()?;
+    let plc = co.dataset("Plc_Ns")?.read_raw::<u64>()?;
+    let lo = to_plc(&fpga, &plc, start as u64 * 1000).saturating_sub(margin_ns);
+    let hi = to_plc(&fpga, &plc, end as u64 * 1000) + margin_ns;
+    window_counted(cx, lo, hi, layer)
+}
+
+/// Like `window`, and counts the rows that carry `layer`'s label.
+fn window_counted(cx: &Ctx, lo: u64, hi: u64, layer: u32) -> Res<(u64, u64)> {
+    let (mut rows, mut hits) = (0u64, 0u64);
+    if cx.build_wide {
+        for s in &cx.sensors {
+            let g = cx
+                .file
+                .group(&format!("Build/Sensors/{s}/Monitoring_Data"))?;
+            let ts = g.dataset("Source_Ts")?;
+            let n = ts.size();
+            let idx = g.dataset("Ts_Index")?.read_raw::<u64>()?;
+            let c0 = idx.partition_point(|&t| t < lo).saturating_sub(1);
+            let c1 = idx.partition_point(|&t| t <= hi);
+            let (a, b) = (c0 * cx.chunk, (c1 * cx.chunk).min(n));
+            if a >= b {
+                continue;
+            }
+            let win = ts.read_slice_1d::<u64, _>(a..b)?;
+            let i0 = a + win.iter().take_while(|&&t| t < lo).count();
+            let i1 = a + win.iter().take_while(|&&t| t <= hi).count();
+            if i1 > i0 {
+                let _ = g.dataset("Value")?.read_slice_1d::<f64, _>(i0..i1)?;
+                let lab = g.dataset("Layer")?.read_slice_1d::<u32, _>(i0..i1)?;
+                rows += lab.len() as u64;
+                hits += lab.iter().filter(|&&x| x == layer).count() as u64;
+            }
+        }
+    } else {
+        let g = cx.file.group("Build/Layer_Time_Index")?;
+        let ls = g.dataset("Layer")?.read_raw::<u64>()?;
+        let mn = g.dataset("Min_Ts")?.read_raw::<u64>()?;
+        let mx = g.dataset("Max_Ts")?.read_raw::<u64>()?;
+        for k in 0..ls.len() {
+            if mx[k] < lo || mn[k] > hi {
+                continue;
+            }
+            for s in &cx.sensors {
+                let Ok(g) = cx.file.group(&format!(
+                    "Build/Sensors/{s}/Monitoring_Data/Layer_{}",
+                    ls[k]
+                )) else {
+                    continue;
+                };
+                let ts = g.dataset("Source_Ts")?.read_raw::<u64>()?;
+                let i0 = ts.partition_point(|&t| t < lo);
+                let i1 = ts.partition_point(|&t| t <= hi);
+                if i1 > i0 {
+                    let n = g.dataset("Value")?.read_slice_1d::<f64, _>(i0..i1)?.len() as u64;
+                    rows += n;
+                    if ls[k] == layer as u64 {
+                        hits += n;
+                    }
+                }
+            }
+        }
+    }
+    Ok((rows, hits))
+}
+
+/// How many rows the machine's label puts in `layer`, across all sensors.
+fn label_rows(cx: &Ctx, layer: u32) -> Res<u64> {
+    let mut rows = 0u64;
+    for s in &cx.sensors {
+        if cx.build_wide {
+            let li = cx.file.group(&format!("Build/Sensors/{s}/Layer_Index"))?;
+            let layers = li.dataset("Layer")?.read_raw::<u32>()?;
+            let Some(k) = layers.iter().position(|&x| x == layer) else {
+                continue;
+            };
+            let first = li.dataset("First_Row")?.read_raw::<u64>()?[k] as usize;
+            let last = li.dataset("Last_Row")?.read_raw::<u64>()?[k] as usize;
+            let lab = cx
+                .file
+                .dataset(&format!("Build/Sensors/{s}/Monitoring_Data/Layer"))?
+                .read_slice_1d::<u32, _>(first..=last)?;
+            rows += lab.iter().filter(|&&x| x == layer).count() as u64;
+        } else if let Ok(g) = cx
+            .file
+            .group(&format!("Build/Sensors/{s}/Monitoring_Data/Layer_{layer}"))
+        {
+            rows += g.dataset("Source_Ts")?.size() as u64;
+        }
+    }
+    Ok(rows)
 }
 
 fn span(cx: &Ctx) -> Res<(u64, u64)> {
