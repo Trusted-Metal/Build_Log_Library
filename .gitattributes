@@ -14,3 +14,9 @@ testdata/SHA256SUMS text eol=lf
 
 # The vectors of the stage packages (IP-27) are text that is held to a hash, so they are kept LF on every platform, like the sums file beside them.
 testdata/vectors/* text eol=lf
+
+# The vendored corrector (IP-29 decision D29-22) is a verbatim copy held to the hashes beside it, so no platform may convert a line ending in it. The two files that
+# describe it are read by `sha256sum -c` and by the guard test, and are kept LF for the same reason.
+vendor/tmscanfieldcorrector/** text eol=lf
+vendor/*.SHA256SUMS text eol=lf
+vendor/*.vendored text eol=lf
