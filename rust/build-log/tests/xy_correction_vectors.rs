@@ -24,64 +24,13 @@
 
 mod vision_adapter;
 
-use build_log::{CorrectionOverride, ReadSelection};
-use build_log_conformance::vectors::{
-    bits, differences, digest_f64, exact_opt_f64, expected_columns, head_and_tail, load_vectors,
-    opt_i64, whole, words, Columns,
-};
-use build_log_processing::PositionStreams;
+use build_log::ReadSelection;
+use build_log_conformance::vectors::{differences, expected_columns, load_vectors, whole, Columns};
 use serde_json::Value;
 
-use vision_adapter::{kept_xy_layer, rows_of};
+use vision_adapter::{kept_xy_layer, rows_of, xy_columns, xy_override_of, xy_streams_of};
 
 const CHUNK: &str = "xy_correction";
-
-fn override_of(value: &Value) -> CorrectionOverride {
-    let mut o = CorrectionOverride::new();
-    if let Some(v) = exact_opt_f64(value, "field_size_x") {
-        o = o.with_field_size_x_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "field_size_y") {
-        o = o.with_field_size_y_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "offset_x") {
-        o = o.with_offset_x_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "offset_y") {
-        o = o.with_offset_y_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "scanner_rotation_deg") {
-        o = o.with_rotation_deg(v);
-    }
-    if let Some(v) = opt_i64(&value["commanded_bit_res_x"]) {
-        o = o.with_commanded_bit_resolution_x(v);
-    }
-    if let Some(v) = opt_i64(&value["commanded_bit_res_y"]) {
-        o = o.with_commanded_bit_resolution_y(v);
-    }
-    if let Some(v) = opt_i64(&value["actual_bit_res_x"]) {
-        o = o.with_actual_bit_resolution_x(v);
-    }
-    if let Some(v) = opt_i64(&value["actual_bit_res_y"]) {
-        o = o.with_actual_bit_resolution_y(v);
-    }
-    if let Some(v) = value["flip_x"].as_bool() {
-        o = o.with_flip_x(v);
-    }
-    if let Some(v) = value["flip_y"].as_bool() {
-        o = o.with_flip_y(v);
-    }
-    o
-}
-
-fn streams_of(text: &str) -> PositionStreams {
-    match text {
-        "both" => PositionStreams::both(),
-        "commanded" => PositionStreams::new(true, false),
-        "actual" => PositionStreams::new(false, true),
-        other => panic!("channels is both, commanded or actual, not {other:?}"),
-    }
-}
 
 fn run_file(inputs: &Value) -> Columns {
     let selection = ReadSelection::new()
@@ -97,34 +46,10 @@ fn run_file(inputs: &Value) -> Columns {
         usize::try_from(inputs["layer_position"].as_u64().expect("layer_position"))
             .expect("layer_position"),
         &selection,
-        streams_of(inputs["channels"].as_str().expect("channels")),
-        &override_of(&inputs["override"]),
+        xy_streams_of(inputs["channels"].as_str().expect("channels")),
+        &xy_override_of(&inputs["override"]),
     );
-
-    let mut out = Columns::new();
-    out.insert("layer_id".into(), words(&[&layer.layer_id]));
-    let mut present: Vec<i64> = Vec::new();
-    for laser in &layer.lasers {
-        present.push(laser.index as i64);
-        let p = format!("laser{}", laser.index);
-        out.insert(format!("{p}_n"), whole(&[laser.n as i64]));
-        for (column, values) in [
-            ("cmd_x", &laser.commanded_x),
-            ("cmd_y", &laser.commanded_y),
-            ("act_x", &laser.actual_x),
-            ("act_y", &laser.actual_y),
-        ] {
-            out.insert(format!("{p}_{column}_digest"), whole(&[digest_f64(values)]));
-            let (head, tail) = head_and_tail(values);
-            out.insert(format!("{p}_{column}_head"), bits(&head));
-            out.insert(format!("{p}_{column}_tail"), bits(&tail));
-            if samples {
-                out.insert(format!("{p}_{column}"), bits(values));
-            }
-        }
-    }
-    out.insert("lasers_present".into(), whole(&present));
-    out
+    xy_columns(&layer, samples)
 }
 
 fn file_cases(doc: &Value) -> Vec<&Value> {

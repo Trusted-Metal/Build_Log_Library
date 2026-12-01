@@ -34,95 +34,24 @@ use build_log_conformance::vectors::{
     bits, differences, exact_f64, exact_opt_f64, expected_columns, load_vectors, whole, words, Col,
     Columns,
 };
-use build_log_model::{Axis, CorrectionOverride, LaserParameters, Quantity};
+use build_log_model::Axis;
 use build_log_processing::{
     resolve_correction_inputs, resolve_xy_calibration, CalibrationProblem, CorrectionAssumptions,
     CorrectionKind, CorrectionUnavailable, PositionStream, StoredXyWidths, XyCorrection, XyRefusal,
 };
 use serde_json::Value;
 
+mod xy_support;
+
+use xy_support::{case_of, codes, depth, vision_parameter_reason, Case};
+
 const CHUNK: &str = "xy_correction";
 
-// ---------------------------------------------------------------- what Vision does, and the library does not (decision D27-18)
+// ---------------------------------------------------------------- what Vision does, and the library does not (decision D27-18), in `xy_support`
 
-/// Vision's defaults for a calibration value that the file and the user do not give (Vision's `CalibrationParams::default()`).
-const VISION_FIELD_SIZE_MM: f64 = 400.0;
-const VISION_OFFSET_MM: f64 = 0.0;
-
-/// The file's calibration of a case, as the parameter snapshot an adapter would hold: a value that the case leaves out is a value that the file does not have. The file's rotation is always given.
-fn parameters_of(case: &Value) -> LaserParameters {
-    let calibration = &case["calibration"];
-    let mut p = LaserParameters::new();
-    let mm =
-        |key: &str| exact_opt_f64(calibration, key).map(|v| Quantity::from_file(v, Some("mm")));
-    p.scanner.field_size_x = mm("field_size_x");
-    p.scanner.field_size_y = mm("field_size_y");
-    p.scanner.offset_x = mm("offset_x");
-    p.scanner.offset_y = mm("offset_y");
-    p.scanner.rotation = Some(Quantity::from_file(
-        exact_f64(case, "file_rotation_deg"),
-        Some("deg"),
-    ));
-    p
-}
-
-/// The user's overrides of a case.
-fn override_of(value: &Value) -> CorrectionOverride {
-    let mut o = CorrectionOverride::new();
-    if let Some(v) = exact_opt_f64(value, "field_size_x") {
-        o = o.with_field_size_x_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "field_size_y") {
-        o = o.with_field_size_y_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "offset_x") {
-        o = o.with_offset_x_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "offset_y") {
-        o = o.with_offset_y_mm(v);
-    }
-    if let Some(v) = exact_opt_f64(value, "scanner_rotation_deg") {
-        o = o.with_rotation_deg(v);
-    }
-    if let Some(v) = value["flip_x"].as_bool() {
-        o = o.with_flip_x(v);
-    }
-    if let Some(v) = value["flip_y"].as_bool() {
-        o = o.with_flip_y(v);
-    }
-    o
-}
-
-fn codes(value: &Value) -> Vec<f64> {
-    value
-        .as_array()
-        .expect("codes")
-        .iter()
-        .map(|c| f64::from(i32::try_from(c.as_i64().expect("a whole code")).expect("an i32 code")))
-        .collect()
-}
-
-/// A resolution of the case's depth.
-fn depth(case: &Value, key: &str) -> i64 {
-    case["depth"][key].as_i64().expect("a resolution")
-}
-
-/// Vision's words for the library's reason that the pipeline refuses the numbers: its pipeline puts "invalid scanner calibration: invalid parameter:" in front of the name it uses for the field.
+/// Vision's words for the library's reason that the pipeline refuses the numbers: its pipeline puts "invalid scanner calibration:" in front of the words that name the field (`xy_support`).
 fn vision_calibration_reason(problem: &CalibrationProblem) -> Option<String> {
-    match problem {
-        CalibrationProblem::NotFinite { name, value } => {
-            // the library names a value as the snapshot does; Vision's pipeline names it as its own parameter
-            let vision_name = match *name {
-                "scanner.rotation" => "rotation_deg".to_string(),
-                other => other.trim_start_matches("scanner.").to_string(),
-            };
-            Some(format!(
-                "invalid scanner calibration: invalid parameter: {vision_name} must be finite, got {value}"
-            ))
-        }
-        // a resolution is refused by Vision's reader (or, for a case that gives the depth, by the conversion) in words of its own: the caller compares the cause
-        _ => None,
-    }
+    vision_parameter_reason(problem).map(|reason| format!("invalid scanner calibration: {reason}"))
 }
 
 /// What the library gives for a case, as columns; and whether the words of the refusal are to be compared exactly.
@@ -133,35 +62,8 @@ struct Run {
 
 /// `None` when the case is a depth that the library cannot be in (see the header).
 fn run(case: &Value) -> Option<Run> {
-    let (src_x, src_y) = (depth(case, "src_x"), depth(case, "src_y"));
-    let (target_x, target_y) = (depth(case, "target_x"), depth(case, "target_y"));
-    if src_x > target_x || src_y > target_y {
-        return None;
-    }
-
-    let parameters = parameters_of(case);
-    let user = override_of(&case["override"]);
-    // Vision's defaults, where neither the file nor the user gives a value
-    let seen = resolve_xy_calibration(Some(&parameters), &user);
-    let mut filled = user.clone();
-    if seen.field_size_mm(Axis::X).is_none() {
-        filled = filled.with_field_size_x_mm(VISION_FIELD_SIZE_MM);
-    }
-    if seen.field_size_mm(Axis::Y).is_none() {
-        filled = filled.with_field_size_y_mm(VISION_FIELD_SIZE_MM);
-    }
-    if seen.offset_mm(Axis::X).is_none() {
-        filled = filled.with_offset_x_mm(VISION_OFFSET_MM);
-    }
-    if seen.offset_mm(Axis::Y).is_none() {
-        filled = filled.with_offset_y_mm(VISION_OFFSET_MM);
-    }
-    // the depth: the corrected stream (commanded) has the case's own resolution, the other stream has the working one
-    filled = filled
-        .with_commanded_bit_resolution_x(src_x)
-        .with_commanded_bit_resolution_y(src_y)
-        .with_actual_bit_resolution_x(target_x)
-        .with_actual_bit_resolution_y(target_y);
+    // the file's calibration, the user's overrides with Vision's defaults and the case's depth (`xy_support`); `None` for a depth the library cannot be in
+    let Case { parameters, filled } = case_of(case)?;
 
     // what the library resolves, which Vision records whether or not the laser is then refused
     let cal = resolve_xy_calibration(Some(&parameters), &filled);

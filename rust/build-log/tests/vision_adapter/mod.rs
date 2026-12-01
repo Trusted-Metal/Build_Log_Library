@@ -22,16 +22,21 @@
 
 use build_log::testing::miniature_path;
 use build_log::{
-    open, Axis, BuildSource, ChannelKind, ColumnRequest, CorrectionOverride, ErrorKind, LaserKey,
-    LaserParameters, LayerId, NativeIndex, Precision, Quantity, ReadContext, ReadSelection,
-    StateRows, ZCalibrationOverride,
+    open, Axis, BuildSource, ChannelKind, ColumnRequest, CorrectionOverride, ErrorKind, GridRole,
+    LaserKey, LaserParameters, LayerId, NativeIndex, Precision, Quantity, ReadContext,
+    ReadSelection, StateRows, ZCalibrationOverride,
 };
-use build_log_conformance::vectors::{bits, digest_f64, head_and_tail, whole, Columns};
+use build_log_conformance::vectors::{
+    bits, digest_f64, exact_opt_f64, head_and_tail, opt_i64, whole, words, Columns,
+};
 use build_log_processing::{
-    resolve_correction_inputs, resolve_xy_calibration, resolve_z_calibration,
-    CorrectionAssumptions, CorrectionKind, PositionStream, PositionStreams, Resolved, SpotSeries,
-    StoredWidths, StoredXyWidths, XyCorrection, ZConverter, ZSeries,
+    resolve_correction_inputs, resolve_xy_calibration, resolve_z_calibration, BitsGridLookup,
+    CalibrationProblem, CorrectionAssumptions, CorrectionKind, CorrectionUnavailable,
+    GridAssumptions, GridAxes, GridBoundsOverride, GridDomain, GridUnusable, GridValueDomain,
+    PositionStream, PositionStreams, Resolved, SpotSeries, StoredWidths, StoredXyWidths,
+    XyCorrection, ZConverter, ZSeries,
 };
+use serde_json::Value;
 
 use build_log::{Shared, TimingOverride};
 use build_log_processing::{
@@ -294,12 +299,142 @@ pub struct KeptXyLaser {
 pub struct KeptXyLayer {
     pub layer_id: String,
     pub lasers: Vec<KeptXyLaser>,
+    /// What Vision's loader says when a laser's correction is not applied (**only those**; its notes on the selection and on a dropped laser are Vision's words about other things).
+    pub warnings: Vec<String>,
 }
 
-/// A miniature's layer corrected as Vision's reader does it with `CorrectionMode::None` (Identity): **a laser is kept when a stream that was asked for has its X and Y rows**, and `n` is the
+/// Which correction Vision's reader is asked for: `CorrectionMode::None` (Identity) or `CorrectionMode::Grid` with a grid in the bits domain.
+pub enum XyMode {
+    Identity,
+    /// `bounds` are the user's override of the forward domain (`GridDomainOverride`).
+    BitsGrid {
+        bounds: GridBoundsOverride,
+    },
+}
+
+/// A miniature's layer corrected as Vision's reader does it with `CorrectionMode::None` (Identity); see [`kept_xy_layer_with`].
+pub fn kept_xy_layer(
+    miniature: &str,
+    position: usize,
+    selection: &ReadSelection,
+    asked: PositionStreams,
+    user: &CorrectionOverride,
+) -> KeptXyLayer {
+    kept_xy_layer_with(
+        &XyMode::Identity,
+        miniature,
+        position,
+        selection,
+        asked,
+        user,
+    )
+}
+
+/// The identity correction of a laser, or `None` when it is refused (Vision drops the laser).
+fn identity_correction(
+    parameters: Option<&LaserParameters>,
+    widths: &StoredXyWidths,
+    filled: &CorrectionOverride,
+    present: PositionStreams,
+) -> Option<XyCorrection> {
+    let assumptions = CorrectionAssumptions::new(CorrectionKind::Identity).with_streams(present);
+    let inputs = resolve_correction_inputs(parameters, widths, filled, &assumptions).ok()?;
+    XyCorrection::new(inputs).ok()
+}
+
+/// Vision's words for a grid that cannot be used: **its reader returns no grid** (a missing dataset, a shape that differs, a grid the sanitiser cannot repair), and its pipeline then says there is no data; or
+/// the corrector refuses the grid's shape and the pipeline says so in the corrector's words.
+fn grid_not_applied_words(reason: &GridUnusable) -> String {
+    match reason {
+        GridUnusable::Refused { reason } => reason.clone(),
+        GridUnusable::NotInBitsDomain { .. } => {
+            panic!("a grid in the millimetre domain is not in the first version, and no miniature has one")
+        }
+        _ => "Grid correction mode selected but no correction data available".to_string(),
+    }
+}
+
+/// **The BitsGrid correction of one laser as Vision's reader and layer reader build it**, with the library's pieces and **Vision's numbers, which are the adapter's**: the file's field sizes for the guess
+/// (400 where the file records none) and X's actual resolution for the domain (20 where the file records none or one outside 1 to 32). A grid that cannot be used, or numbers that are not finite, **fall
+/// back to the identity conversion with Vision's warning**; a resolution that is out of range drops the laser, with no warning of the correction, as Vision's conversion does.
+#[allow(clippy::too_many_arguments)]
+fn bits_grid_correction(
+    source: &dyn BuildSource,
+    key: &LaserKey,
+    index: usize,
+    parameters: Option<&LaserParameters>,
+    widths: &StoredXyWidths,
+    filled: &CorrectionOverride,
+    present: PositionStreams,
+    bounds: GridBoundsOverride,
+) -> (Option<XyCorrection>, Option<String>) {
+    let empty = LaserParameters::new();
+    let file = parameters.unwrap_or(&empty);
+    let field_size = |recorded: &Option<Quantity>| {
+        recorded
+            .as_ref()
+            .map_or(VISION_FIELD_SIZE_XY_MM, |q| q.value)
+    };
+    let domain_bits = file
+        .galvo_x
+        .actual_bit_resolution
+        .and_then(|r| u32::try_from(r).ok())
+        .filter(|r| (1..=32).contains(r))
+        .unwrap_or(u32::try_from(VISION_BIT_RESOLUTION).expect("20"));
+    let assumptions = GridAssumptions::new(
+        GridValueDomain::GuessLikeVision {
+            field_size_x_mm: field_size(&file.scanner.field_size_x),
+            field_size_y_mm: field_size(&file.scanner.field_size_y),
+        },
+        GridRole::Inverse,
+        GridAxes::FileAxis0IsX,
+        GridDomain::SymmetricBits { bits: domain_bits },
+    )
+    .with_bounds(bounds);
+    let fall_back = |why: String| {
+        let warning = format!(
+            "Laser {}: scanfield correction not applied — {why}. Falling back to uncorrected coordinates.",
+            index + 1
+        );
+        (
+            identity_correction(parameters, widths, filled, present),
+            Some(warning),
+        )
+    };
+    let lookup = match BitsGridLookup::read(source, key, file, &assumptions, &ReadContext::new()) {
+        Ok(lookup) => lookup,
+        Err(reason) => return fall_back(grid_not_applied_words(&reason)),
+    };
+    let wanted = CorrectionAssumptions::new(CorrectionKind::BitsGrid).with_streams(present);
+    match resolve_correction_inputs(parameters, widths, filled, &wanted) {
+        Ok(inputs) => (
+            Some(XyCorrection::with_grid(inputs, lookup).expect("a bits grid is served")),
+            None,
+        ),
+        // the pipeline is refused for a number that is not finite, and the fall-back is refused too
+        Err(CorrectionUnavailable::BadCalibration(CalibrationProblem::NotFinite {
+            name,
+            value,
+        })) => {
+            // Vision names the value as its own parameter
+            let vision_name = match name {
+                "scanner.rotation" => "rotation_deg",
+                other => other.trim_start_matches("scanner."),
+            };
+            fall_back(format!(
+                "invalid parameter: {vision_name} must be finite, got {value}"
+            ))
+        }
+        // a resolution out of range: the pipeline was built, and the laser is dropped when its codes are converted
+        Err(_) => (None, None),
+    }
+}
+
+/// A miniature's layer corrected as Vision's reader does it: **a laser is kept when a stream that was asked for has its X and Y rows**, and `n` is the
 /// shortest of the streams that have rows; a stream that was not read is **NaN** in the answer and takes the other stream's resolution before the common resolution is chosen (the mirror rule,
 /// which the library applies from the streams it is told are given); **a laser whose correction is refused is dropped whole**. Vision's defaults fill what neither the file nor the user gives.
-pub fn kept_xy_layer(
+pub fn kept_xy_layer_with(
+    mode: &XyMode,
     miniature: &str,
     position: usize,
     selection: &ReadSelection,
@@ -313,6 +448,7 @@ pub fn kept_xy_layer(
     let build = source.build().expect("the build");
 
     let mut lasers = Vec::new();
+    let mut warnings = Vec::new();
     for (index, found) in detail.lasers.iter().enumerate() {
         let rows = match source.laser_rows(layer, &found.key, selection, &ReadContext::new()) {
             Ok(rows) => rows,
@@ -347,15 +483,19 @@ pub fn kept_xy_layer(
 
         let parameters = build.laser(&found.key).and_then(|l| l.parameters.as_ref());
         let filled = vision_xy_override(user, parameters);
-        let assumptions =
-            CorrectionAssumptions::new(CorrectionKind::Identity).with_streams(present);
         let widths = StoredXyWidths::of_channels(&found.channels);
         // Vision's decision: a laser whose correction is refused is dropped
-        let Ok(inputs) = resolve_correction_inputs(parameters, &widths, &filled, &assumptions)
-        else {
-            continue;
+        let (correction, warning) = match mode {
+            XyMode::Identity => (
+                identity_correction(parameters, &widths, &filled, present),
+                None,
+            ),
+            XyMode::BitsGrid { bounds } => bits_grid_correction(
+                source, &found.key, index, parameters, &widths, &filled, present, *bounds,
+            ),
         };
-        let Ok(correction) = XyCorrection::new(inputs) else {
+        warnings.extend(warning);
+        let Some(correction) = correction else {
             continue;
         };
 
@@ -397,7 +537,98 @@ pub fn kept_xy_layer(
     KeptXyLayer {
         layer_id: format!("Layer_{layer}"),
         lasers,
+        warnings,
     }
+}
+
+// ---------------------------------------------------------------- how the vectors of X and Y name their inputs and record their outputs (shared by the Identity and the BitsGrid tests)
+
+/// The user's overrides of a file case.
+pub fn xy_override_of(value: &Value) -> CorrectionOverride {
+    let mut o = CorrectionOverride::new();
+    if let Some(v) = exact_opt_f64(value, "field_size_x") {
+        o = o.with_field_size_x_mm(v);
+    }
+    if let Some(v) = exact_opt_f64(value, "field_size_y") {
+        o = o.with_field_size_y_mm(v);
+    }
+    if let Some(v) = exact_opt_f64(value, "offset_x") {
+        o = o.with_offset_x_mm(v);
+    }
+    if let Some(v) = exact_opt_f64(value, "offset_y") {
+        o = o.with_offset_y_mm(v);
+    }
+    if let Some(v) = exact_opt_f64(value, "scanner_rotation_deg") {
+        o = o.with_rotation_deg(v);
+    }
+    if let Some(v) = opt_i64(&value["commanded_bit_res_x"]) {
+        o = o.with_commanded_bit_resolution_x(v);
+    }
+    if let Some(v) = opt_i64(&value["commanded_bit_res_y"]) {
+        o = o.with_commanded_bit_resolution_y(v);
+    }
+    if let Some(v) = opt_i64(&value["actual_bit_res_x"]) {
+        o = o.with_actual_bit_resolution_x(v);
+    }
+    if let Some(v) = opt_i64(&value["actual_bit_res_y"]) {
+        o = o.with_actual_bit_resolution_y(v);
+    }
+    if let Some(v) = value["flip_x"].as_bool() {
+        o = o.with_flip_x(v);
+    }
+    if let Some(v) = value["flip_y"].as_bool() {
+        o = o.with_flip_y(v);
+    }
+    o
+}
+
+/// The streams a file case reads.
+pub fn xy_streams_of(text: &str) -> PositionStreams {
+    match text {
+        "both" => PositionStreams::both(),
+        "commanded" => PositionStreams::new(true, false),
+        "actual" => PositionStreams::new(false, true),
+        other => panic!("channels is both, commanded or actual, not {other:?}"),
+    }
+}
+
+/// The user's override of the forward domain in a file case (`grid_override`), where it has one.
+pub fn xy_grid_bounds_of(value: &Value) -> GridBoundsOverride {
+    GridBoundsOverride {
+        x_min: exact_opt_f64(value, "forward_x_min"),
+        x_max: exact_opt_f64(value, "forward_x_max"),
+        y_min: exact_opt_f64(value, "forward_y_min"),
+        y_max: exact_opt_f64(value, "forward_y_max"),
+    }
+}
+
+/// What a file case records of a layer: its id, the lasers present and, for each laser and each of its four series, the count, a digest, the first and last values and, for a `samples` case, every
+/// sample.
+pub fn xy_columns(layer: &KeptXyLayer, samples: bool) -> Columns {
+    let mut out = Columns::new();
+    out.insert("layer_id".into(), words(&[&layer.layer_id]));
+    let mut present: Vec<i64> = Vec::new();
+    for laser in &layer.lasers {
+        present.push(laser.index as i64);
+        let p = format!("laser{}", laser.index);
+        out.insert(format!("{p}_n"), whole(&[laser.n as i64]));
+        for (column, values) in [
+            ("cmd_x", &laser.commanded_x),
+            ("cmd_y", &laser.commanded_y),
+            ("act_x", &laser.actual_x),
+            ("act_y", &laser.actual_y),
+        ] {
+            out.insert(format!("{p}_{column}_digest"), whole(&[digest_f64(values)]));
+            let (head, tail) = head_and_tail(values);
+            out.insert(format!("{p}_{column}_head"), bits(&head));
+            out.insert(format!("{p}_{column}_tail"), bits(&tail));
+            if samples {
+                out.insert(format!("{p}_{column}"), bits(values));
+            }
+        }
+    }
+    out.insert("lasers_present".into(), whole(&present));
+    out
 }
 
 // ---------------------------------------------------------------- the columns the kernel vectors record for a laser's spot (IP-27 phases 27I and 27J)
