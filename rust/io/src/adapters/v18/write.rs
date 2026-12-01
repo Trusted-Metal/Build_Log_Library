@@ -11,6 +11,8 @@
 //!   `Ts_Index`. Records are appended as they arrive and sorted by their source time **once, at the end, and only for the sensors that received any out of order**; the layer index
 //!   (`Layer_Index`) is made at the end from the labels.
 //! * **A record's layer is a label, kept as recorded** (it is not derived from the time), and 0 means before the build.
+//! * **Every laser sample between a laser's bookends is stored.** Samples are written as they arrive; the idle run at the end of a layer is only known to be trailing when the layer ends, and
+//!   [`BuildWriter::discard_trailing`] drops it then.
 //! * **A value is stored as text**, as the fixture stores it: a number is the shortest text that reads back as the same number, a flag is `True` or `False`, and no value is the empty
 //!   text. The writer takes typed values and formats them, so that the text is one form for one value.
 //! * **`flush` is mandatory for a crash to be survivable** (decision F32): a file that is killed without a flush may not open at all; with one, it opens and holds everything up to the
@@ -388,6 +390,8 @@ struct LaserState {
     state: Vec<u8>,
     /// Samples written to the datasets of the open layer.
     written: usize,
+    /// The laser's samples in the open layer have been trimmed, and no more can be appended to them.
+    closed: bool,
 }
 
 impl LaserState {
@@ -400,6 +404,7 @@ impl LaserState {
             power: Vec::new(),
             state: Vec::new(),
             written: 0,
+            closed: false,
         }
     }
 }
@@ -561,8 +566,51 @@ impl BuildWriter {
                 .open
                 .push(Some(growing::<u8>(&group, layout::STATE, chunk, plain)?));
             state.written = 0;
+            state.closed = false;
         }
         self.open_layer = Some(layer);
+        Ok(())
+    }
+
+    /// Drops the last `n` samples of one laser in the open layer, and **ends that laser's samples for the layer**: no more can be appended to it. ClearBox keeps every sample between the
+    /// first and the last that matter (decision of 2026-12-01), and the idle run at the end of a layer is only known to be trailing once the layer ends; it writes the samples as they come and
+    /// trims that run here. The samples that remain decode as they did: a coded run decodes from its own start, so cutting its end changes nothing before it.
+    pub fn discard_trailing(&mut self, laser: u32, n: usize) -> Result<(), Error> {
+        if self.open_layer.is_none() {
+            return Err(invalid("no layer is open"));
+        }
+        let state = self
+            .lasers
+            .iter_mut()
+            .find(|l| l.number == laser)
+            .ok_or_else(|| invalid(format!("the build has no laser {laser}")))?;
+        if state.closed {
+            return Err(invalid(format!(
+                "laser {laser} has been trimmed in this layer already"
+            )));
+        }
+        let buffered = state.power.len();
+        let total = state.written + buffered;
+        if n > total {
+            return Err(invalid(format!(
+                "laser {laser} holds {total} samples in this layer, and {n} were asked to be dropped"
+            )));
+        }
+        let from_buffer = n.min(buffered);
+        for positions in &mut state.positions {
+            positions.truncate(positions.len().saturating_sub(from_buffer));
+        }
+        state.power.truncate(buffered - from_buffer);
+        state.state.truncate(buffered - from_buffer);
+        let from_datasets = n - from_buffer;
+        if from_datasets > 0 {
+            let keep = state.written - from_datasets;
+            for dataset in state.open.iter().flatten() {
+                dataset.resize(keep).w()?;
+            }
+            state.written = keep;
+        }
+        state.closed = true;
         Ok(())
     }
 
@@ -579,6 +627,11 @@ impl BuildWriter {
             .iter_mut()
             .find(|l| l.number == laser)
             .ok_or_else(|| invalid(format!("the build has no laser {laser}")))?;
+        if state.closed {
+            return Err(invalid(format!(
+                "laser {laser} has been trimmed in this layer, and no more samples can be appended to it"
+            )));
+        }
         if block.state.len() != n {
             return Err(invalid(
                 "the channels of a block hold different numbers of samples",

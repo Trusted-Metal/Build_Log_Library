@@ -544,6 +544,106 @@ fn the_fixture_miniature_reads_its_lasers_through_the_adapter() {
     assert!(source.build().unwrap().events.is_empty());
 }
 
+/// Writes `n` samples of a laser in the open layer, in uneven blocks.
+fn put_samples(writer: &mut BuildWriter, laser: u32, layer: u32, n: usize) {
+    let p = positions(laser, layer, n);
+    let (pw, st) = (power(n), state(n));
+    let channels = channels_of(laser);
+    let mut at = 0;
+    while at < n {
+        let end = (at + 4_099).min(n);
+        writer
+            .append_laser(
+                laser,
+                &LaserBlock {
+                    positions: std::array::from_fn(|k| channels.has(k).then(|| &p[k][at..end])),
+                    power: &pw[at..end],
+                    state: &st[at..end],
+                },
+            )
+            .expect("a block");
+        at = end;
+    }
+}
+
+#[test]
+fn the_trailing_samples_of_a_laser_can_be_discarded() {
+    for encode in [true, false] {
+        let dir = Dir::new();
+        let path = dir.0.join("trim.lbl");
+        let mut writer = BuildWriter::create(
+            &path,
+            &info(),
+            Options {
+                encode,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        // layer 1: 25,000 samples are 20,000 in the datasets (two chunks) and 5,000 waiting, so dropping 12,345 reaches into the datasets
+        writer.begin_layer(1).unwrap();
+        put_samples(&mut writer, 1, 1, 25_000);
+        put_samples(&mut writer, 2, 1, 25_000);
+        writer.discard_trailing(1, 12_345).unwrap();
+        // a trimmed laser takes no more samples and is not trimmed twice; a laser cannot lose more than it holds
+        assert!(writer.discard_trailing(1, 1).is_err());
+        let more = [0i32; 1];
+        let block = LaserBlock {
+            positions: std::array::from_fn(|k| channels_of(1).has(k).then_some(&more[..])),
+            power: &[0.0],
+            state: &[0],
+        };
+        assert!(writer.append_laser(1, &block).is_err());
+        assert!(writer.discard_trailing(2, 25_001).is_err());
+        writer.end_layer(1, 0, 1).unwrap();
+        // layer 2: dropping 3,000 stays inside what is waiting to be written
+        writer.begin_layer(2).unwrap();
+        put_samples(&mut writer, 1, 2, 25_000);
+        put_samples(&mut writer, 2, 2, 25_000);
+        writer.discard_trailing(1, 3_000).unwrap();
+        writer.end_layer(2, 2, 3).unwrap();
+        let working = writer.finish(true).unwrap();
+        seal(&working, &SealOptions::new().with_schema_version(18)).unwrap();
+
+        let opened = open(production(), &path).unwrap();
+        let source = opened.source();
+        for (layer, number, kept) in [
+            (1, 1, 12_655),
+            (1, 2, 25_000),
+            (2, 1, 22_000),
+            (2, 2, 25_000),
+        ] {
+            let expected = positions(number, layer, 25_000);
+            let read = source
+                .read(
+                    &ColumnRequest::new(
+                        LayerId(layer),
+                        Some(laser(number)),
+                        ChannelKey::new(["Actual_X"]),
+                    ),
+                    &ReadContext::new(),
+                )
+                .unwrap();
+            assert_eq!(
+                read.as_i32().unwrap(),
+                &expected[0][..kept],
+                "encode {encode} layer {layer} laser {number}"
+            );
+            let power_read = source
+                .read(
+                    &ColumnRequest::new(
+                        LayerId(layer),
+                        Some(laser(number)),
+                        ChannelKey::new(["Power"]),
+                    ),
+                    &ReadContext::new(),
+                )
+                .unwrap();
+            assert_eq!(power_read.as_f32().unwrap(), &power(25_000)[..kept]);
+        }
+    }
+}
+
 #[test]
 fn a_block_must_match_the_channels_the_laser_has() {
     let dir = Dir::new();
