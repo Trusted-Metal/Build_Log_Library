@@ -493,7 +493,7 @@ fn parameters_of<'a>(
 ///   the calibration says `Laser_1`; the readers attach a calibration by number) is left to the build, which knows.
 /// * Otherwise nothing proves that the build holds the laser, so the build is asked (`build()`, which reads every layer the first time on a lazy source): it says whether the laser is recorded
 ///   anywhere, with the parameters it holds, or not at all, which is an error.
-fn parameters_in<'a>(
+pub(crate) fn parameters_in<'a>(
     source: &dyn BuildSource,
     overview: &'a BuildOverview,
     laser: &LaserKey,

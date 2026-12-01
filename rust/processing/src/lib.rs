@@ -27,6 +27,8 @@
 //!   border), and looked up bilinearly. **What no file states about a grid is answered by the caller's explicit [`GridAssumptions`]**, and a grid that cannot be used says why ([`GridUnusable`]).
 //! * [`xy_correction`]: **the correction of X and Y from codes to millimetres, Identity and BitsGrid** (IP-28 phases L3b and L3c): Vision's rotation, scaling, conversion, lookup, offset and flips in Vision's
 //!   order, one stream at a time, built from those inputs. The pipeline is the library's; **the arithmetic of the conversion, the scaling and the lookup is the corrector's**, called directly (`tmscanfieldcorrector`) and held by the vectors.
+//! * [`xy_access`]: **the correction of a laser's X and Y from a file**, through any `BuildSource` (IP-28 phase L3d): the request goes in, and the library chooses the rows, reads the codes of each stream and, for a
+//!   BitsGrid, the grid, and corrects them; the result says **what was applied** ([`Applied`]) or why the laser has none. It decides only what the arithmetic needs and nothing that is Vision's.
 //! * [`z_conversion`]: **the linear conversion of Z from bits to millimetres**, in Vision's order of operations, built from explicit numbers, with the reason when a series cannot be converted.
 //!   Only Z is built.
 //! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, corrected, shifted), so that a result can say which it is at (decision D27-21).
@@ -57,6 +59,7 @@ pub mod spot_size_access;
 pub mod stage;
 pub mod time_shift;
 pub mod timing_offsets;
+pub mod xy_access;
 pub mod xy_correction;
 pub mod z_conversion;
 
@@ -96,6 +99,7 @@ pub use timing_offsets::{
     OffsetReading, ParsedOffset, RecordedOffset, RecordedTiming, ResolvedOffset, TimingFallbacks,
     TimingResolution, UnknownUnitAs,
 };
+pub use xy_access::{correct_xy, Applied, CorrectedLaser};
 pub use xy_correction::{CorrectedXy, XyCorrection, XyRefusal};
 pub use z_conversion::{
     bits_to_mm, ZConverter, ZRefusal, ZSeries, MAX_BIT_RESOLUTION, MIN_BIT_RESOLUTION,

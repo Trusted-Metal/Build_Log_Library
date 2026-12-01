@@ -459,6 +459,12 @@ pub enum CorrectionUnavailable {
     /// A BitsGrid correction cannot be made because its grid cannot be used: the reason says why (a grid that is missing, unreadable, of the wrong shape, not repairable, or refused by the corrector's
     /// lookup). **The caller decides what this means for the laser**: Vision runs the Identity conversion instead and says so.
     Grid(GridUnusable),
+    /// The laser is not recorded in the layer.
+    LaserNotInLayer,
+    /// The selection keeps only laser-on or only laser-off rows, and the laser has no state channel in the layer to say which they are.
+    FilterNeedsState,
+    /// None of the streams asked for has both its X and its Y rows after the selection (a laser without position channels, or a selection that keeps nothing): Vision drops such a laser.
+    NoPositionRows,
 }
 
 impl fmt::Display for CorrectionUnavailable {
@@ -483,6 +489,13 @@ impl fmt::Display for CorrectionUnavailable {
             CorrectionUnavailable::Grid(reason) => {
                 write!(f, "the bits grid cannot be made: {reason}")
             }
+            CorrectionUnavailable::LaserNotInLayer => f.write_str("the laser is not recorded in the layer"),
+            CorrectionUnavailable::FilterNeedsState => f.write_str(
+                "the selection keeps laser-on or laser-off rows and the laser has no state channel in the layer",
+            ),
+            CorrectionUnavailable::NoPositionRows => f.write_str(
+                "none of the streams asked for has its X and Y rows after the selection",
+            ),
         }
     }
 }

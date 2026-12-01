@@ -93,6 +93,11 @@ pub struct CorrectedXy {
 }
 
 impl CorrectedXy {
+    /// The corrected series of one stream, made by the accessor (the correction itself returns them from `correct`).
+    pub(crate) fn new(stream: PositionStream, x_mm: Vec<f64>, y_mm: Vec<f64>) -> Self {
+        CorrectedXy { stream, x_mm, y_mm }
+    }
+
     /// The stage these values are at: the codes have been corrected and converted, and not shifted in time.
     pub fn stage(&self) -> Stage {
         Stage::Corrected

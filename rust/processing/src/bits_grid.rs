@@ -46,6 +46,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use build_log_model::{
     ColumnSource, CorrectionGrid, Error, GridData, GridRequest, GridRole, LaserKey,
@@ -380,7 +381,8 @@ pub fn grid_facts<S: ColumnSource + ?Sized>(
 // constructed-by: library
 #[derive(Clone)]
 pub struct BitsGridLookup {
-    grid: Grid<f64, Dim2>,
+    /// Shared, so that cloning a lookup (a cached one handed to every layer of a laser) copies no node.
+    grid: Arc<Grid<f64, Dim2>>,
     bounds: GridBounds,
     rows: usize,
     cols: usize,
@@ -602,7 +604,7 @@ impl BitsGridLookup {
             }
         }
         Ok(BitsGridLookup {
-            grid,
+            grid: Arc::new(grid),
             bounds,
             rows,
             cols,
@@ -612,7 +614,7 @@ impl BitsGridLookup {
 
     /// The scanner millimetres (before the offset) at the codes `(x, y)`, bilinear, **extrapolated linearly outside the grid**, as Vision's pipeline does.
     pub fn lookup(&self, x_code: f64, y_code: f64) -> (f64, f64) {
-        let at = interpolate_pair([x_code, y_code], &self.grid, 0, 1);
+        let at = interpolate_pair([x_code, y_code], &*self.grid, 0, 1);
         (at[0], at[1])
     }
 
