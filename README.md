@@ -96,4 +96,6 @@ The advisory jobs show on a pull request but never block it.
 
 ## License
 
-Internal; no license file yet.
+The library is under the Consortium Shared-Source and Derivative Works License Agreement: the agreement is [`LICENSE`](LICENSE), and the header at the top of every Rust file points to it. Use and modification are limited to active corporate members of America Makes in good standing. Redistribution of the code or of derivative works is permitted only to a recipient verified as an active member, with a copy of the agreement included and accepted; redistribution to the general public or to non-members is prohibited. Generated artifacts may not be transferred outside the licensee's organization. The copy of the corrector under [`vendor/`](vendor/README.md) is under the same agreement.
+
+A new Rust file needs the header: copy it from the top of any other file. The guard `rust/testkit/tests/licence_header.rs` fails and names every file below `rust/` that lacks it.
