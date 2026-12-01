@@ -184,6 +184,14 @@ pub struct LaserBlock<'a> {
     pub state: &'a [u8],
 }
 
+/// One laser's window in one layer: the times of its first and last stored sample, on ClearBox's computer clock, in microseconds (UTC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaserWindow {
+    pub laser: u32,
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
 /// One value of a record, as the source gave it. It is stored as text.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RecordValue<'a> {
@@ -676,10 +684,59 @@ impl BuildWriter {
         Ok(())
     }
 
-    /// Ends the open layer: writes the partial chunk that remains, and the layer's window on ClearBox's computer clock (microseconds, UTC).
+    /// Ends the open layer with **one window for every laser that stored samples**: the same start and end on ClearBox's computer clock (microseconds, UTC). For a layer in which the lasers
+    /// were active over different periods use [`BuildWriter::end_layer_windows`], which is what V18 means by the window: see there.
     pub fn end_layer(&mut self, layer: u32, start_us: i64, end_us: i64) -> Result<(), Error> {
+        let windows: Vec<LaserWindow> = self
+            .lasers
+            .iter()
+            .filter(|l| l.written + l.power.len() > 0)
+            .map(|l| LaserWindow {
+                laser: l.number,
+                start_us,
+                end_us,
+            })
+            .collect();
+        self.end_layer_windows(layer, &windows)
+    }
+
+    /// Ends the open layer: writes the partial chunk that remains, and **each laser's own window**: the times, on ClearBox's computer clock (microseconds, UTC), of the first and of the last
+    /// sample that laser stored in this layer. Every sample between them is stored, so a sample's time is `start + index × Sample_Period`, and the lasers play back in step by time.
+    ///
+    /// A laser that stored samples needs a window, and one that stored none (it never fired in the layer, or every sample was dropped as trailing) gets none and writes no attributes. A window
+    /// for a laser the build does not have, a laser given two, or one that ends before it starts, is an error, **raised before anything is written**.
+    pub fn end_layer_windows(&mut self, layer: u32, windows: &[LaserWindow]) -> Result<(), Error> {
         if self.open_layer != Some(layer) {
             return Err(invalid(format!("layer {layer} is not the open layer")));
+        }
+        for (k, w) in windows.iter().enumerate() {
+            if !self.lasers.iter().any(|l| l.number == w.laser) {
+                return Err(invalid(format!(
+                    "a window was given for laser {}, which the build does not have",
+                    w.laser
+                )));
+            }
+            if windows[..k].iter().any(|other| other.laser == w.laser) {
+                return Err(invalid(format!(
+                    "laser {} was given two windows in layer {layer}",
+                    w.laser
+                )));
+            }
+            if w.end_us < w.start_us {
+                return Err(invalid(format!(
+                    "laser {}'s window ends ({}) before it starts ({})",
+                    w.laser, w.end_us, w.start_us
+                )));
+            }
+        }
+        for state in &self.lasers {
+            let stored = state.written + state.power.len();
+            if stored > 0 && !windows.iter().any(|w| w.laser == state.number) {
+                return Err(invalid(format!(
+                    "laser {} stored {stored} samples in layer {layer} and was given no window",
+                    state.number
+                )));
+            }
         }
         let chunk = self.options.laser_chunk;
         let encode = self.options.encode;
@@ -689,15 +746,17 @@ impl BuildWriter {
             if rest > 0 {
                 write_laser(state, rest, chunk, encode)?;
             }
-            let group = lasers
-                .group(&format!("{}{}", layout::LASER_PREFIX, state.number))
-                .w()?
-                .group(layout::MONITORING_DATA)
-                .w()?
-                .group(&format!("{}{layer}", layout::LAYER_PREFIX))
-                .w()?;
-            scalar_attr(&group, layout::START_LASER_TIME, start_us)?;
-            scalar_attr(&group, layout::END_LASER_TIME, end_us)?;
+            if let Some(w) = windows.iter().find(|w| w.laser == state.number) {
+                let group = lasers
+                    .group(&format!("{}{}", layout::LASER_PREFIX, state.number))
+                    .w()?
+                    .group(layout::MONITORING_DATA)
+                    .w()?
+                    .group(&format!("{}{layer}", layout::LAYER_PREFIX))
+                    .w()?;
+                scalar_attr(&group, layout::START_LASER_TIME, w.start_us)?;
+                scalar_attr(&group, layout::END_LASER_TIME, w.end_us)?;
+            }
             state.open.clear();
         }
         self.open_layer = None;

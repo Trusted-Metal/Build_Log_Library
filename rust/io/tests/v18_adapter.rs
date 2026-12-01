@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use build_log_io::adapters::v18::write::{
-    Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
-    PositionChannels, PowerCalibration, RecordValue, SensorRecord,
+    Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, LaserWindow,
+    Options, PositionChannels, PowerCalibration, RecordValue, SensorRecord,
 };
 use build_log_io::container::{append_members, seal, AppendOptions, MemberSource, SealOptions};
 use build_log_io::dispatch::{open, production};
@@ -564,6 +564,107 @@ fn put_samples(writer: &mut BuildWriter, laser: u32, layer: u32, n: usize) {
             .expect("a block");
         at = end;
     }
+}
+
+#[test]
+fn each_laser_has_its_own_window_and_a_laser_with_no_samples_has_none() {
+    let dir = Dir::new();
+    let path = dir.0.join("windows.lbl");
+    let mut writer = BuildWriter::create(&path, &info(), Options::default()).unwrap();
+    writer.begin_layer(1).unwrap();
+    put_samples(&mut writer, 1, 1, 3_000);
+    put_samples(&mut writer, 2, 1, 2_000);
+
+    // refused before anything is written, so the layer can still be ended afterwards
+    let window = |laser, start_us, end_us| LaserWindow {
+        laser,
+        start_us,
+        end_us,
+    };
+    assert!(
+        writer.end_layer_windows(1, &[window(1, 10, 20)]).is_err(),
+        "laser 2 stored samples and was given no window"
+    );
+    assert!(
+        writer
+            .end_layer_windows(
+                1,
+                &[window(1, 10, 20), window(2, 10, 20), window(9, 10, 20)]
+            )
+            .is_err(),
+        "a laser the build does not have"
+    );
+    assert!(
+        writer
+            .end_layer_windows(
+                1,
+                &[window(1, 10, 20), window(1, 10, 20), window(2, 10, 20)]
+            )
+            .is_err(),
+        "two windows for one laser"
+    );
+    assert!(
+        writer
+            .end_layer_windows(1, &[window(1, 20, 10), window(2, 10, 20)])
+            .is_err(),
+        "a window that ends before it starts"
+    );
+    writer
+        .end_layer_windows(
+            1,
+            &[
+                window(1, 1_000_000, 1_029_990),
+                window(2, 5_000_000, 5_019_990),
+            ],
+        )
+        .unwrap();
+
+    // layer 2: laser 2 stores 500 samples and every one is dropped as trailing, so it stored none and has no window
+    writer.begin_layer(2).unwrap();
+    put_samples(&mut writer, 1, 2, 1_000);
+    put_samples(&mut writer, 2, 2, 500);
+    writer.discard_trailing(2, 500).unwrap();
+    writer
+        .end_layer_windows(2, &[window(1, 7_000_000, 7_009_990)])
+        .unwrap();
+    // `end_layer` is the same window for every laser that stored samples
+    writer.begin_layer(3).unwrap();
+    put_samples(&mut writer, 1, 3, 100);
+    writer.end_layer(3, 8, 9).unwrap();
+    let working = writer.finish(true).unwrap();
+    seal(&working, &SealOptions::new().with_schema_version(18)).unwrap();
+
+    let file = hdf5::File::open(&path).unwrap();
+    let attribute = |laser: u32, layer: u32, name: &str| -> Option<i64> {
+        file.group(&format!(
+            "Build/Lasers/Laser_{laser}/Monitoring_Data/Layer_{layer}"
+        ))
+        .unwrap()
+        .attr(name)
+        .ok()
+        .map(|a| a.read_scalar::<i64>().unwrap())
+    };
+    assert_eq!(attribute(1, 1, "Start_Laser_Time"), Some(1_000_000));
+    assert_eq!(attribute(1, 1, "End_Laser_Time"), Some(1_029_990));
+    assert_eq!(attribute(2, 1, "Start_Laser_Time"), Some(5_000_000));
+    assert_eq!(attribute(2, 1, "End_Laser_Time"), Some(5_019_990));
+    assert_eq!(attribute(1, 2, "Start_Laser_Time"), Some(7_000_000));
+    assert_eq!(
+        attribute(2, 2, "Start_Laser_Time"),
+        None,
+        "no samples, no window"
+    );
+    assert_eq!(attribute(2, 2, "End_Laser_Time"), None);
+    assert_eq!(attribute(1, 3, "Start_Laser_Time"), Some(8));
+    assert_eq!(attribute(1, 3, "End_Laser_Time"), Some(9));
+    drop(file);
+
+    // the build still reads, with the lasers' windows apart
+    let opened = open(production(), &path).unwrap();
+    assert_eq!(
+        opened.source().layers().unwrap(),
+        [LayerId(1), LayerId(2), LayerId(3)]
+    );
 }
 
 #[test]
