@@ -11,7 +11,7 @@ use build_log_io::adapters::v18::write::{
     Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
     PositionChannels, PowerCalibration, RecordValue, SensorRecord,
 };
-use build_log_io::container::{seal, MemberSource, SealOptions};
+use build_log_io::container::{append_members, seal, AppendOptions, MemberSource, SealOptions};
 use build_log_io::dispatch::{open, production};
 use build_log_model::{
     BuildSource, ChannelKey, ColumnRange, ColumnRequest, ErrorKind, EventKind, EventPlace,
@@ -564,6 +564,66 @@ fn put_samples(writer: &mut BuildWriter, laser: u32, layer: u32, n: usize) {
             .expect("a block");
         at = end;
     }
+}
+
+#[test]
+fn a_file_is_done_when_the_build_ended_and_the_archive_is_final_and_whole() {
+    // a build that ended cleanly, sealed, expecting images: not done until they are there and the archive says it is final
+    let dir = Dir::new();
+    let path = dir.0.join("done.lbl");
+    let mut writer = BuildWriter::create(&path, &info(), Options::default()).unwrap();
+    writer.begin_layer(1).unwrap();
+    put_samples(&mut writer, 1, 1, 1_000);
+    put_samples(&mut writer, 2, 1, 1_000);
+    writer.end_layer(1, 0, 1).unwrap();
+    let working = writer.finish(true).unwrap();
+    seal(
+        &working,
+        &SealOptions::new()
+            .with_schema_version(18)
+            .expect_member("images/"),
+    )
+    .unwrap();
+
+    let done = open(production(), &path).unwrap().check_done().unwrap();
+    assert_eq!(done.outcome, Outcome::Complete);
+    assert_eq!(done.archive.as_ref().unwrap().missing, ["images/"]);
+    assert!(!done.is_done());
+
+    append_members(
+        &path,
+        &AppendOptions::new()
+            .with_member(
+                "images/camera_1/layer_00001/pre.png",
+                MemberSource::Bytes(vec![0x89; 64]),
+            )
+            .with_final(true),
+    )
+    .unwrap();
+    let opened = open(production(), &path).unwrap();
+    // the build still reads after the append: the laser data and the layer list are where they were
+    assert_eq!(opened.source().layers().unwrap(), [LayerId(1)]);
+    let done = opened.check_done().unwrap();
+    assert!(done.is_done(), "{done:?}");
+    drop(opened);
+
+    // a build that did not end cleanly is not done, however complete its archive is
+    let path = dir.0.join("interrupted.lbl");
+    let mut writer = BuildWriter::create(&path, &info(), Options::default()).unwrap();
+    writer.begin_layer(1).unwrap();
+    put_samples(&mut writer, 1, 1, 1_000);
+    put_samples(&mut writer, 2, 1, 1_000);
+    writer.end_layer(1, 0, 1).unwrap();
+    let working = writer.finish(false).unwrap();
+    seal(
+        &working,
+        &SealOptions::new().with_schema_version(18).with_final(true),
+    )
+    .unwrap();
+    let done = open(production(), &path).unwrap().check_done().unwrap();
+    assert_eq!(done.outcome, Outcome::InProgress);
+    assert!(done.archive.as_ref().unwrap().is_done());
+    assert!(!done.is_done());
 }
 
 #[test]

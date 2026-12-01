@@ -16,7 +16,7 @@ use build_log_io::adapters::v18::write::{
     Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
     PositionChannels, PowerCalibration, RecordValue, SensorRecord,
 };
-use build_log_io::container::{seal, MemberSource, SealOptions};
+use build_log_io::container::{append_members, seal, AppendOptions, MemberSource, SealOptions};
 use build_log_io::dispatch::{open, production};
 use hdf5::{Dataset, Group};
 
@@ -703,7 +703,8 @@ fn main() {
     let working = writer.finish(true).expect("the build ends");
     let finished = started.elapsed();
 
-    let mut options = SealOptions::new()
+    // The seal comes first, with what is known before the build ends; the logs, the extension data and the images are appended afterwards (F11), and the last append says the archive is final.
+    let options = SealOptions::new()
         .with_machine_config_at(
             "machine_configuration/machine_config.h5",
             MemberSource::File(mcf),
@@ -719,6 +720,19 @@ fn main() {
                     .to_vec(),
             ),
         )
+        .expect_member("logs/clearbox/capture.log")
+        .expect_member("logs/clearbox/daemon/")
+        .expect_member("logs/fpga/")
+        .expect_member("extensions/sample_vendor/")
+        .expect_member("images/")
+        .with_schema_version(18)
+        .with_zip64(true);
+    seal(&working, &options).expect("the archive seals");
+    fs::rename(&working, &target).expect("the archive is moved into place");
+    let sealed = started.elapsed();
+
+    let mut append = AppendOptions::new()
+        .with_zip64(true)
         .with_member(
             "logs/clearbox/capture.log",
             MemberSource::Bytes(log_text(400, "capture").into_bytes()),
@@ -739,30 +753,49 @@ fn main() {
             "extensions/sample_vendor/scan_calibration.bin",
             MemberSource::Bytes(vec![0xA5; 20_000]),
         )
-        .with_schema_version(18)
-        .with_zip64(true);
+        .skip_member(
+            "logs/opcua/",
+            "the OPC UA server log is not captured by this version of ClearBox Capture",
+        )
+        .with_final(true);
     for (name, data) in members {
-        options = options.with_member(name, MemberSource::Bytes(data));
+        append = append.with_member(name, MemberSource::Bytes(data));
     }
-    seal(&working, &options).expect("the archive seals");
-    fs::rename(&working, &target).expect("the archive is moved into place");
-    let sealed = started.elapsed();
+    let appended = append_members(&target, &append).expect("the members are appended");
+    let finalized = started.elapsed();
     let _ = fs::remove_dir_all(&work);
 
     // read it back, and describe it
     let opened = open(production(), &target).expect("the archive opens through the registry");
+    let done = opened
+        .check_done()
+        .expect("the done check reads the archive");
     let source = opened.source();
     let build = source.build().expect("the metadata");
     let mut report = String::new();
     let _ = writeln!(report, "V18 sample build log: {}", target.display());
     let _ = writeln!(
         report,
-        "size {}, written in {:.1}s, finished in {:.1}s, sealed in {:.1}s; {} laser samples in all",
+        "size {}, written in {:.1}s, finished in {:.1}s, sealed in {:.1}s, {} members appended in {:.1}s; {} laser samples in all",
         bytes(fs::metadata(&target).map(|m| m.len()).unwrap_or(0)),
         written.as_secs_f64(),
         (finished - written).as_secs_f64(),
         (sealed - finished).as_secs_f64(),
+        appended.members_added,
+        (finalized - sealed).as_secs_f64(),
         laser_samples
+    );
+    let _ = writeln!(
+        report,
+        "\nDONE CHECK: {} (build outcome {:?}; manifest final {:?}; {} members read and checked; damaged {:?}; missing {:?}; skipped {:?}; unused bytes left in the file by the append {})",
+        if done.is_done() { "done" } else { "NOT DONE" },
+        done.outcome,
+        done.archive.as_ref().and_then(|a| a.final_state),
+        done.archive.as_ref().map_or(0, |a| a.members_checked),
+        done.archive.as_ref().map(|a| a.damaged.clone()).unwrap_or_default(),
+        done.archive.as_ref().map(|a| a.missing.clone()).unwrap_or_default(),
+        done.archive.as_ref().map(|a| a.skipped.clone()).unwrap_or_default(),
+        bytes(appended.dead_bytes)
     );
     let _ = writeln!(
         report,
@@ -798,11 +831,23 @@ fn main() {
         }
         let _ = writeln!(
             report,
-            "\nMANIFEST machine_config = {:?}, schema_version = {:?}, attachments listed = {}",
+            "\nMANIFEST machine_config = {:?}, schema_version = {:?}, final = {:?}, attachments listed = {}",
             archive.manifest().machine_config,
             archive.manifest().schema_version,
+            archive.manifest().final_state,
             archive.manifest().attachments.len()
         );
+        let _ = writeln!(report, "MANIFEST expected members:");
+        for e in &archive.manifest().expected {
+            let _ = writeln!(
+                report,
+                "  {:<45} {}",
+                e.name,
+                e.skipped
+                    .as_ref()
+                    .map_or("present".to_string(), |r| format!("skipped: {r}"))
+            );
+        }
         let _ = writeln!(report, "\nOTHER MEMBERS");
         for m in archive
             .members()

@@ -304,6 +304,57 @@ pub(crate) fn read_members<R: ReadAt + ?Sized>(reader: &R) -> Result<Option<Vec<
 
 // ---------------------------------------------------------------- what a writer produces
 
+/// One entry of the central directory as it is stored, with its name.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type RawEntry = (String, Vec<u8>);
+
+/// The entries of the central directory as they are stored (each with its name), so that a writer that adds members keeps the existing ones exactly as they were. `None` when the file has no end records.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_raw_directory<R: ReadAt + ?Sized>(
+    reader: &R,
+) -> Result<Option<Vec<RawEntry>>, Error> {
+    let Some(end) = read_end_records(reader)? else {
+        return Ok(None);
+    };
+    if end.directory_size > DIRECTORY_LIMIT {
+        return Err(corrupt(format!(
+            "the central directory claims {} bytes",
+            end.directory_size
+        )));
+    }
+    let mut directory = vec![0u8; end.directory_size as usize];
+    reader
+        .read_exact_at(end.directory_offset, &mut directory)
+        .map_err(|e| {
+            corrupt(format!(
+                "the central directory cannot be read at {}: {e}",
+                end.directory_offset
+            ))
+        })?;
+    let mut entries = Vec::new();
+    let mut at = 0usize;
+    while at < directory.len() {
+        if directory.len() - at < 46 || u32_at(&directory, at) != SIG_CENTRAL {
+            return Err(corrupt(format!(
+                "the central directory has no entry at byte {at} of it"
+            )));
+        }
+        let name_len = usize::from(u16_at(&directory, at + 28));
+        let extra_len = usize::from(u16_at(&directory, at + 30));
+        let comment_len = usize::from(u16_at(&directory, at + 32));
+        let stop = at + 46 + name_len + extra_len + comment_len;
+        if stop > directory.len() {
+            return Err(corrupt(
+                "an entry of the central directory runs past its end",
+            ));
+        }
+        let name = String::from_utf8_lossy(&directory[at + 46..at + 46 + name_len]).into_owned();
+        entries.push((name, directory[at..stop].to_vec()));
+        at = stop;
+    }
+    Ok(Some(entries))
+}
+
 /// What the header of one member of a writer's archive needs to say.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct HeaderSpec<'a> {

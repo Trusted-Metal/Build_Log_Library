@@ -257,6 +257,64 @@ impl<R: ReadAt> Archive<R> {
         }
         Ok(())
     }
+
+    /// The archive's part of the **done** check (decision F41): reads every member once and checks it against its CRC-32, and compares what the manifest expects with what the archive holds. **It reads the whole archive**, the HDF5 member too, so it is
+    /// for the final verification before a capture deletes its local copy, and not for every query. A damaged member is reported in [`DoneReport::damaged`] and does not stop the check; only a failure to read is an error.
+    pub fn check_done(&self) -> Result<DoneReport, Error> {
+        let mut damaged = Vec::new();
+        for member in &self.members {
+            match self.verify(member) {
+                Ok(()) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::Corrupt { .. }) => {
+                    damaged.push(member.name.clone())
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let mut missing = Vec::new();
+        let mut skipped = Vec::new();
+        for expected in &self.manifest.expected {
+            match &expected.skipped {
+                Some(reason) => skipped.push((expected.name.clone(), reason.clone())),
+                None => {
+                    if !self.members.iter().any(|m| expected.covers(&m.name)) {
+                        missing.push(expected.name.clone());
+                    }
+                }
+            }
+        }
+        Ok(DoneReport {
+            final_state: self.manifest.final_state,
+            members_checked: self.members.len(),
+            damaged,
+            missing,
+            skipped,
+        })
+    }
+}
+
+/// What [`Archive::check_done`] found.
+// constructed-by: library
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DoneReport {
+    /// What the manifest says of the archive being final: `None` if it does not say.
+    pub final_state: Option<bool>,
+    /// How many members were read and checked.
+    pub members_checked: usize,
+    /// The members whose bytes do not match their CRC-32.
+    pub damaged: Vec<String>,
+    /// The expected members (or folders) that are not in the archive and were not skipped.
+    pub missing: Vec<String>,
+    /// The expected members that were skipped, with the reason. Skipping is recorded and does not stop an archive from being done.
+    pub skipped: Vec<(String, String)>,
+}
+
+impl DoneReport {
+    /// Whether the archive is done: final, every member intact, and every expected member present or recorded as skipped.
+    pub fn is_done(&self) -> bool {
+        self.final_state == Some(true) && self.damaged.is_empty() && self.missing.is_empty()
+    }
 }
 
 #[cfg(test)]

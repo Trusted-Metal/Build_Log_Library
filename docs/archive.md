@@ -27,7 +27,7 @@ byte 4096     build.h5                  the HDF5 file, from its superblock to it
 
 * **Every member's data is stored**, so byte `n` of a member is byte `data_offset + n` of the file, and reading a range reads nothing else. ZIP64 end records are always written, so a reader has one path for every size; a member of 4 GiB or more, and a header at 4 GiB or more, use the ZIP64 fields.
 * **Alignment padding** is an extra field of the local header with the id `0xD935` (the one Android's `zipalign` uses): `u16 alignment`, then zeros. A reader computes the start of a member's data from its **local** header (`header_offset + 30 + name length + extra length`), never from the central directory.
-* **The manifest** (`lbl-manifest.json`, last) has `lbl_container_version` (1), `primary`, `machine_config`, `schema_version` (a hint: the HDF5 file's own marker is the authority), `attachments`, `created_by` and `created_utc`. A reader ignores keys it does not know, and refuses a `lbl_container_version` above the one it reads (`UnsupportedInVersion`). Without a manifest the primary is the first `*.h5` member that is not `machine_config.h5`.
+* **The manifest** (`lbl-manifest.json`, last) has `lbl_container_version` (1), `primary`, `machine_config`, `schema_version` (a hint: the HDF5 file's own marker is the authority), `attachments`, `created_by` and `created_utc`, and the **done state** (decision F41): `final` (true, false, or absent in an archive written before it existed) and `expected`, a list of `{name, status: "present" | "skipped", reason}`, where a name that ends in `/` stands for any member under that folder. A reader ignores keys it does not know, and refuses a `lbl_container_version` above the one it reads (`UnsupportedInVersion`). Without a manifest the primary is the first `*.h5` member that is not `machine_config.h5`.
 * The format of the headers is the same as the proof of concept's (`lbl-archive`), so an archive written by either is read by both.
 
 ## Why a stock HDF5 reads it
@@ -42,7 +42,15 @@ Two facts about the superblock that the sealing uses, both checked: HDF5 writes 
 2. **Post-build passes** write to the HDF5 data of the working file as they always did (`File::open_rw`).
 3. **Seal.** `seal(path, &SealOptions)` (1) reads where the HDF5 data ends from its superblock and cuts off anything after it, (2) reads the HDF5 data once for its **CRC-32** (`SealOptions::with_progress` reports it; a terabyte takes minutes), (3) writes the headers of `mimetype` and `build.h5` into the userblock, which is exactly big enough, (4) appends the machine configuration, the other members and the manifest, and (5) writes the central directory and end records **last**. The file is an archive from the moment they are complete: **a seal that is interrupted leaves a working file**, never a damaged archive, and sealing it again discards what the first attempt appended.
 4. **Read.** `open(path)` reads the central directory, the `mimetype` and the manifest, and then opens the HDF5 member as usual. It costs the same for a megabyte and for a terabyte. Members are read by range (`Archive::read_member_at`), and `Archive::verify` checks a member's CRC-32 when asked (it reads the whole member, so it is for ingest and archival, not for every query).
-5. **Immutable.** A sealed archive is not modified. A new version is written next to it and published with an atomic rename.
+5. **Append, and finish.** Images and logs are often known after the seal. `append_members(path, &AppendOptions)` adds members, replaces the manifest and writes a new central directory **without touching the HDF5 member or any other member, and without reading the HDF5 data**: the new members, the new manifest and the new directory go after the end of the file, so nothing already written moves. A member is never replaced, and a name must not be in the archive. `AppendOptions::expect_member` and `skip_member` update the manifest's expectations (a skipped member records why), and `with_final(true)` on the last append says that nothing more will come: **a final archive refuses further appends**. An archive that is sealed is not final unless `SealOptions::with_final(true)` says so.
+6. **Done.** `Archive::check_done()` reads every member once, checks each against its CRC-32 and compares the manifest's expectations with what the archive holds; `DoneReport::is_done()` is true when the archive is final, nothing is damaged and every expected member is present or recorded as skipped. For a build, `Opened::check_done()` adds how the build ended (`Build_Complete`), and `Done::is_done()` needs both. **This is the check a capture runs before it deletes its local copy.** It reads the whole archive, the HDF5 member too.
+7. **Otherwise immutable.** The HDF5 member of a sealed archive is not modified, and neither is a member once written. A new version of the HDF5 member is made with unseal and seal (below).
+
+### Appending: order, interruption and what it leaves
+
+The order is what makes an interruption recoverable: (1) a note, `<name>.append`, is written and synced, saying how long the archive was; (2) the new members, the new manifest and the new central directory are written, **the end records last**, so until they are complete the old directory is still the archive's; (3) the file is synced and the note removed. If the process dies in between, the file does not read as an archive (the old end records are no longer at its end), `open` says that an append was interrupted, and `seal` and `append_members` refuse until `recover_append(path)` runs. It cuts the file back to its length before the append (`RolledBack`), or, if the append had finished and only the note was left, keeps it (`Finished`). An append that fails while the process is alive puts the file back by itself.
+
+Each append leaves the previous manifest and central directory in the file as unused bytes (`AppendReport::dead_bytes`): a ZIP reader never sees them (it follows the end records), but they are not reclaimed. With one directory entry per image, a long run of small appends makes the waste grow with the member count, so append in a few large steps and not one image at a time. On Windows an append needs the file to itself, as a seal does: a reader that has it open makes the append fail with a transient I/O error, and a reader on another system sees `Modified`.
 
 ### Changing the HDF5 member of a sealed archive
 
@@ -75,15 +83,15 @@ The check before every call is one query of the open handle (`GuardedFile::is_mo
 
 | What | Where |
 |---|---|
-| The archive format: read, seal, unseal, the file guard | [`rust/archive`](../rust/archive) (`build-log-archive`): no HDF5, builds for `wasm32` without its file part |
+| The archive format: read, seal, append, unseal, the done check, the file guard | [`rust/archive`](../rust/archive) (`build-log-archive`): no HDF5, builds for `wasm32` without its file part |
 | Which kind of file a path is; `create_working_file`; the guarded source | [`rust/io/src/container`](../rust/io/src/container) |
 | The container of a version | `AdapterSetBuilder::container`, read by `dispatch::open` |
 | `ContainerKind`, `WrongContainer`, `Unsealed`, `FileChanged` | [`rust/model`](../rust/model), see [the Model's changes](models/cdm.md#changes) |
-| For a consumer: `build_log::open`, `Opened::container`, `Opened::archive`, `Opened::check_file`, `build_log::archive` | [`rust/build-log`](../rust/build-log) |
+| For a consumer: `build_log::open`, `Opened::container`, `Opened::archive`, `Opened::check_file`, `Opened::check_done`, `build_log::archive` | [`rust/build-log`](../rust/build-log) |
 
 ## What is not here yet
 
-* **The V18 adapter.** The archive layer and the rules are in place and tested with the mock versions; the adapter that maps V18's layout into the Model arrives with its own work, and registers itself with `.container(ContainerKind::Archive)` and the place of its marker (`Build`, `File_Version`). Until then `open` on a V18 archive is `Unversioned`: the dispatcher only looks for the markers that registered versions keep, and V18's is not registered yet.
-* **The version writers.** A writer for a version in an archive calls `create_working_file` and then `seal`; the writer surface of the adapters is typed `Infallible` until the writers exist.
+* **The V18 writer's registration.** The V18 adapter reads (registered as `"18"`, container `Archive`); its writer is provisional and not registered: the writer surface of the adapters belongs to IP-08, which will wrap it.
+* **The version writers.** A writer for a version in an archive calls `create_working_file`, then `seal`, then `append_members` for what was not known at the seal.
 * **Reading the machine configuration.** Out of scope for this library by rule; the Machine Config Library reads the member in place (it needs a virtual file driver, because the member is not at a power-of-two offset HDF5 searches).
 * **Compressed members.** A member that is compressed is listed and cannot be read by range; the HDF5 member must be stored, or the open is `UnsupportedInVersion`.

@@ -193,9 +193,13 @@ pub enum RecordValue<'a> {
     I64(i64),
     Bool(bool),
     Str(&'a str),
+    /// Raw bytes: stored as their lowercase hexadecimal text.
+    Bytes(&'a [u8]),
 }
 
 impl RecordValue<'_> {
+    /// The text that is stored. The live feed's digest covers this same text, so the forms are fixed: null is empty; a flag is `True` or `False`; an integer is decimal; a double is `NaN`, `inf`, `-inf`, `-0` or the shortest decimal that reads
+    /// back as the same number, with no exponent; a string is itself; bytes are lowercase hex.
     fn text(&self) -> String {
         match self {
             RecordValue::Null => String::new(),
@@ -204,6 +208,7 @@ impl RecordValue<'_> {
             RecordValue::Bool(true) => "True".to_string(),
             RecordValue::Bool(false) => "False".to_string(),
             RecordValue::Str(v) => (*v).to_string(),
+            RecordValue::Bytes(v) => v.iter().map(|b| format!("{b:02x}")).collect(),
         }
     }
 }
@@ -945,4 +950,33 @@ fn write_layer_index(sensor: &Sensor) -> Result<(), Error> {
         layout::COUNT,
         &seen.values().map(|v| v.2).collect::<Vec<_>>(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RecordValue;
+
+    /// The live feed's digest (`clearbox-feed`, `canonical_text`) covers the text that this writer stores. These are the cases its conformance vectors share, so the two cannot drift apart without a test failing on one side.
+    #[test]
+    fn the_stored_text_of_a_value_is_what_the_live_feed_digests() {
+        let cases: [(RecordValue, &str); 14] = [
+            (RecordValue::Null, ""),
+            (RecordValue::Bool(true), "True"),
+            (RecordValue::Bool(false), "False"),
+            (RecordValue::I64(-42), "-42"),
+            (RecordValue::I64(i64::MIN), "-9223372036854775808"),
+            (RecordValue::F64(0.1), "0.1"),
+            (RecordValue::F64(1e21), "1000000000000000000000"),
+            (RecordValue::F64(-0.0), "-0"),
+            (RecordValue::F64(f64::NAN), "NaN"),
+            (RecordValue::F64(f64::INFINITY), "inf"),
+            (RecordValue::F64(f64::NEG_INFINITY), "-inf"),
+            (RecordValue::Str("abc"), "abc"),
+            (RecordValue::Str(""), ""),
+            (RecordValue::Bytes(&[0, 255, 16]), "00ff10"),
+        ];
+        for (value, text) in cases {
+            assert_eq!(value.text(), text, "{value:?}");
+        }
+    }
 }

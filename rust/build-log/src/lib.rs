@@ -57,6 +57,8 @@ mod open;
 pub mod testing;
 
 #[cfg(feature = "hdf5")]
+pub use build_log_io::container::Done;
+#[cfg(feature = "hdf5")]
 pub use build_log_io::dispatch::{Registry, VersionKey};
 #[cfg(feature = "hdf5")]
 pub use open::{

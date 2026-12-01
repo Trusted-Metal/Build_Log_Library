@@ -19,7 +19,7 @@ use hdf5::Group;
 use super::marker::{peek_marker, VersionKey};
 use super::registry::{resolve, Registry};
 use crate::adapters::{AdapterSet, Surface};
-use crate::container::{detect, Detected, FileArchive, FileState, GuardedSource};
+use crate::container::{detect, Detected, Done, FileArchive, FileState, GuardedSource};
 use crate::hdf5::{from_binding, open_file};
 
 /// A build that was opened through the registry: the source, which version it is, the adapter that reads it, what that version can do, and the kind of file it came from (for an archive, the archive).
@@ -72,6 +72,16 @@ impl Opened {
     /// and the source answers `FileChanged`). `None` for a bare HDF5 file, which is not watched.
     pub fn check_file(&self) -> Option<FileState> {
         self.archive.as_ref().map(|a| a.check())
+    }
+
+    /// The **done** check (decision F41): how the build ended as its file says, and the archive's part. **It reads the whole archive**, the HDF5 member too: it is the final verification before a capture deletes its local copy, and not for every query.
+    pub fn check_done(&self) -> Result<Done, Error> {
+        let outcome = self.source.build()?.quality.outcome.clone();
+        let archive = match &self.archive {
+            Some(archive) => Some(archive.check_done()?),
+            None => None,
+        };
+        Ok(Done { outcome, archive })
     }
 
     /// The three version numbers and the adapter (BL-AR-08). The package version is the one of the package the application depends on, which is the
