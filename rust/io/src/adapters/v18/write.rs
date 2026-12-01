@@ -76,18 +76,51 @@ pub struct PowerCalibration {
     pub constants: Vec<(String, f64)>,
 }
 
+/// Which position channels a laser has, in the order of the datasets: actual X, Y, Z, then commanded X, Y, Z. **A channel that the machine does not have is not written**: a machine with an
+/// f-theta lens and no Z axis has no Z channels, and its layers hold no Z dataset. The caller says which exist, from the scanner configuration of the machine configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionChannels {
+    pub actual: [bool; 3],
+    pub commanded: [bool; 3],
+}
+
+impl PositionChannels {
+    /// A scanner with X and Y axes only (an f-theta lens).
+    pub const XY: PositionChannels = PositionChannels {
+        actual: [true, true, false],
+        commanded: [true, true, false],
+    };
+    /// A scanner with X, Y and Z axes, each measured and commanded.
+    pub const XYZ: PositionChannels = PositionChannels {
+        actual: [true; 3],
+        commanded: [true; 3],
+    };
+
+    /// Whether the channel `k` exists: 0 to 2 are actual X, Y, Z, and 3 to 5 are commanded X, Y, Z.
+    pub fn has(&self, k: usize) -> bool {
+        if k < 3 {
+            self.actual[k]
+        } else {
+            self.commanded[k - 3]
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LaserInfo {
     pub number: u32,
+    /// Which position channels the laser has.
+    pub channels: PositionChannels,
     /// The laser's own attributes (bit resolutions, scan head offset, wavelength, ...), written as they are.
     pub attributes: Vec<(String, Attr)>,
     pub corrections: Option<CorrectionSet>,
 }
 
 impl LaserInfo {
-    pub fn new(number: u32) -> Self {
+    pub fn new(number: u32, channels: PositionChannels) -> Self {
         LaserInfo {
             number,
+            channels,
             attributes: Vec::new(),
             corrections: None,
         }
@@ -140,11 +173,11 @@ impl Default for Options {
     }
 }
 
-/// Some samples of one laser in one layer, all eight channels, of one length.
+/// Some samples of one laser in one layer, of one length: the position channels that the laser has, and its power and state.
 #[derive(Debug, Clone, Copy)]
 pub struct LaserBlock<'a> {
-    /// Actual X, Y, Z, then Commanded X, Y, Z.
-    pub positions: [&'a [i32]; 6],
+    /// Actual X, Y, Z, then Commanded X, Y, Z. `Some` for exactly the channels that the laser has.
+    pub positions: [Option<&'a [i32]>; 6],
     pub power: &'a [f32],
     pub state: &'a [u8],
 }
@@ -347,8 +380,9 @@ fn child(parent: &Group, name: &str) -> Result<Group, Error> {
 
 struct LaserState {
     number: u32,
-    /// The datasets of the open layer: six positions, power, state.
-    open: Vec<Dataset>,
+    channels: PositionChannels,
+    /// The datasets of the open layer: six positions (`None` for a channel the laser does not have), power, state.
+    open: Vec<Option<Dataset>>,
     positions: [Vec<i32>; 6],
     power: Vec<f32>,
     state: Vec<u8>,
@@ -357,9 +391,10 @@ struct LaserState {
 }
 
 impl LaserState {
-    fn new(number: u32) -> Self {
+    fn new(number: u32, channels: PositionChannels) -> Self {
         LaserState {
             number,
+            channels,
             open: Vec::new(),
             positions: Default::default(),
             power: Vec::new(),
@@ -454,7 +489,7 @@ impl BuildWriter {
                 write_corrections(&group, corrections)?;
             }
             group.create_group(layout::MONITORING_DATA).w()?;
-            lasers.push(LaserState::new(laser.number));
+            lasers.push(LaserState::new(laser.number, laser.channels));
         }
         build.create_group(layout::SENSORS).w()?;
         Ok(BuildWriter {
@@ -506,23 +541,25 @@ impl BuildWriter {
                 .create_group(&format!("{}{layer}", layout::LAYER_PREFIX))
                 .w()?;
             state.open.clear();
-            for name in layout::POSITIONS {
-                if self.options.encode {
+            for (k, name) in layout::POSITIONS.into_iter().enumerate() {
+                if !state.channels.has(k) {
+                    state.open.push(None);
+                } else if self.options.encode {
                     let ds = growing::<u32>(&group, name, chunk, coordinates)?;
                     delta::mark(&ds, chunk)?;
-                    state.open.push(ds);
+                    state.open.push(Some(ds));
                 } else {
                     state
                         .open
-                        .push(growing::<i32>(&group, name, chunk, coordinates)?);
+                        .push(Some(growing::<i32>(&group, name, chunk, coordinates)?));
                 }
             }
             state
                 .open
-                .push(growing::<f32>(&group, layout::POWER, chunk, plain)?);
+                .push(Some(growing::<f32>(&group, layout::POWER, chunk, plain)?));
             state
                 .open
-                .push(growing::<u8>(&group, layout::STATE, chunk, plain)?);
+                .push(Some(growing::<u8>(&group, layout::STATE, chunk, plain)?));
             state.written = 0;
         }
         self.open_layer = Some(layer);
@@ -535,11 +572,6 @@ impl BuildWriter {
             return Err(invalid("no layer is open"));
         }
         let n = block.power.len();
-        if block.state.len() != n || block.positions.iter().any(|p| p.len() != n) {
-            return Err(invalid(
-                "the channels of a block hold different numbers of samples",
-            ));
-        }
         let chunk = self.options.laser_chunk;
         let encode = self.options.encode;
         let state = self
@@ -547,8 +579,35 @@ impl BuildWriter {
             .iter_mut()
             .find(|l| l.number == laser)
             .ok_or_else(|| invalid(format!("the build has no laser {laser}")))?;
+        if block.state.len() != n {
+            return Err(invalid(
+                "the channels of a block hold different numbers of samples",
+            ));
+        }
+        for (k, samples) in block.positions.iter().enumerate() {
+            match samples {
+                Some(samples) if !state.channels.has(k) => {
+                    return Err(invalid(format!(
+                        "laser {laser} has no position channel {k}, and a block gave samples for it"
+                    )));
+                }
+                None if state.channels.has(k) => {
+                    return Err(invalid(format!(
+                        "laser {laser} has position channel {k}, and a block gave no samples for it"
+                    )));
+                }
+                Some(samples) if samples.len() != n => {
+                    return Err(invalid(
+                        "the channels of a block hold different numbers of samples",
+                    ));
+                }
+                _ => {}
+            }
+        }
         for (buffer, samples) in state.positions.iter_mut().zip(block.positions) {
-            buffer.extend_from_slice(samples);
+            if let Some(samples) = samples {
+                buffer.extend_from_slice(samples);
+            }
         }
         state.power.extend_from_slice(block.power);
         state.state.extend_from_slice(block.state);
@@ -730,6 +789,9 @@ fn check_sensor_name(name: &str) -> Result<(), Error> {
 fn write_laser(state: &mut LaserState, n: usize, chunk: usize, encode: bool) -> Result<(), Error> {
     let at = state.written;
     for (k, ds) in state.open[..6].iter().enumerate() {
+        let Some(ds) = ds else {
+            continue;
+        };
         let samples: Vec<i32> = state.positions[k].drain(..n).collect();
         if encode {
             let mut coded = Vec::with_capacity(n);
@@ -740,9 +802,13 @@ fn write_laser(state: &mut LaserState, n: usize, chunk: usize, encode: bool) -> 
         }
     }
     let power: Vec<f32> = state.power.drain(..n).collect();
-    append(&state.open[6], at, &power)?;
+    if let Some(ds) = &state.open[6] {
+        append(ds, at, &power)?;
+    }
     let flags: Vec<u8> = state.state.drain(..n).collect();
-    append(&state.open[7], at, &flags)?;
+    if let Some(ds) = &state.open[7] {
+        append(ds, at, &flags)?;
+    }
     state.written += n;
     Ok(())
 }

@@ -8,7 +8,7 @@
 //!   /Lasers/Laser_N                             attrs: the laser's own (bit resolutions, offsets, wavelength, ...), kept as they are
 //!     /Corrections                              Correction_File (uint8), Inverse_Correction_Data (float64 257x257x2), Power_Calibration/ (kept as they are)
 //!     /Monitoring_Data/Layer_M                  attrs Start_Laser_Time, End_Laser_Time (microseconds)
-//!         Actual_X Actual_Y Actual_Z Commanded_X Commanded_Y Commanded_Z   int32, or uint32 in the delta coding (hdf5::delta)
+//!         Actual_X Actual_Y Actual_Z Commanded_X Commanded_Y Commanded_Z   int32, or uint32 in the delta coding (hdf5::delta); only for the axes the machine has
 //!         Power (float32, volts)  State (uint8)
 //!   /Sensors/<name>                             a flat name; one group for each OPC UA signal
 //!     /Calibration_Data                         attrs Output_units, ... (optional)

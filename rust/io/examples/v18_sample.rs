@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use build_log_io::adapters::v18::write::{
     Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
-    PowerCalibration, RecordValue, SensorRecord,
+    PositionChannels, PowerCalibration, RecordValue, SensorRecord,
 };
 use build_log_io::container::{seal, MemberSource, SealOptions};
 use build_log_io::dispatch::{open, production};
@@ -611,6 +611,7 @@ fn main() {
         lasers: (1..=2)
             .map(|number| LaserInfo {
                 number,
+                channels: PositionChannels::XYZ,
                 attributes: laser_attributes(number),
                 corrections: Some(corrections(number)),
             })
@@ -665,7 +666,7 @@ fn main() {
                     .append_laser(
                         laser,
                         &LaserBlock {
-                            positions: std::array::from_fn(|k| &s.positions[k][at..end]),
+                            positions: std::array::from_fn(|k| Some(&s.positions[k][at..end])),
                             power: &s.power[at..end],
                             state: &s.state[at..end],
                         },

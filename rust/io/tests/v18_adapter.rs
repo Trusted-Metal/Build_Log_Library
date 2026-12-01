@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use build_log_io::adapters::v18::write::{
     Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
-    PowerCalibration, RecordValue, SensorRecord,
+    PositionChannels, PowerCalibration, RecordValue, SensorRecord,
 };
 use build_log_io::container::{seal, MemberSource, SealOptions};
 use build_log_io::dispatch::{open, production};
@@ -39,9 +39,19 @@ impl Drop for Dir {
     }
 }
 
+/// Laser 1 has three axes; laser 2 has an f-theta lens and so only X and Y.
+fn channels_of(number: u32) -> PositionChannels {
+    if number == 2 {
+        PositionChannels::XY
+    } else {
+        PositionChannels::XYZ
+    }
+}
+
 fn laser_info(number: u32) -> LaserInfo {
     LaserInfo {
         number,
+        channels: channels_of(number),
         attributes: vec![
             ("Actual_Bit_Resolution".to_string(), Attr::Int(20)),
             ("Wavelength".to_string(), Attr::Float(1070.0)),
@@ -131,7 +141,9 @@ fn write_build(dir: &Dir, options: Options, complete: bool) -> PathBuf {
                     .append_laser(
                         laser,
                         &LaserBlock {
-                            positions: std::array::from_fn(|k| &p[k][at..end]),
+                            positions: std::array::from_fn(|k| {
+                                channels_of(laser).has(k).then(|| &p[k][at..end])
+                            }),
                             power: &pw[at..end],
                             state: &st[at..end],
                         },
@@ -243,6 +255,17 @@ fn check_lasers(source: &dyn BuildSource) {
                     Some(laser(number)),
                     ChannelKey::new([name]),
                 );
+                // a channel that the laser does not have is not present, and is not an empty column
+                if !channels_of(number).has(k) {
+                    let error = source
+                        .read(&request, &context)
+                        .expect_err("the laser has no such channel");
+                    assert!(
+                        matches!(error.kind(), ErrorKind::NotPresent { .. }),
+                        "laser {number} {name}: {error:?}"
+                    );
+                    continue;
+                }
                 let data = source
                     .read(&request, &context)
                     .unwrap_or_else(|e| panic!("layer {layer} laser {number} {name}: {e}"));
@@ -408,6 +431,35 @@ fn the_file_holds_what_the_format_notes_say_and_nothing_else() {
     );
     let laser = build.group("Lasers/Laser_1").unwrap();
     assert!(laser.attr("Sample_Period").is_err());
+    // the layers hold exactly the channels that the laser has: an f-theta laser (2) has no Z dataset
+    assert_eq!(
+        names(&laser.group("Monitoring_Data/Layer_1").unwrap()),
+        [
+            "Actual_X",
+            "Actual_Y",
+            "Actual_Z",
+            "Commanded_X",
+            "Commanded_Y",
+            "Commanded_Z",
+            "Power",
+            "State"
+        ]
+    );
+    assert_eq!(
+        names(
+            &build
+                .group("Lasers/Laser_2/Monitoring_Data/Layer_1")
+                .unwrap()
+        ),
+        [
+            "Actual_X",
+            "Actual_Y",
+            "Commanded_X",
+            "Commanded_Y",
+            "Power",
+            "State"
+        ]
+    );
     assert_eq!(names(&laser), ["Corrections", "Monitoring_Data"]);
     let corrections = laser.group("Corrections").unwrap();
     assert_eq!(
@@ -490,6 +542,27 @@ fn the_fixture_miniature_reads_its_lasers_through_the_adapter() {
         }
     }
     assert!(source.build().unwrap().events.is_empty());
+}
+
+#[test]
+fn a_block_must_match_the_channels_the_laser_has() {
+    let dir = Dir::new();
+    let mut writer = BuildWriter::create(dir.0.join("x.lbl"), &info(), Options::default()).unwrap();
+    writer.begin_layer(1).unwrap();
+    let (p, pw, st) = (positions(2, 1, 4), power(4), state(4));
+    let block = |with: &dyn Fn(usize) -> bool| LaserBlock {
+        positions: std::array::from_fn(|k| with(k).then(|| &p[k][..])),
+        power: &pw,
+        state: &st,
+    };
+    // laser 2 has no Z: samples for it are refused, and so is a missing X
+    assert!(writer.append_laser(2, &block(&|_| true)).is_err());
+    assert!(writer
+        .append_laser(2, &block(&|k| k == 1 || k == 4))
+        .is_err());
+    writer
+        .append_laser(2, &block(&|k| k != 2 && k != 5))
+        .unwrap();
 }
 
 #[test]
