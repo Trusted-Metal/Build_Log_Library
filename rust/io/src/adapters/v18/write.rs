@@ -7,21 +7,21 @@
 //!   compressed when a dataset closes. The last, partial chunk of a layer is written once, when the layer ends. **The six position channels are delta + zigzag coded** (decision F33,
 //!   [`crate::hdf5::delta`]) with the run restarting at every chunk, shuffled and deflated; power and state are deflated without shuffle (on real laser power shuffle makes it larger,
 //!   decision F30 as amended).
-//! * **Each sensor is one set of columns for the whole build** (decision F29), created when its first record arrives. Records are appended as they arrive and sorted by their source
-//!   time **once, at the end, and only for the sensors that received any out of order**. The chunk index (`Ts_Index`) is kept as the records go in and rebuilt by the sort, and
-//!   the layer index (`Layer_Index`) is made at the end from the labels.
+//! * **Each sensor is one set of columns for the whole build** (decision F29), created when its first record arrives: `Source_Ts`, `Value` (text), `Layer_Id` and the chunk index
+//!   `Ts_Index`. Records are appended as they arrive and sorted by their source time **once, at the end, and only for the sensors that received any out of order**; the layer index
+//!   (`Layer_Index`) is made at the end from the labels.
 //! * **A record's layer is a label, kept as recorded** (it is not derived from the time), and 0 means before the build.
+//! * **A value is stored as text**, as the fixture stores it: a number is the shortest text that reads back as the same number, a flag is `True` or `False`, and no value is the empty
+//!   text. The writer takes typed values and formats them, so that the text is one form for one value.
 //! * **`flush` is mandatory for a crash to be survivable** (decision F32): a file that is killed without a flush may not open at all; with one, it opens and holds everything up to the
 //!   flush. It also writes each sensor's partial chunk, so that a crash does not lose every record since the last full chunk.
-//!
-//! A value's type is the sensor's, fixed by its first non-null record (or by [`BuildWriter::declare_sensor`]); a record of another type is refused, and never converted.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use build_log_model::{Error, ErrorKind, Violation};
-use hdf5::types::VarLenUnicode;
-use hdf5::{Dataset, File, Group, H5Type};
+use hdf5::types::{FixedAscii, VarLenUnicode};
+use hdf5::{Dataset, File, Group, H5Type, Location};
 
 use super::layout;
 use crate::container::create_working_file;
@@ -48,6 +48,52 @@ impl<T> Wrap<T> for hdf5::Result<T> {
     }
 }
 
+/// An attribute that the writer is handed and writes as it is: the caller names it, so that no name of the file is spelled here but the layout's.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Attr {
+    Int(i32),
+    Float(f64),
+    Text(String),
+}
+
+/// What a laser was calibrated with, written as the fixture has it under the laser's `Corrections`.
+#[derive(Debug, Clone, Default)]
+pub struct CorrectionSet {
+    /// The scan field correction file, byte for byte, and what is known about the document.
+    pub file: Vec<u8>,
+    pub file_attributes: Vec<(String, Attr)>,
+    /// The inverse correction grid: `float64` of `inverse_shape`, row-major.
+    pub inverse: Vec<f64>,
+    pub inverse_shape: [usize; 3],
+    /// How a power in volts becomes watts.
+    pub power: Option<PowerCalibration>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PowerCalibration {
+    pub attributes: Vec<(String, Attr)>,
+    /// The constants of the equation, by name, in order.
+    pub constants: Vec<(String, f64)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LaserInfo {
+    pub number: u32,
+    /// The laser's own attributes (bit resolutions, scan head offset, wavelength, ...), written as they are.
+    pub attributes: Vec<(String, Attr)>,
+    pub corrections: Option<CorrectionSet>,
+}
+
+impl LaserInfo {
+    pub fn new(number: u32) -> Self {
+        LaserInfo {
+            number,
+            attributes: Vec::new(),
+            corrections: None,
+        }
+    }
+}
+
 /// What a build says about itself, written once when the file is made.
 #[derive(Debug, Clone, Default)]
 pub struct BuildInfo {
@@ -56,8 +102,8 @@ pub struct BuildInfo {
     pub username: String,
     pub alloy: String,
     pub project_id: String,
-    pub number_of_parts: i64,
-    pub layer_thickness: f64,
+    pub number_of_parts: i32,
+    pub layer_thickness: f32,
     pub layer_thickness_units: String,
     /// The machine configuration the build was captured with: its name, and its hash (a mismatch with the sealed machine configuration is a defect).
     pub source_mcf_name: String,
@@ -65,14 +111,9 @@ pub struct BuildInfo {
     /// The software that makes the capture, for example `ClearBox Capture` and `1.0.2-rc.7`.
     pub software_name: String,
     pub software_version: String,
-    /// The lasers, each with its sample period in seconds.
-    pub lasers: Vec<LaserInfo>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct LaserInfo {
-    pub number: u32,
+    /// The sample period of the lasers, in seconds: one for the whole build.
     pub sample_period_s: f64,
+    pub lasers: Vec<LaserInfo>,
 }
 
 /// How the writer lays the data out. The defaults are the ones that the benchmarks measured.
@@ -108,30 +149,10 @@ pub struct LaserBlock<'a> {
     pub state: &'a [u8],
 }
 
-/// The type of a sensor's values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueType {
-    F64,
-    I64,
-    Bool,
-    Str,
-}
-
-impl ValueType {
-    fn word(self) -> &'static str {
-        match self {
-            ValueType::F64 => layout::TYPE_F64,
-            ValueType::I64 => layout::TYPE_I64,
-            ValueType::Bool => layout::TYPE_BOOL,
-            ValueType::Str => layout::TYPE_STR,
-        }
-    }
-}
-
-/// One value of a record.
+/// One value of a record, as the source gave it. It is stored as text.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Value<'a> {
-    /// No value: stored as the type's zero with the null flag.
+pub enum RecordValue<'a> {
+    /// No value: stored as the empty text.
     Null,
     F64(f64),
     I64(i64),
@@ -139,14 +160,15 @@ pub enum Value<'a> {
     Str(&'a str),
 }
 
-impl Value<'_> {
-    fn kind(&self) -> Option<ValueType> {
+impl RecordValue<'_> {
+    fn text(&self) -> String {
         match self {
-            Value::Null => None,
-            Value::F64(_) => Some(ValueType::F64),
-            Value::I64(_) => Some(ValueType::I64),
-            Value::Bool(_) => Some(ValueType::Bool),
-            Value::Str(_) => Some(ValueType::Str),
+            RecordValue::Null => String::new(),
+            RecordValue::F64(v) => v.to_string(),
+            RecordValue::I64(v) => v.to_string(),
+            RecordValue::Bool(true) => "True".to_string(),
+            RecordValue::Bool(false) => "False".to_string(),
+            RecordValue::Str(v) => (*v).to_string(),
         }
     }
 }
@@ -158,37 +180,13 @@ pub struct SensorRecord<'a> {
     /// The layer the machine labelled it with; 0 for before the build.
     pub layer: u32,
     pub source_ts_ns: u64,
-    pub server_ts_ns: u64,
-    pub quality: u32,
-    pub value: Value<'a>,
+    pub value: RecordValue<'a>,
 }
 
-/// An image that is a member of the archive: where it is and what it is, for the index.
-#[derive(Debug, Clone)]
-pub struct ImageEntry {
-    pub layer: u32,
-    /// 0 before the exposure, 1 after it.
-    pub phase: u8,
-    pub camera: String,
-    /// The name of the member in the archive.
-    pub member: String,
-    pub width: u32,
-    pub height: u32,
-    pub bytes: u64,
-    pub crc32: u32,
-    pub source_ts_ns: u64,
-}
-
-/// An acquisition loss: samples of a laser in a layer that were not recorded.
-#[derive(Debug, Clone)]
-pub struct LossEntry {
-    pub layer: u32,
-    pub laser: u32,
-    pub from_index: u64,
-    pub to_index: u64,
-    pub ts_ns: u64,
-    pub source: String,
-    pub detail: String,
+/// What a sensor says about itself, for its `Calibration_Data`.
+#[derive(Debug, Clone, Default)]
+pub struct Calibration {
+    pub output_units: String,
 }
 
 // ---------------------------------------------------------------- datasets
@@ -243,30 +241,98 @@ fn column<T: H5Type>(group: &Group, name: &str, data: &[T]) -> Result<(), Error>
     Ok(())
 }
 
-fn text_attr(group: &Group, name: &str, value: &str) -> Result<(), Error> {
+fn text_attr(at: &Location, name: &str, value: &str) -> Result<(), Error> {
     let text: VarLenUnicode = value.parse().map_err(|_| {
         invalid(format!(
             "the text of `{name}` holds a character that cannot be stored"
         ))
     })?;
-    group
-        .new_attr::<VarLenUnicode>()
+    at.new_attr::<VarLenUnicode>()
         .create(name)
         .and_then(|a| a.write_scalar(&text))
         .w()
 }
 
-fn scalar_attr<T: H5Type>(group: &Group, name: &str, value: T) -> Result<(), Error> {
-    group
-        .new_attr::<T>()
+fn scalar_attr<T: H5Type>(at: &Location, name: &str, value: T) -> Result<(), Error> {
+    at.new_attr::<T>()
         .create(name)
         .and_then(|a| a.write_scalar(&value))
         .w()
 }
 
+fn put_attributes(at: &Location, attributes: &[(String, Attr)]) -> Result<(), Error> {
+    for (name, value) in attributes {
+        match value {
+            Attr::Int(v) => scalar_attr(at, name, *v)?,
+            Attr::Float(v) => scalar_attr(at, name, *v)?,
+            Attr::Text(v) => text_attr(at, name, v)?,
+        }
+    }
+    Ok(())
+}
+
 fn append<T: H5Type>(ds: &Dataset, at: usize, data: &[T]) -> Result<(), Error> {
     ds.resize(at + data.len()).w()?;
     ds.write_slice(data, at..at + data.len()).w()
+}
+
+#[derive(H5Type, Clone, Debug)]
+#[repr(C)]
+struct Constant {
+    name: FixedAscii<64>,
+    value: f64,
+}
+
+fn write_corrections(laser: &Group, corrections: &CorrectionSet) -> Result<(), Error> {
+    let group = laser.create_group(layout::CORRECTIONS).w()?;
+    let file = group
+        .new_dataset::<u8>()
+        .shape(corrections.file.len())
+        .create(layout::CORRECTION_FILE)
+        .w()?;
+    if !corrections.file.is_empty() {
+        file.write(&corrections.file).w()?;
+    }
+    put_attributes(&file, &corrections.file_attributes)?;
+    let [a, b, c] = corrections.inverse_shape;
+    if corrections.inverse.len() != a * b * c {
+        return Err(invalid(
+            "the inverse correction grid does not fill its shape",
+        ));
+    }
+    if !corrections.inverse.is_empty() {
+        let grid = group
+            .new_dataset::<f64>()
+            .shape([a, b, c])
+            .create(layout::INVERSE_CORRECTION_DATA)
+            .w()?;
+        grid.write_raw(&corrections.inverse).w()?;
+    }
+    if let Some(power) = &corrections.power {
+        let p = group.create_group(layout::POWER_CALIBRATION).w()?;
+        put_attributes(&p, &power.attributes)?;
+        let rows: Vec<Constant> = power
+            .constants
+            .iter()
+            .map(|(name, value)| {
+                Ok(Constant {
+                    name: FixedAscii::from_ascii(name.as_bytes()).map_err(|_| {
+                        invalid("a constant's name is not ASCII of 64 bytes or fewer")
+                    })?,
+                    value: *value,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        let ds = p
+            .new_dataset::<Constant>()
+            .shape(rows.len())
+            .create(layout::DERIVATION_EQUATION_CONSTANTS)
+            .w()?;
+        if !rows.is_empty() {
+            ds.write(&rows).w()?;
+        }
+    }
+    Ok(())
 }
 
 fn child(parent: &Group, name: &str) -> Result<Group, Error> {
@@ -307,30 +373,20 @@ impl LaserState {
 
 struct Columns {
     ts: Dataset,
-    server: Dataset,
     value: Dataset,
-    quality: Dataset,
     layer: Dataset,
-    flags: Dataset,
     index: Dataset,
 }
 
 #[derive(Default)]
 struct Pending {
     ts: Vec<u64>,
-    server: Vec<u64>,
-    quality: Vec<u32>,
     layer: Vec<u32>,
-    flags: Vec<u8>,
-    f: Vec<f64>,
-    i: Vec<i64>,
-    b: Vec<u8>,
-    s: Vec<VarLenUnicode>,
+    value: Vec<VarLenUnicode>,
 }
 
 struct Sensor {
-    group: Group,
-    kind: ValueType,
+    records: Group,
     columns: Columns,
     rows: usize,
     pending: Pending,
@@ -345,12 +401,9 @@ pub struct BuildWriter {
     options: Options,
     lasers: Vec<LaserState>,
     sensors: BTreeMap<String, Sensor>,
-    declared: BTreeMap<String, ValueType>,
+    calibrations: BTreeMap<String, Calibration>,
     open_layer: Option<u32>,
     layers_ended: usize,
-    clocks: Vec<(u32, u64, u64)>,
-    images: Vec<ImageEntry>,
-    losses: Vec<LossEntry>,
 }
 
 impl BuildWriter {
@@ -387,6 +440,7 @@ impl BuildWriter {
         )?;
         scalar_attr(&build, layout::NUMBER_OF_PARTS, info.number_of_parts)?;
         scalar_attr(&build, layout::LAYER_THICKNESS, info.layer_thickness)?;
+        scalar_attr(&build, layout::SAMPLE_PERIOD, info.sample_period_s)?;
         // a build is not complete until `finish` says so: a file that is left as it is, by a crash, never reads as complete
         scalar_attr(&build, layout::BUILD_COMPLETE, 0u8)?;
         let lasers_group = build.create_group(layout::LASERS).w()?;
@@ -395,22 +449,23 @@ impl BuildWriter {
             let group = lasers_group
                 .create_group(&format!("{}{}", layout::LASER_PREFIX, laser.number))
                 .w()?;
-            scalar_attr(&group, layout::SAMPLE_PERIOD, laser.sample_period_s)?;
+            put_attributes(&group, &laser.attributes)?;
+            if let Some(corrections) = &laser.corrections {
+                write_corrections(&group, corrections)?;
+            }
             group.create_group(layout::MONITORING_DATA).w()?;
             lasers.push(LaserState::new(laser.number));
         }
+        build.create_group(layout::SENSORS).w()?;
         Ok(BuildWriter {
             file,
             path: path.as_ref().to_path_buf(),
             options,
             lasers,
             sensors: BTreeMap::new(),
-            declared: BTreeMap::new(),
+            calibrations: BTreeMap::new(),
             open_layer: None,
             layers_ended: 0,
-            clocks: Vec::new(),
-            images: Vec::new(),
-            losses: Vec::new(),
         })
     }
 
@@ -535,48 +590,34 @@ impl BuildWriter {
 
     // ---------------------------------------------------------------- the sensors
 
-    /// Says what type a sensor's values are, before its first record: the only way to start a sensor with a null.
-    pub fn declare_sensor(&mut self, name: &str, kind: ValueType) -> Result<(), Error> {
-        match self.sensors.get(name) {
-            Some(sensor) if sensor.kind != kind => Err(invalid(format!(
-                "the sensor `{name}` already holds {:?} values",
-                sensor.kind
-            ))),
-            _ => {
-                self.declared.insert(name.to_string(), kind);
-                Ok(())
-            }
-        }
-    }
-
-    fn start_sensor(&mut self, name: &str, kind: ValueType) -> Result<(), Error> {
-        // a sensor's name is its path: the groups above the sensor are folders, so no sensor can be inside another, and no segment can be empty
-        if name
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-        {
+    /// Gives a sensor a `Calibration_Data` group, before its first record. A sensor that is not given one has none, as the fixture's command sensors have none.
+    pub fn declare_sensor(&mut self, name: &str, calibration: Calibration) -> Result<(), Error> {
+        check_sensor_name(name)?;
+        if self.sensors.contains_key(name) {
             return Err(invalid(format!(
-                "`{name}` is not a sensor name: every `/`-separated part needs a name"
+                "the sensor `{name}` has records already: declare it before its first"
             )));
         }
-        for other in self.sensors.keys() {
-            if other.starts_with(&format!("{name}/")) || name.starts_with(&format!("{other}/")) {
-                return Err(invalid(format!(
-                    "the sensor `{name}` would be inside or around the sensor `{other}`"
-                )));
-            }
-        }
+        self.calibrations.insert(name.to_string(), calibration);
+        Ok(())
+    }
+
+    fn start_sensor(&mut self, name: &str) -> Result<(), Error> {
+        check_sensor_name(name)?;
         let chunk = self.options.sensor_chunk;
         let filters = self.filters(true);
-        let group = child(&child(&self.mount()?, layout::SENSORS)?, name)?;
-        text_attr(&group, layout::VALUE_TYPE, kind.word())?;
+        let group = child(&self.mount()?, layout::SENSORS)?
+            .create_group(name)
+            .w()?;
+        if let Some(calibration) = self.calibrations.get(name) {
+            let c = group.create_group(layout::CALIBRATION_DATA).w()?;
+            text_attr(&c, layout::OUTPUT_UNITS, &calibration.output_units)?;
+        }
         let records = group.create_group(layout::SENSOR_RECORDS).w()?;
-        let value = match kind {
-            ValueType::F64 => growing::<f64>(&records, layout::VALUE, chunk, filters)?,
-            ValueType::I64 => growing::<i64>(&records, layout::VALUE, chunk, filters)?,
-            ValueType::Bool => growing::<u8>(&records, layout::VALUE, chunk, filters)?,
+        let columns = Columns {
+            ts: growing::<u64>(&records, layout::SOURCE_TS, chunk, filters)?,
             // variable-length text lives in the global heap: the filters would only touch the pointers
-            ValueType::Str => growing::<VarLenUnicode>(
+            value: growing::<VarLenUnicode>(
                 &records,
                 layout::VALUE,
                 chunk,
@@ -586,21 +627,13 @@ impl BuildWriter {
                     fletcher32: false,
                 },
             )?,
-        };
-        let columns = Columns {
-            ts: growing::<u64>(&records, layout::SOURCE_TS, chunk, filters)?,
-            server: growing::<u64>(&records, layout::SERVER_TS, chunk, filters)?,
-            value,
-            quality: growing::<u32>(&records, layout::QUALITY, chunk, filters)?,
             layer: growing::<u32>(&records, layout::LAYER, chunk, filters)?,
-            flags: growing::<u8>(&records, layout::FLAGS, chunk, filters)?,
             index: growing::<u64>(&records, layout::TS_INDEX, 1024, self.filters(false))?,
         };
         self.sensors.insert(
             name.to_string(),
             Sensor {
-                group,
-                kind,
+                records,
                 columns,
                 rows: 0,
                 pending: Pending::default(),
@@ -614,56 +647,23 @@ impl BuildWriter {
     /// One OPC UA record. It is kept until a chunk of its sensor is full.
     pub fn record(&mut self, r: &SensorRecord<'_>) -> Result<(), Error> {
         if !self.sensors.contains_key(r.sensor) {
-            let kind = r
-                .value
-                .kind()
-                .or_else(|| self.declared.get(r.sensor).copied())
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "the first record of `{}` is null and its type is not declared",
-                        r.sensor
-                    ))
-                })?;
-            self.start_sensor(r.sensor, kind)?;
+            self.start_sensor(r.sensor)?;
         }
         let chunk = self.options.sensor_chunk;
         let sensor = self.sensors.get_mut(r.sensor).expect("it was just started");
-        if let Some(kind) = r.value.kind() {
-            if kind != sensor.kind {
-                return Err(invalid(format!(
-                    "the sensor `{}` holds {:?} values and a {kind:?} value was given",
-                    r.sensor, sensor.kind
-                )));
-            }
-        }
+        let text: VarLenUnicode = r
+            .value
+            .text()
+            .parse()
+            .map_err(|_| invalid("a value holds a character that cannot be stored"))?;
         if r.source_ts_ns < sensor.max_ts {
             sensor.unsorted = true;
         }
         sensor.max_ts = sensor.max_ts.max(r.source_ts_ns);
         let p = &mut sensor.pending;
         p.ts.push(r.source_ts_ns);
-        p.server.push(r.server_ts_ns);
-        p.quality.push(r.quality);
         p.layer.push(r.layer);
-        p.flags.push(if r.value == Value::Null {
-            layout::FLAG_NULL
-        } else {
-            0
-        });
-        match (sensor.kind, r.value) {
-            (ValueType::F64, Value::F64(v)) => p.f.push(v),
-            (ValueType::F64, _) => p.f.push(0.0),
-            (ValueType::I64, Value::I64(v)) => p.i.push(v),
-            (ValueType::I64, _) => p.i.push(0),
-            (ValueType::Bool, Value::Bool(v)) => p.b.push(u8::from(v)),
-            (ValueType::Bool, _) => p.b.push(0),
-            (ValueType::Str, Value::Str(v)) => p
-                .s
-                .push(v.parse().map_err(|_| {
-                    invalid("a text value holds a character that cannot be stored")
-                })?),
-            (ValueType::Str, _) => p.s.push(VarLenUnicode::default()),
-        }
+        p.value.push(text);
         // whole chunks only, kept aligned with the chunk index even after a partial flush
         loop {
             let room = chunk - sensor.rows % chunk;
@@ -676,20 +676,6 @@ impl BuildWriter {
     }
 
     // ---------------------------------------------------------------- the rest
-
-    /// What both clocks read at the start of a layer: the laser's (the FPGA's) and the PLC's, in nanoseconds. They share no hardware clock, so this is how a time on one is
-    /// related to a time on the other.
-    pub fn clock_sample(&mut self, layer: u32, fpga_ns: u64, plc_ns: u64) {
-        self.clocks.push((layer, fpga_ns, plc_ns));
-    }
-
-    pub fn add_image(&mut self, image: ImageEntry) {
-        self.images.push(image);
-    }
-
-    pub fn add_loss(&mut self, loss: LossEntry) {
-        self.losses.push(loss);
-    }
 
     /// Writes what the sensors hold in partial chunks, and flushes the file to the operating system. **Call it at least once a layer** (decision F32): a file that is killed without
     /// a flush may not open at all, and one that was flushed opens and holds everything up to it.
@@ -704,7 +690,7 @@ impl BuildWriter {
         self.file.flush().w()
     }
 
-    /// Ends the build: sorts the sensors that need it, writes the indexes and the tables, and marks the build complete (or not: a build that ended in a loss or a recovery says so).
+    /// Ends the build: sorts the sensors that need it, writes the layer indexes, and marks the build complete (or not: a build that ended in a loss or a recovery says so).
     /// Returns the path of the working file, which is ready to be sealed into an archive.
     pub fn finish(mut self, complete: bool) -> Result<PathBuf, Error> {
         if let Some(open) = self.open_layer {
@@ -719,122 +705,7 @@ impl BuildWriter {
             write_layer_index(sensor)?;
         }
         let mount = self.mount()?;
-        scalar_attr(&mount, layout::LAYER_QUANTITY, self.layers_ended as i64)?;
-        if !self.clocks.is_empty() {
-            let g = mount.create_group(layout::CLOCK_OFFSETS).w()?;
-            column(
-                &g,
-                layout::CLOCK_LAYER,
-                &self.clocks.iter().map(|c| c.0).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::FPGA_NS,
-                &self.clocks.iter().map(|c| c.1).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::PLC_NS,
-                &self.clocks.iter().map(|c| c.2).collect::<Vec<_>>(),
-            )?;
-        }
-        if !self.images.is_empty() {
-            let g = mount
-                .create_group(layout::IMAGES)
-                .w()?
-                .create_group(layout::IMAGE_INDEX)
-                .w()?;
-            let text = |f: fn(&ImageEntry) -> &str,
-                        images: &[ImageEntry]|
-             -> Result<Vec<VarLenUnicode>, Error> {
-                images
-                    .iter()
-                    .map(|i| {
-                        f(i).parse().map_err(|_| {
-                            invalid("an image name holds a character that cannot be stored")
-                        })
-                    })
-                    .collect()
-            };
-            let im = &self.images;
-            column(
-                &g,
-                layout::IMAGE_LAYER,
-                &im.iter().map(|i| i.layer).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::IMAGE_PHASE,
-                &im.iter().map(|i| i.phase).collect::<Vec<_>>(),
-            )?;
-            column(&g, layout::IMAGE_CAMERA, &text(|i| &i.camera, im)?)?;
-            column(&g, layout::IMAGE_MEMBER, &text(|i| &i.member, im)?)?;
-            column(
-                &g,
-                layout::IMAGE_WIDTH,
-                &im.iter().map(|i| i.width).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::IMAGE_HEIGHT,
-                &im.iter().map(|i| i.height).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::IMAGE_BYTES,
-                &im.iter().map(|i| i.bytes).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::IMAGE_CRC32,
-                &im.iter().map(|i| i.crc32).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::IMAGE_TS,
-                &im.iter().map(|i| i.source_ts_ns).collect::<Vec<_>>(),
-            )?;
-        }
-        if !self.losses.is_empty() {
-            let g = mount.create_group(layout::LOSS).w()?;
-            let l = &self.losses;
-            let text = |f: fn(&LossEntry) -> &str| -> Result<Vec<VarLenUnicode>, Error> {
-                l.iter()
-                    .map(|e| {
-                        f(e).parse().map_err(|_| {
-                            invalid("a loss text holds a character that cannot be stored")
-                        })
-                    })
-                    .collect()
-            };
-            column(
-                &g,
-                layout::LOSS_LAYER,
-                &l.iter().map(|e| e.layer).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::LOSS_LASER,
-                &l.iter().map(|e| e.laser).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::LOSS_FROM,
-                &l.iter().map(|e| e.from_index).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::LOSS_TO,
-                &l.iter().map(|e| e.to_index).collect::<Vec<_>>(),
-            )?;
-            column(
-                &g,
-                layout::LOSS_TS,
-                &l.iter().map(|e| e.ts_ns).collect::<Vec<_>>(),
-            )?;
-            column(&g, layout::LOSS_SOURCE, &text(|e| &e.source)?)?;
-            column(&g, layout::LOSS_DETAIL, &text(|e| &e.detail)?)?;
-        }
+        scalar_attr(&mount, layout::LAYER_QUANTITY, self.layers_ended as i32)?;
         mount
             .attr(layout::BUILD_COMPLETE)
             .w()?
@@ -843,6 +714,16 @@ impl BuildWriter {
         self.file.flush().w()?;
         Ok(self.path.clone())
     }
+}
+
+/// A sensor's name is one name of the group of the sensors: no `/`, and not empty.
+fn check_sensor_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Err(invalid(format!(
+            "`{name}` is not a sensor name: it needs text with no `/`"
+        )));
+    }
+    Ok(())
 }
 
 /// Writes the first `n` buffered samples of a laser to the datasets of the open layer (`n` is a whole number of chunks unless it is the end of the layer).
@@ -872,30 +753,14 @@ fn flush_sensor(sensor: &mut Sensor, n: usize, chunk: usize) -> Result<(), Error
     let c = &sensor.columns;
     let p = &mut sensor.pending;
     append(&c.ts, at, &p.ts[..n])?;
-    append(&c.server, at, &p.server[..n])?;
-    append(&c.quality, at, &p.quality[..n])?;
     append(&c.layer, at, &p.layer[..n])?;
-    append(&c.flags, at, &p.flags[..n])?;
-    match sensor.kind {
-        ValueType::F64 => append(&c.value, at, &p.f[..n])?,
-        ValueType::I64 => append(&c.value, at, &p.i[..n])?,
-        ValueType::Bool => append(&c.value, at, &p.b[..n])?,
-        ValueType::Str => append(&c.value, at, &p.s[..n])?,
-    }
+    append(&c.value, at, &p.value[..n])?;
     if at % chunk == 0 {
         append(&c.index, at / chunk, &p.ts[..1])?;
     }
     p.ts.drain(..n);
-    p.server.drain(..n);
-    p.quality.drain(..n);
     p.layer.drain(..n);
-    p.flags.drain(..n);
-    match sensor.kind {
-        ValueType::F64 => drop(p.f.drain(..n)),
-        ValueType::I64 => drop(p.i.drain(..n)),
-        ValueType::Bool => drop(p.b.drain(..n)),
-        ValueType::Str => drop(p.s.drain(..n)),
-    }
+    p.value.drain(..n);
     sensor.rows += n;
     Ok(())
 }
@@ -912,16 +777,8 @@ fn sort_sensor(sensor: &mut Sensor, chunk: usize) -> Result<(), Error> {
         ds.write(&sorted).w()
     }
     reorder::<u64>(&c.ts, &order)?;
-    reorder::<u64>(&c.server, &order)?;
-    reorder::<u32>(&c.quality, &order)?;
     reorder::<u32>(&c.layer, &order)?;
-    reorder::<u8>(&c.flags, &order)?;
-    match sensor.kind {
-        ValueType::F64 => reorder::<f64>(&c.value, &order)?,
-        ValueType::I64 => reorder::<i64>(&c.value, &order)?,
-        ValueType::Bool => reorder::<u8>(&c.value, &order)?,
-        ValueType::Str => reorder::<VarLenUnicode>(&c.value, &order)?,
-    }
+    reorder::<VarLenUnicode>(&c.value, &order)?;
     let sorted = c.ts.read_raw::<u64>().w()?;
     let index: Vec<u64> = sorted.iter().step_by(chunk).copied().collect();
     c.index.resize(index.len()).w()?;
@@ -948,10 +805,10 @@ fn write_layer_index(sensor: &Sensor) -> Result<(), Error> {
         }
         at = end;
     }
-    let group = sensor.group.create_group(layout::LAYER_INDEX).w()?;
+    let group = sensor.records.create_group(layout::LAYER_INDEX).w()?;
     column(
         &group,
-        layout::INDEX_LAYER,
+        layout::LAYER,
         &seen.keys().copied().collect::<Vec<_>>(),
     )?;
     column(

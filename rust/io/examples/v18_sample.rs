@@ -1,11 +1,11 @@
-//! Writes a sample V18 build log for review: 50 layers, two lasers at 100 kHz, 14 OPC UA sensors, dummy PNG images from two cameras, and the members of the agreed `.lbl` structure
-//! (the machine configuration in a folder with its siblings, the runtime configuration, logs). It is written with the V18 writer, sealed, opened again through the registry, and described
-//! in a structure report next to it.
+//! Writes a sample V18 build log for review: 50 layers, two lasers at 100 kHz, OPC UA sensors named as the fixture's are, dummy PNG images in the archive's image folders, and the
+//! members of the agreed `.lbl` structure (the machine configuration in a folder with its siblings, the runtime configuration, logs). It is written with the V18 writer, sealed, opened
+//! again through the registry, and described in a structure report next to it.
 //!
 //! `cargo run --release -p build-log-io --example v18_sample -- <output.lbl>`
 //!
-//! Everything in it is made up: the scan is a hatch, the sensors are noise around a level, and the images are gradients. The clocks follow the model that the benchmarks used: the PLC is
-//! 1.25 s ahead of the FPGA and drifts 50 ppm.
+//! Everything in it is made up. The laser data follows the shape of the fixture's: the commanded position is held for a stretch and then steps to the next point of a hatch line, and
+//! the actual position follows it a few counts behind with noise of a few counts. The sensors are noise around a level, and the images are gradients.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use build_log_io::adapters::v18::write::{
-    BuildInfo, BuildWriter, ImageEntry, LaserBlock, LaserInfo, LossEntry, Options, SensorRecord,
-    Value, ValueType,
+    Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
+    PowerCalibration, RecordValue, SensorRecord,
 };
 use build_log_io::container::{seal, MemberSource, SealOptions};
 use build_log_io::dispatch::{open, production};
@@ -27,7 +27,7 @@ const SAMPLE_PERIOD_NS: u64 = 10_000;
 const T0_NS: u64 = 1_777_622_400_000_000_000; // 2026-05-01T08:00:00Z on the PLC clock
 const PRE_BUILD_NS: u64 = 30_000_000_000;
 const IMAGE_SIDE: u32 = 256;
-const CAMERAS: [&str; 2] = ["cam_recoater", "cam_chamber"];
+const CAMERAS: [&str; 2] = ["camera_1", "camera_2"];
 
 struct Rng(u64);
 
@@ -49,19 +49,15 @@ impl Rng {
     }
 }
 
-// ---------------------------------------------------------------- the clocks
+// ---------------------------------------------------------------- the layers in time
 
 fn layer_start_plc(layer: u32) -> u64 {
     T0_NS + (layer as u64 - 1) * LAYER_PERIOD_NS
 }
 
-/// How far ahead of the FPGA the PLC is at `plc_ns`: 1.25 s, drifting 50 ppm.
-fn offset_ns(plc_ns: u64) -> u64 {
-    1_250_000_000 + ((plc_ns - T0_NS) as f64 * 50e-6) as u64
-}
-
+/// The laser's clock is 1.25 s behind the PLC's here; the file does not record the difference.
 fn fpga_of(plc_ns: u64) -> u64 {
-    plc_ns - offset_ns(plc_ns)
+    plc_ns - 1_250_000_000
 }
 
 /// The layer whose window holds a PLC time, or 0 before the build. After the last layer, the last.
@@ -81,7 +77,7 @@ struct Scan {
     state: Vec<u8>,
 }
 
-/// One laser's exposure of one layer: hatch lines, with a jump between them. 20-bit positions.
+/// One laser's exposure of one layer: hatch lines of points that the commanded position holds for a stretch each, with a jump between lines. 20-bit positions, as the SL2-100 gives.
 fn scan(laser: u32, layer: u32, rng: &mut Rng) -> Scan {
     let n = (EXPOSURE_NS / SAMPLE_PERIOD_NS) as usize;
     let mut s = Scan {
@@ -91,25 +87,33 @@ fn scan(laser: u32, layer: u32, rng: &mut Rng) -> Scan {
     };
     let side = if laser == 1 { -1 } else { 1 };
     let rotate = (layer as i32 * 67) % 180;
-    let line_len = 1_500usize;
+    let hold = 40usize; // samples that a commanded point is held
+    let points_per_line = 40usize;
+    let line_len = hold * (points_per_line + 3);
+    let mut previous = [0i32; 3];
     for i in 0..n {
         let line = i / line_len;
         let at = i % line_len;
-        let sweeping = at < line_len - 100;
+        let sweeping = at < hold * points_per_line;
+        let point = (at / hold).min(points_per_line) as i32;
         let along = if line % 2 == 0 {
-            at as i32
+            point
         } else {
-            (line_len - 100) as i32 - at.min(line_len - 100) as i32
+            points_per_line as i32 - point
         };
-        let x = side * 120_000 + along * 150 + rotate * 40;
-        let y = -250_000 + line as i32 * 3_500;
-        let z = 1_000 + layer as i32;
-        // the actual position follows the command a few samples late, with a little noise
-        let direction = if line % 2 == 0 { 1 } else { -1 };
-        let ax = if sweeping { x - 4 * 150 * direction } else { x };
+        let commanded = [
+            side * 120_000 + along * 2_600 + rotate * 40,
+            -250_000 + line as i32 * 3_500,
+            1_000 + layer as i32,
+        ];
+        // the actual position follows the commanded one a little behind, and is noisy by a few counts
         let mut noise = || (rng.signed() * 3.0) as i32;
-        let actual = [ax + noise(), y + noise(), z + noise()];
-        let commanded = [x, y, z];
+        let actual = [
+            (commanded[0] + previous[0] * 3) / 4 + noise(),
+            (commanded[1] + previous[1] * 3) / 4 + noise(),
+            commanded[2] + noise(),
+        ];
+        previous = actual;
         for k in 0..3 {
             s.positions[k].push(actual[k]);
             s.positions[3 + k].push(commanded[k]);
@@ -153,12 +157,14 @@ enum Kind {
 
 struct SensorDef {
     name: &'static str,
+    units: Option<&'static str>,
     kind: Kind,
 }
 
 fn sensors() -> Vec<SensorDef> {
-    let level = |name, base, noise, rate_hz| SensorDef {
+    let level = |name, units, base, noise, rate_hz| SensorDef {
         name,
+        units,
         kind: Kind::Level {
             base,
             noise,
@@ -166,46 +172,55 @@ fn sensors() -> Vec<SensorDef> {
         },
     };
     vec![
-        level("Chamber/Oxygen_ppm", 80.0, 6.0, 10.0),
-        level("Chamber/Pressure_mbar", 12.0, 0.4, 10.0),
-        level("Chamber/Temp_C", 38.0, 0.3, 1.0),
-        level("Gas/Flow_lpm", 28.0, 1.5, 10.0),
-        level("Filter/DiffPressure_mbar", 7.5, 0.2, 2.0),
-        level("Optics/Laser1_Temp_C", 24.0, 0.1, 1.0),
-        level("Optics/Laser2_Temp_C", 24.5, 0.1, 1.0),
+        level("Chamber_Oxygen_Sensor_OPCUA", Some("ppm"), 80.0, 6.0, 2.0),
+        level(
+            "Chamber_Weighing_Scale_Current_Value_OPCUA",
+            Some("kg"),
+            120.0,
+            0.05,
+            1.0,
+        ),
+        level("Gas_Deltaflow_Flow_OPCUA", Some("l/min"), 28.0, 1.5, 2.0),
+        level("Gas_Deltaflow_Temperature_OPCUA", Some("C"), 38.0, 0.3, 1.0),
+        level(
+            "Gas_Filter_Sensor_Current_Value_OPCUA",
+            Some("mbar"),
+            7.5,
+            0.2,
+            2.0,
+        ),
         SensorDef {
-            name: "Recoater/Position_mm",
+            name: "Actuators_Slider_Drive_Node_Current_Position_OPCUA",
+            units: Some("mm"),
             kind: Kind::Sawtooth {
                 max: 250.0,
                 period_s: 20.0,
-                rate_hz: 50.0,
+                rate_hz: 5.0,
             },
         },
         SensorDef {
-            name: "Platform/Z_um",
-            kind: Kind::Steps { per_layer: -30.0 },
+            name: "Actuators_Platform_1_Drive_Node_Current_Position_OPCUA",
+            units: Some("mm"),
+            kind: Kind::Steps { per_layer: -0.03 },
         },
         SensorDef {
-            name: "Door/Open",
+            name: "Actuators_Slider_Drive_Node_Stopped_OPCUA",
+            units: None,
             kind: Kind::Flag { rate_hz: 0.2 },
         },
         SensorDef {
-            name: "Alarm/Active",
-            kind: Kind::Flag { rate_hz: 0.1 },
+            name: "Gas_Gas_Control_Static_Pressure_Mode_OPCUA",
+            units: None,
+            kind: Kind::Flag { rate_hz: 0.05 },
         },
         SensorDef {
-            name: "Build/Layer_Counter",
+            name: "Build_Layer_Counter_OPCUA",
+            units: None,
             kind: Kind::Counter,
         },
         SensorDef {
-            name: "Recipe/Name",
-            kind: Kind::Text {
-                values: &["Ti64_30um_v3"],
-                rate_hz: 0.05,
-            },
-        },
-        SensorDef {
-            name: "Machine/State",
+            name: "Machine_State_OPCUA",
+            units: None,
             kind: Kind::Text {
                 values: &["Idle", "Recoating", "Exposing", "Waiting"],
                 rate_hz: 0.5,
@@ -224,13 +239,13 @@ enum Owned {
 }
 
 impl Owned {
-    fn value(&self) -> Value<'_> {
+    fn value(&self) -> RecordValue<'_> {
         match self {
-            Owned::Null => Value::Null,
-            Owned::F64(v) => Value::F64(*v),
-            Owned::I64(v) => Value::I64(*v),
-            Owned::Bool(v) => Value::Bool(*v),
-            Owned::Str(v) => Value::Str(v),
+            Owned::Null => RecordValue::Null,
+            Owned::F64(v) => RecordValue::F64(*v),
+            Owned::I64(v) => RecordValue::I64(*v),
+            Owned::Bool(v) => RecordValue::Bool(*v),
+            Owned::Str(v) => RecordValue::Str(v),
         }
     }
 }
@@ -240,8 +255,11 @@ struct Rec {
     sensor: &'static str,
     layer: u32,
     source_ts_ns: u64,
-    server_ts_ns: u64,
     value: Owned,
+}
+
+fn rounded(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
 }
 
 /// Every record of the build, in the order that the writer will see them: by arrival, with a few that are late.
@@ -270,28 +288,27 @@ fn records(rng: &mut Rng) -> Vec<Rec> {
                     if rng.unit() < 0.002 {
                         Owned::Null
                     } else {
-                        Owned::F64(base + rng.signed() * noise + (elapsed_s / 1000.0).sin())
+                        Owned::F64(rounded(
+                            base + rng.signed() * noise + (elapsed_s / 1000.0).sin(),
+                        ))
                     }
                 }
                 Kind::Sawtooth { max, period_s, .. } => {
-                    Owned::F64((elapsed_s % period_s) / period_s * max)
+                    Owned::F64(rounded((elapsed_s % period_s) / period_s * max))
                 }
-                Kind::Steps { per_layer } => Owned::F64(per_layer * layer as f64),
+                Kind::Steps { per_layer } => Owned::F64(rounded(per_layer * layer as f64)),
                 Kind::Flag { .. } => {
-                    if rng.unit() < 0.05 {
+                    if rng.unit() < 0.3 {
                         flag = !flag;
                     }
                     Owned::Bool(flag)
                 }
                 Kind::Counter => Owned::I64(layer as i64),
                 Kind::Text { values, .. } => {
-                    if values.len() > 1 {
-                        text = (text + 1) % values.len();
-                    }
+                    text = (text + 1) % values.len();
                     Owned::Str(values[text])
                 }
             };
-            let latency = 5_000_000 + (rng.unit() * 4_000_000.0) as u64;
             // about 1 in 100 arrives late, by up to 25 seconds (a record for a layer that may already be sealed downstream)
             let late = if rng.unit() < 0.01 {
                 (rng.unit() * 25e9) as u64
@@ -299,11 +316,10 @@ fn records(rng: &mut Rng) -> Vec<Rec> {
                 0
             };
             out.push(Rec {
-                arrival_ns: ts + latency + late,
+                arrival_ns: ts + 5_000_000 + late,
                 sensor: def.name,
                 layer,
                 source_ts_ns: ts,
-                server_ts_ns: ts + latency,
                 value,
             });
             t += period_ns;
@@ -404,16 +420,10 @@ fn machine_config(path: &Path) {
             .and_then(|a| a.write_scalar(&text))
             .expect("an attribute");
     }
-    let optics = machine.create_group("Optical_Train_1").expect("a group");
-    optics
-        .new_dataset_builder()
-        .with_data(&vec![0.001f64; 4096])
-        .create("Correction_Grid_X")
-        .expect("a grid");
 }
 
 fn runtime_config() -> String {
-    "{\n  \"schema\": 1,\n  \"captured_by\": \"ClearBox Capture 1.0.0\",\n  \"feed\": { \"url\": \"https://ingest.example.invalid\", \"credential\": \"[removed]\" },\n  \"layer_settle_seconds\": 5,\n  \"spool_max_gb\": 50,\n  \"images\": { \"cameras\": [\"cam_recoater\", \"cam_chamber\"], \"phases\": [\"pre\", \"post\"] }\n}\n".to_string()
+    "{\n  \"schema\": 1,\n  \"captured_by\": \"ClearBox Capture 1.0.0\",\n  \"feed\": { \"url\": \"https://ingest.example.invalid\", \"credential\": \"[removed]\" },\n  \"layer_settle_seconds\": 5,\n  \"spool_max_gb\": 50,\n  \"images\": { \"cameras\": [\"camera_1\", \"camera_2\"], \"phases\": [\"pre\", \"post\"] }\n}\n".to_string()
 }
 
 fn log_text(lines: usize, who: &str) -> String {
@@ -427,6 +437,60 @@ fn log_text(lines: usize, who: &str) -> String {
         );
     }
     s
+}
+
+/// The laser's own attributes, as the fixture has them (an SL2-100 machine: 20-bit positions).
+fn laser_attributes(number: u32) -> Vec<(String, Attr)> {
+    let text = |s: &str| Attr::Text(s.to_string());
+    let (x, y, rotation) = if number == 1 {
+        (-87.5, 23.5, 0.0)
+    } else {
+        (86.074, -21.695, 180.0)
+    };
+    vec![
+        ("Actual_Bit_Resolution".into(), Attr::Int(20)),
+        ("Commanded_Bit_Resolution".into(), Attr::Int(20)),
+        ("Nominal_Working_Distance".into(), Attr::Float(670.0)),
+        ("Nominal_Working_Distance_units".into(), text("mm")),
+        ("Rayleigh_Length".into(), Attr::Float(3.236)),
+        ("Rayleigh_Length_units".into(), text("mm")),
+        ("Scan_Head_Offset_X".into(), Attr::Float(x)),
+        ("Scan_Head_Offset_X_units".into(), text("mm")),
+        ("Scan_Head_Offset_Y".into(), Attr::Float(y)),
+        ("Scan_Head_Offset_Y_units".into(), text("mm")),
+        ("Scan_Head_Rotation".into(), Attr::Float(rotation)),
+        ("Scan_Head_Rotation_units".into(), text("degrees")),
+        ("Wavelength".into(), Attr::Float(1070.0)),
+        ("Wavelength_units".into(), text("nm")),
+    ]
+}
+
+fn corrections(number: u32) -> CorrectionSet {
+    let text = |s: &str| Attr::Text(s.to_string());
+    CorrectionSet {
+        file: vec![0x5A; 100_000],
+        file_attributes: vec![
+            (
+                "document_name".into(),
+                text(&format!("Sample_Laser_{number}.fc3")),
+            ),
+            ("document_type".into(), text("Scan Field Correction File")),
+            ("file_size".into(), Attr::Int(100_000)),
+        ],
+        inverse: (0..257 * 257 * 2)
+            .map(|i| (i % 257) as f64 * 1e-4)
+            .collect(),
+        inverse_shape: [257, 257, 2],
+        power: Some(PowerCalibration {
+            attributes: vec![
+                ("Algorithm_Equation".into(), text("W = a*V + b")),
+                ("Algorithm_Type".into(), text("LINEAR")),
+                ("Input_units".into(), text("Volts")),
+                ("Output_units".into(), text("Watts")),
+            ],
+            constants: vec![("a".into(), 95.0), ("b".into(), -1.2)],
+        }),
+    }
 }
 
 // ---------------------------------------------------------------- the structure report
@@ -474,7 +538,7 @@ fn describe(dataset: &Dataset, indent: &str, out: &mut String) {
     );
 }
 
-fn walk(group: &Group, depth: usize, out: &mut String) {
+fn walk(group: &Group, depth: usize, out: &mut String, sensors_shown: &mut usize) {
     let indent = "  ".repeat(depth);
     let mut names = group.member_names().unwrap_or_default();
     names.sort();
@@ -488,18 +552,23 @@ fn walk(group: &Group, depth: usize, out: &mut String) {
                     continue;
                 }
             }
+            // the sensors are many and alike: the first three are shown in full
+            if group.name().ends_with("/Sensors") {
+                *sensors_shown += 1;
+                if *sensors_shown > 3 {
+                    skipped += 1;
+                    continue;
+                }
+            }
             let attrs = child.attr_names().unwrap_or_default();
             let _ = writeln!(out, "{indent}{name}/  attrs {attrs:?}");
-            walk(&child, depth + 1, out);
+            walk(&child, depth + 1, out, sensors_shown);
         } else if let Ok(dataset) = group.dataset(&name) {
             describe(&dataset, &indent, out);
         }
     }
     if skipped > 0 {
-        let _ = writeln!(
-            out,
-            "{indent}... {skipped} more layer groups like the ones above"
-        );
+        let _ = writeln!(out, "{indent}... {skipped} more groups like the ones above");
     }
 }
 
@@ -527,41 +596,43 @@ fn main() {
 
     let info = BuildInfo {
         build_id: "SAMPLE-0001".into(),
-        date: "2026-05-01".into(),
+        date: "2026-05-01 08:00:00 UTC+00:00".into(),
         username: "reviewer".into(),
         alloy: "Ti-6Al-4V".into(),
         project_id: "SAMPLE-PROJECT".into(),
         number_of_parts: 6,
-        layer_thickness: 30.0,
-        layer_thickness_units: "um".into(),
-        source_mcf_name: "sample_machine.mcf".into(),
+        layer_thickness: 0.03,
+        layer_thickness_units: "mm".into(),
+        source_mcf_name: "sample_machine.h5".into(),
         source_mcf_hash: mcf_hash,
         software_name: "ClearBox Capture".into(),
         software_version: "1.0.0-sample".into(),
+        sample_period_s: SAMPLE_PERIOD_NS as f64 / 1e9,
         lasers: (1..=2)
             .map(|number| LaserInfo {
                 number,
-                sample_period_s: SAMPLE_PERIOD_NS as f64 / 1e9,
+                attributes: laser_attributes(number),
+                corrections: Some(corrections(number)),
             })
             .collect(),
     };
     let build_file = work.join("build.lbl");
     let mut writer = BuildWriter::create(&build_file, &info, Options::default()).expect("a writer");
     for def in sensors() {
-        let kind = match def.kind {
-            Kind::Level { .. } | Kind::Sawtooth { .. } | Kind::Steps { .. } => ValueType::F64,
-            Kind::Flag { .. } => ValueType::Bool,
-            Kind::Counter => ValueType::I64,
-            Kind::Text { .. } => ValueType::Str,
-        };
-        writer
-            .declare_sensor(def.name, kind)
-            .expect("a declared sensor");
+        if let Some(units) = def.units {
+            writer
+                .declare_sensor(
+                    def.name,
+                    Calibration {
+                        output_units: units.to_string(),
+                    },
+                )
+                .expect("a declared sensor");
+        }
     }
 
     let all = records(&mut rng);
     let mut next = 0usize;
-    let mut image_entries = Vec::new();
     let mut members: Vec<(String, Vec<u8>)> = Vec::new();
     let mut laser_samples = 0u64;
     let give = |writer: &mut BuildWriter, until: u64, next: &mut usize| {
@@ -572,8 +643,6 @@ fn main() {
                     sensor: r.sensor,
                     layer: r.layer,
                     source_ts_ns: r.source_ts_ns,
-                    server_ts_ns: r.server_ts_ns,
-                    quality: 0,
                     value: r.value.value(),
                 })
                 .expect("a record");
@@ -613,53 +682,22 @@ fn main() {
                 ((fpga_start + EXPOSURE_NS) / 1_000) as i64,
             )
             .expect("the layer ends");
-        writer.clock_sample(layer, fpga_of(plc_start), plc_start);
         give(
             &mut writer,
             plc_start + LAYER_PERIOD_NS + 100_000_000,
             &mut next,
         );
-
         for (c, camera) in CAMERAS.iter().enumerate() {
             for (phase, label) in [(0u8, "pre"), (1u8, "post")] {
-                let data = image(c, layer, phase, &mut rng);
-                let member = format!("images/{camera}/layer_{layer:05}/{label}.png");
-                image_entries.push(ImageEntry {
-                    layer,
-                    phase,
-                    camera: camera.to_string(),
-                    member: member.clone(),
-                    width: IMAGE_SIDE,
-                    height: IMAGE_SIDE,
-                    bytes: data.len() as u64,
-                    crc32: crc32(&data),
-                    source_ts_ns: exposure_plc
-                        + if phase == 0 {
-                            0
-                        } else {
-                            EXPOSURE_NS + 200_000_000
-                        },
-                });
-                members.push((member, data));
+                members.push((
+                    format!("images/{camera}/layer_{layer:05}/{label}.png"),
+                    image(c, layer, phase, &mut rng),
+                ));
             }
-        }
-        if layer == 17 {
-            writer.add_loss(LossEntry {
-                layer,
-                laser: 2,
-                from_index: 41_000,
-                to_index: 41_039,
-                ts_ns: fpga_start + 410_000_000,
-                source: "fpga".into(),
-                detail: "frame counter jumped by 40".into(),
-            });
         }
         writer.flush().expect("a flush");
     }
     give(&mut writer, u64::MAX, &mut next);
-    for entry in image_entries {
-        writer.add_image(entry);
-    }
     let written = started.elapsed();
     let working = writer.finish(true).expect("the build ends");
     let finished = started.elapsed();
@@ -775,14 +813,14 @@ fn main() {
     }
     let _ = writeln!(
         report,
-        "\nSENSORS FOUND BY THE READER (path, records in all, records in no layer, layers)"
+        "\nSENSORS FOUND BY THE READER (name, records in all, records before the build, layers)"
     );
     for series in &build.events {
         let total: u64 = series.layers.iter().map(|(_, p)| p.records).sum::<u64>()
             + series.no_layer.as_ref().map(|p| p.records).unwrap_or(0);
         let _ = writeln!(
             report,
-            "  {:<32} {:>6} records, {:>4} before the build, in {} layers",
+            "  {:<58} {:>6} records, {:>4} before the build, in {} layers",
             series.path.join("/"),
             total,
             series.no_layer.as_ref().map(|p| p.records).unwrap_or(0),
@@ -797,7 +835,7 @@ fn main() {
         let context = ReadContext::new();
         let _ = writeln!(report, "\nSAMPLE READS");
         let started = Instant::now();
-        let power = source
+        let column = source
             .read(
                 &ColumnRequest::new(
                     LayerId(25),
@@ -810,11 +848,11 @@ fn main() {
         let _ = writeln!(
             report,
             "  layer 25, Laser_1, Actual_X: {} samples as int32 (decoded from the stored coding), first {:?}, in {:.1} ms",
-            power.len(),
-            &power.as_i32().expect("int32")[..3],
+            column.len(),
+            &column.as_i32().expect("int32")[..3],
             started.elapsed().as_secs_f64() * 1e3
         );
-        let path = vec!["Chamber".to_string(), "Oxygen_ppm".to_string()];
+        let path = vec!["Chamber_Oxygen_Sensor_OPCUA".to_string()];
         let layer = source
             .read_events(
                 &EventRequest::new(
@@ -831,7 +869,7 @@ fn main() {
         );
         let _ = writeln!(
             report,
-            "  Chamber/Oxygen_ppm in layer 25: {} records, source time {first} to {last}, first values {:?}",
+            "  Chamber_Oxygen_Sensor_OPCUA in layer 25: {} records, source time {first} to {last}, first values {:?}",
             layer.len(),
             &layer.values.as_ref().unwrap().as_slice()[..3]
         );
@@ -851,9 +889,18 @@ fn main() {
             window.len()
         );
     }
-    let _ = writeln!(report, "\nHDF5 CONTENT (layers 3 to 49 summarised)");
+    let _ = writeln!(
+        report,
+        "\nHDF5 CONTENT (layers 3 to 49 and all but three sensors summarised)"
+    );
     let file = hdf5::File::open(&target).expect("a stock HDF5 open of the .lbl");
-    walk(&file.group("/").expect("the root"), 0, &mut report);
+    let mut sensors_shown = 0;
+    walk(
+        &file.group("/").expect("the root"),
+        0,
+        &mut report,
+        &mut sensors_shown,
+    );
 
     let dump = target.with_extension("structure.txt");
     fs::write(&dump, &report).expect("the report");

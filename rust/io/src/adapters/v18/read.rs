@@ -100,7 +100,7 @@ fn keep_the_rest(mount: &Group, build: &mut BuildMeta) -> Result<(), Error> {
         keep_group_remainder(
             &laser,
             &[layout::MONITORING_DATA],
-            &[layout::SAMPLE_PERIOD],
+            &[],
             &[layout::LASERS.to_string(), name.clone()],
             &mut build.extra,
         )?;

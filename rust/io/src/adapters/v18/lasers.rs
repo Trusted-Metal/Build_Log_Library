@@ -5,34 +5,18 @@
 //!   group itself. The toolkit's layout says so (`lasers_group`).
 //! * **The window is the laser's own start and end times as written**, microseconds on the laser's clock, and the laser has no completeness flag: a layer that was not recorded
 //!   is a layer with no group.
-//! * **The sample period is an attribute of the laser's own group**, in seconds.
+//! * **The sample period is an attribute of the build** (`Sample_Period`, seconds): the lasers of a build do not differ, so every laser has it.
 
-use build_log_model::{Error, ErrorKind, Quantity};
+use build_log_model::{Error, Quantity};
 use hdf5::Group;
 
 use super::layout;
-use crate::hdf5::from_binding;
 use crate::toolkit::lasers::{LaserCollector, LaserLayout};
 use crate::toolkit::values::optional_float;
 
-/// The sample period of laser `number`, in seconds, or `None` if the file has none.
-fn read_period(mount: &Group, number: u32) -> Result<Option<Quantity>, Error> {
-    let name = format!("{}{number}", layout::LASER_PREFIX);
-    if !mount.link_exists(layout::LASERS) {
-        return Ok(None);
-    }
-    let lasers = mount.group(layout::LASERS).map_err(|e| {
-        Error::new(ErrorKind::Corrupt {
-            detail: format!("`{}` is not a group: {e}", layout::LASERS),
-        })
-    })?;
-    if !lasers.link_exists(&name) {
-        return Ok(None);
-    }
-    let laser = lasers
-        .group(&name)
-        .map_err(|e| from_binding("opening a laser", e))?;
-    Ok(optional_float(&laser, layout::SAMPLE_PERIOD)?
+/// The sample period of every laser, in seconds, or `None` if the file has none. It is the build's, so the laser's number does not matter.
+fn read_period(mount: &Group, _number: u32) -> Result<Option<Quantity>, Error> {
+    Ok(optional_float(mount, layout::SAMPLE_PERIOD)?
         .map(|seconds| Quantity::from_file(seconds, Some("s"))))
 }
 

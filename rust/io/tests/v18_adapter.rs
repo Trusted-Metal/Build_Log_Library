@@ -1,14 +1,15 @@
 //! The V18 adapter, written and read back: a build written by the V18 writer into a working file, sealed into an `.lbl` archive and opened through the registry, with every
 //! value compared to what was written. **The writer and the reader are both ours**, so this checks that they agree and that the laser data survives the delta coding, the sensors
-//! survive the sort, and a record's label (not its time) decides which layer it belongs to.
+//! survive the sort, and a record's label (not its time) decides which layer it belongs to. What the file holds is checked with a stock HDF5 open, so that the layout is the one
+//! that the format notes describe and holds nothing else.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use build_log_io::adapters::v18::write::{
-    BuildInfo, BuildWriter, ImageEntry, LaserBlock, LaserInfo, LossEntry, Options, SensorRecord,
-    Value, ValueType,
+    Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
+    PowerCalibration, RecordValue, SensorRecord,
 };
 use build_log_io::container::{seal, MemberSource, SealOptions};
 use build_log_io::dispatch::{open, production};
@@ -38,6 +39,30 @@ impl Drop for Dir {
     }
 }
 
+fn laser_info(number: u32) -> LaserInfo {
+    LaserInfo {
+        number,
+        attributes: vec![
+            ("Actual_Bit_Resolution".to_string(), Attr::Int(20)),
+            ("Wavelength".to_string(), Attr::Float(1070.0)),
+            ("Wavelength_units".to_string(), Attr::Text("nm".to_string())),
+        ],
+        corrections: Some(CorrectionSet {
+            file: vec![1, 2, 3, 4, 5],
+            file_attributes: vec![("document_name".to_string(), Attr::Text("a.fc3".to_string()))],
+            inverse: vec![0.5; 3 * 3 * 2],
+            inverse_shape: [3, 3, 2],
+            power: Some(PowerCalibration {
+                attributes: vec![(
+                    "Algorithm_Type".to_string(),
+                    Attr::Text("LINEAR".to_string()),
+                )],
+                constants: vec![("a".to_string(), 2.0), ("b".to_string(), 0.1)],
+            }),
+        }),
+    }
+}
+
 fn info() -> BuildInfo {
     BuildInfo {
         build_id: "B-18".into(),
@@ -46,22 +71,14 @@ fn info() -> BuildInfo {
         alloy: "AlSi10Mg".into(),
         project_id: "P-1".into(),
         number_of_parts: 4,
-        layer_thickness: 30.0,
-        layer_thickness_units: "um".into(),
+        layer_thickness: 0.03,
+        layer_thickness_units: "mm".into(),
         source_mcf_name: "machine.mcf".into(),
         source_mcf_hash: "abc123".into(),
         software_name: "ClearBox Capture".into(),
         software_version: "1.0.0".into(),
-        lasers: vec![
-            LaserInfo {
-                number: 1,
-                sample_period_s: 1e-5,
-            },
-            LaserInfo {
-                number: 2,
-                sample_period_s: 1e-5,
-            },
-        ],
+        sample_period_s: 1e-5,
+        lasers: vec![laser_info(1), laser_info(2)],
     }
 }
 
@@ -88,13 +105,11 @@ fn state(n: usize) -> Vec<u8> {
 
 const LAYER_SAMPLES: [(u32, usize); 3] = [(1, 25_000), (2, 10_000), (3, 7)];
 
-fn record<'a>(sensor: &'a str, layer: u32, ts: u64, value: Value<'a>) -> SensorRecord<'a> {
+fn record<'a>(sensor: &'a str, layer: u32, ts: u64, value: RecordValue<'a>) -> SensorRecord<'a> {
     SensorRecord {
         sensor,
         layer,
         source_ts_ns: ts,
-        server_ts_ns: ts + 5,
-        quality: 0,
         value,
     }
 }
@@ -132,57 +147,46 @@ fn write_build(dir: &Dir, options: Options, complete: bool) -> PathBuf {
                 layer as i64 * 1_000_000 + 999,
             )
             .expect("the layer ends");
-        writer.clock_sample(
-            layer,
-            layer as u64 * 1_000_000_000,
-            layer as u64 * 1_000_000_000 + 42,
-        );
         writer.flush().expect("a flush");
     }
-    // arrival order: a record of before the build, a late record that is out of order, a null, and a record labelled 1 that arrives among those of layer 2
     writer
-        .declare_sensor("Chamber/Temp", ValueType::F64)
+        .declare_sensor(
+            "Chamber_Temp_OPCUA",
+            Calibration {
+                output_units: "C".into(),
+            },
+        )
         .unwrap();
+    // arrival order: a record of before the build, a late record that is out of order, a null, and a record labelled 1 that arrives among those of layer 2
     for r in [
-        record("Chamber/Temp", 0, 100, Value::F64(20.5)),
-        record("Chamber/Temp", 1, 1000, Value::F64(1.0)),
-        record("Chamber/Temp", 1, 1001, Value::F64(1.5)),
-        record("Chamber/Temp", 2, 2000, Value::F64(2.0)),
-        record("Chamber/Temp", 1, 1500, Value::F64(9.0)),
-        record("Chamber/Temp", 2, 2001, Value::Null),
-        record("Chamber/Temp", 1, 2500, Value::F64(7.0)),
-        record("Chamber/Temp", 3, 3000, Value::F64(3.0)),
-        record("Door/Open", 1, 1200, Value::Bool(true)),
-        record("Door/Open", 2, 2200, Value::Bool(false)),
-        record("Recipe/Name", 1, 1100, Value::Str("Ti-6Al-4V ß")),
+        record("Chamber_Temp_OPCUA", 0, 100, RecordValue::F64(20.5)),
+        record("Chamber_Temp_OPCUA", 1, 1000, RecordValue::F64(1.0)),
+        record("Chamber_Temp_OPCUA", 1, 1001, RecordValue::F64(1.5)),
+        record("Chamber_Temp_OPCUA", 2, 2000, RecordValue::F64(2.0)),
+        record("Chamber_Temp_OPCUA", 1, 1500, RecordValue::F64(9.0)),
+        record("Chamber_Temp_OPCUA", 2, 2001, RecordValue::Null),
+        record("Chamber_Temp_OPCUA", 1, 2500, RecordValue::F64(7.0)),
+        record("Chamber_Temp_OPCUA", 3, 3000, RecordValue::F64(3.0)),
+        record("Door_Open_OPCUA", 1, 1200, RecordValue::Bool(true)),
+        record("Door_Open_OPCUA", 2, 2200, RecordValue::Bool(false)),
+        record(
+            "Recipe_Name_OPCUA",
+            1,
+            1100,
+            RecordValue::Str("Ti-6Al-4V ß"),
+        ),
+        record("Counter_OPCUA", 1, 1300, RecordValue::I64(-42)),
     ] {
         writer.record(&r).expect("a record");
     }
-    writer.add_loss(LossEntry {
-        layer: 2,
-        laser: 1,
-        from_index: 10,
-        to_index: 20,
-        ts_ns: 2_100,
-        source: "fpga".into(),
-        detail: "overrun".into(),
-    });
-    writer.add_image(ImageEntry {
-        layer: 1,
-        phase: 0,
-        camera: "cam0".into(),
-        member: "images/cam0/layer_00001/pre.png".into(),
-        width: 4,
-        height: 4,
-        bytes: 100,
-        crc32: 7,
-        source_ts_ns: 900,
-    });
     let working = writer.finish(complete).expect("the build ends");
     seal(
         &working,
         &SealOptions::new()
-            .with_machine_config(MemberSource::Bytes(b"machine".to_vec()))
+            .with_machine_config_at(
+                "machine_configuration/machine_config.h5",
+                MemberSource::Bytes(b"machine".to_vec()),
+            )
             .with_schema_version(18),
     )
     .expect("the archive seals");
@@ -193,17 +197,13 @@ fn laser(number: u32) -> LaserKey {
     LaserKey::new(format!("Laser_{number}"), number)
 }
 
-fn sensor(name: &str) -> Vec<String> {
-    vec![name.to_string()]
-}
-
 fn read_events(
     source: &dyn BuildSource,
     name: &str,
     place: EventPlace,
     range: Option<ColumnRange>,
 ) -> Result<(Vec<u64>, Vec<String>), build_log_model::Error> {
-    let mut request = EventRequest::new(EventKind::Sensor, sensor(name), place);
+    let mut request = EventRequest::new(EventKind::Sensor, vec![name.to_string()], place);
     if let Some(range) = range {
         request = request.with_range(range);
     }
@@ -276,19 +276,20 @@ fn check_lasers(source: &dyn BuildSource) {
 
 fn check_sensors(source: &dyn BuildSource) {
     let one = |layer| EventPlace::Layer(LayerId(layer));
-    let (ts, values) = read_events(source, "Chamber/Temp", one(1), None).unwrap();
+    let (ts, values) = read_events(source, "Chamber_Temp_OPCUA", one(1), None).unwrap();
     assert_eq!(ts, [1000, 1001, 1500, 2500]);
     assert_eq!(values, ["1", "1.5", "9", "7"]);
-    // a null is the empty text, never zero
-    let (ts, values) = read_events(source, "Chamber/Temp", one(2), None).unwrap();
+    // no value is the empty text, never zero
+    let (ts, values) = read_events(source, "Chamber_Temp_OPCUA", one(2), None).unwrap();
     assert_eq!(ts, [2000, 2001]);
     assert_eq!(values, ["2", ""]);
-    let (ts, values) = read_events(source, "Chamber/Temp", EventPlace::NoLayer, None).unwrap();
+    let (ts, values) =
+        read_events(source, "Chamber_Temp_OPCUA", EventPlace::NoLayer, None).unwrap();
     assert_eq!((ts, values), (vec![100], vec!["20.5".to_string()]));
     // a range of records, and a range of times (both ends included)
     let (ts, _) = read_events(
         source,
-        "Chamber/Temp",
+        "Chamber_Temp_OPCUA",
         one(1),
         Some(ColumnRange::Indices(1..3)),
     )
@@ -296,7 +297,7 @@ fn check_sensors(source: &dyn BuildSource) {
     assert_eq!(ts, [1001, 1500]);
     let (ts, _) = read_events(
         source,
-        "Chamber/Temp",
+        "Chamber_Temp_OPCUA",
         one(1),
         Some(ColumnRange::Time {
             from: TimeValue::from_file(1001, Some("ns")),
@@ -305,12 +306,14 @@ fn check_sensors(source: &dyn BuildSource) {
     )
     .unwrap();
     assert_eq!(ts, [1001, 1500]);
-    let (_, values) = read_events(source, "Door/Open", one(1), None).unwrap();
+    let (_, values) = read_events(source, "Door_Open_OPCUA", one(1), None).unwrap();
     assert_eq!(values, ["True"]);
-    let (_, values) = read_events(source, "Recipe/Name", one(1), None).unwrap();
+    let (_, values) = read_events(source, "Recipe_Name_OPCUA", one(1), None).unwrap();
     assert_eq!(values, ["Ti-6Al-4V ß"]);
+    let (_, values) = read_events(source, "Counter_OPCUA", one(1), None).unwrap();
+    assert_eq!(values, ["-42"]);
     // what the file does not have is not present, and says so
-    for (name, place) in [("No/Such", one(1)), ("Chamber/Temp", one(9))] {
+    for (name, place) in [("No_Such", one(1)), ("Chamber_Temp_OPCUA", one(9))] {
         let error = read_events(source, name, place, None).expect_err("not in the file");
         assert!(
             matches!(error.kind(), ErrorKind::NotPresent { .. }),
@@ -341,38 +344,24 @@ fn a_written_build_reads_back_exactly_with_the_delta_coding() {
     assert_eq!(build.quality.outcome, Outcome::Complete);
     assert_eq!(build.layers_declared, Some(3));
     assert_eq!(build.lasers().len(), 2);
-    // a sensor named `Chamber/Temp` is found at depth, with its path, and so are the sensors that share a folder with none
+    // a sensor is a flat name, with the layers it was recorded in
     let mut paths: Vec<Vec<String>> = build.events.iter().map(|e| e.path.clone()).collect();
     paths.sort();
     assert_eq!(
         paths,
         [
-            vec!["Chamber".to_string(), "Temp".to_string()],
-            vec!["Door".to_string(), "Open".to_string()],
-            vec!["Recipe".to_string(), "Name".to_string()],
+            vec!["Chamber_Temp_OPCUA".to_string()],
+            vec!["Counter_OPCUA".to_string()],
+            vec!["Door_Open_OPCUA".to_string()],
+            vec!["Recipe_Name_OPCUA".to_string()],
         ]
     );
     let temp = build
         .events
         .iter()
-        .find(|e| e.path[0] == "Chamber")
+        .find(|e| e.path[0] == "Chamber_Temp_OPCUA")
         .unwrap();
     assert!(temp.no_layer.is_some() && temp.layers.len() == 3);
-}
-
-#[test]
-fn a_sensor_inside_another_is_refused() {
-    let dir = Dir::new();
-    let mut writer = BuildWriter::create(dir.0.join("x.lbl"), &info(), Options::default()).unwrap();
-    writer
-        .record(&record("A/B", 1, 10, Value::F64(1.0)))
-        .unwrap();
-    for bad in ["A", "A/B/C", "/X", "X//Y", "X/../Y"] {
-        assert!(
-            writer.record(&record(bad, 1, 11, Value::F64(1.0))).is_err(),
-            "{bad}"
-        );
-    }
 }
 
 #[test]
@@ -393,4 +382,129 @@ fn a_build_written_without_the_coding_reads_the_same() {
     check_sensors(source);
     // a build that was not finished says so
     assert_eq!(source.build().unwrap().quality.outcome, Outcome::InProgress);
+}
+
+#[test]
+fn the_file_holds_what_the_format_notes_say_and_nothing_else() {
+    let dir = Dir::new();
+    let path = write_build(&dir, Options::default(), true);
+    let file = hdf5::File::open(&path).expect("a stock HDF5 open of the archive");
+    let names = |g: &hdf5::Group| {
+        let mut n = g.member_names().unwrap();
+        n.sort();
+        n
+    };
+    let build = file.group("Build").unwrap();
+    // no clock readings, no image index, no loss table: only the lasers and the sensors
+    assert_eq!(names(&build), ["Lasers", "Sensors"]);
+    // the sample period is the build's, and the lasers do not have it
+    assert_eq!(
+        build
+            .attr("Sample_Period")
+            .unwrap()
+            .read_scalar::<f64>()
+            .unwrap(),
+        1e-5
+    );
+    let laser = build.group("Lasers/Laser_1").unwrap();
+    assert!(laser.attr("Sample_Period").is_err());
+    assert_eq!(names(&laser), ["Corrections", "Monitoring_Data"]);
+    let corrections = laser.group("Corrections").unwrap();
+    assert_eq!(
+        names(&corrections),
+        [
+            "Correction_File",
+            "Inverse_Correction_Data",
+            "Power_Calibration"
+        ]
+    );
+    assert_eq!(
+        corrections
+            .dataset("Inverse_Correction_Data")
+            .unwrap()
+            .shape(),
+        [3, 3, 2]
+    );
+    assert_eq!(
+        names(&corrections.group("Power_Calibration").unwrap()),
+        ["Derivation_Equation_Constants"]
+    );
+    // a sensor is the fixture's: Calibration_Data when it has one, and Monitoring_Data
+    let temp = build.group("Sensors/Chamber_Temp_OPCUA").unwrap();
+    assert_eq!(names(&temp), ["Calibration_Data", "Monitoring_Data"]);
+    assert_eq!(
+        names(&build.group("Sensors/Door_Open_OPCUA").unwrap()),
+        ["Monitoring_Data"]
+    );
+    assert_eq!(
+        names(&temp.group("Monitoring_Data").unwrap()),
+        ["Layer_Id", "Layer_Index", "Source_Ts", "Ts_Index", "Value"]
+    );
+    assert_eq!(
+        names(&temp.group("Monitoring_Data/Layer_Index").unwrap()),
+        ["Count", "First_Row", "Last_Row", "Layer_Id"]
+    );
+}
+
+/// The fixture's miniature is a bare file, so it is packed into an archive first. Its lasers read through the adapter exactly as the file stores them; its sensors are per-layer
+/// groups, which this reader does not read yet, so none is listed and none is an error.
+#[test]
+fn the_fixture_miniature_reads_its_lasers_through_the_adapter() {
+    let dir = Dir::new();
+    let archive = dir.0.join("miniature.lbl");
+    build_log_io::container::pack(
+        &build_log_testkit::miniature_path(build_log_testkit::miniature::V18),
+        &archive,
+        &SealOptions::new().with_schema_version(18),
+    )
+    .expect("the miniature is packed");
+    let opened = open(production(), &archive).expect("the packed miniature opens as V18");
+    let source = opened.source();
+    assert_eq!(source.layers().unwrap(), [LayerId(1), LayerId(2)]);
+    let direct = hdf5::File::open(build_log_testkit::miniature_path(
+        build_log_testkit::miniature::V18,
+    ))
+    .unwrap();
+    for number in [1u32, 2] {
+        for layer in [1u32, 2] {
+            for name in ["Actual_X", "Commanded_Z", "Actual_Y"] {
+                let stored: Vec<i32> = direct
+                    .dataset(&format!(
+                        "Build/Lasers/Laser_{number}/Monitoring_Data/Layer_{layer}/{name}"
+                    ))
+                    .unwrap()
+                    .read_raw()
+                    .unwrap();
+                let read = source
+                    .read(
+                        &ColumnRequest::new(
+                            LayerId(layer),
+                            Some(laser(number)),
+                            ChannelKey::new([name]),
+                        ),
+                        &ReadContext::new(),
+                    )
+                    .unwrap_or_else(|e| panic!("laser {number} layer {layer} {name}: {e}"));
+                assert_eq!(read.as_i32().unwrap(), stored, "{name}");
+            }
+        }
+    }
+    assert!(source.build().unwrap().events.is_empty());
+}
+
+#[test]
+fn a_sensor_name_with_a_slash_is_refused() {
+    let dir = Dir::new();
+    let mut writer = BuildWriter::create(dir.0.join("x.lbl"), &info(), Options::default()).unwrap();
+    for bad in ["A/B", "/X", "", ".."] {
+        assert!(
+            writer
+                .record(&record(bad, 1, 11, RecordValue::F64(1.0)))
+                .is_err(),
+            "{bad:?}"
+        );
+    }
+    writer
+        .record(&record("Fine_OPCUA", 1, 11, RecordValue::F64(1.0)))
+        .unwrap();
 }

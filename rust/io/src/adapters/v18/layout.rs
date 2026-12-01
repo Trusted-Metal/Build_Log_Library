@@ -4,18 +4,17 @@
 //! it. It is an `.lbl` archive whose HDF5 member holds the build log; the images, the logs and the machine configuration are archive members and are not named here.
 //!
 //! ```text
-//! /Build                                        the mount: attrs File_Version = 18, Build_ID, ... , Build_Complete
-//!   /Lasers/Laser_N                             attrs Sample_Period (seconds)
+//! /Build                                        the mount: attrs File_Version = 18, Build_ID, ... , Sample_Period, Build_Complete
+//!   /Lasers/Laser_N                             attrs: the laser's own (bit resolutions, offsets, wavelength, ...), kept as they are
+//!     /Corrections                              Correction_File (uint8), Inverse_Correction_Data (float64 257x257x2), Power_Calibration/ (kept as they are)
 //!     /Monitoring_Data/Layer_M                  attrs Start_Laser_Time, End_Laser_Time (microseconds)
 //!         Actual_X Actual_Y Actual_Z Commanded_X Commanded_Y Commanded_Z   int32, or uint32 in the delta coding (hdf5::delta)
 //!         Power (float32, volts)  State (uint8)
-//!   /Sensors/<path>                             a sensor is the group that holds Monitoring_Data; the groups above it are folders of its path (`Chamber/Temp_C`)
-//!                                               attrs Value_Type (float64, int64, boolean or utf8)
+//!   /Sensors/<name>                             a flat name; one group for each OPC UA signal
+//!     /Calibration_Data                         attrs Output_units, ... (optional)
 //!     /Monitoring_Data                          ONE set of columns for the whole build, sorted by Source_Ts (decision F29)
-//!         Source_Ts Server_Ts (uint64 ns)  Sensor_Value (typed)  Quality (uint32)  Layer_Id (uint32 label)  Flags (uint8)  Ts_Index (uint64, first Source_Ts of each chunk)
-//!     /Layer_Index                              Layer_Id First_Row Last_Row Count: where the rows that carry each layer's label are
-//!   /Clock_Offsets                              Layer_Id Fpga_Ns Plc_Ns: both clocks at the start of each layer (they share no hardware clock)
-//!   /Images/Index  /Loss                        the index of the image members, and the acquisition loss events
+//!         Source_Ts (uint64 ns)  Value (text)  Layer_Id (uint32 label)  Ts_Index (uint64, first Source_Ts of each chunk)
+//!         /Layer_Index                          Layer_Id First_Row Last_Row Count: where the rows that carry each layer's label are
 //! ```
 //!
 //! Every path is **relative to the mount** (decision D04-9).
@@ -37,6 +36,8 @@ pub const ALLOY: &str = "Alloy";
 pub const PROJECT_ID: &str = "Project_ID";
 pub const NUMBER_OF_PARTS: &str = "Number_of_Parts";
 pub const LAYER_QUANTITY: &str = "Layer_Quantity";
+/// The sample period of the lasers, in seconds: one value for the whole build, because the lasers of a build do not differ (decision of 2026-12-01). The fixture has none.
+pub const SAMPLE_PERIOD: &str = "Sample_Period";
 /// The layer thickness of the build; its unit is in [`LAYER_THICKNESS_UNITS`].
 pub const LAYER_THICKNESS: &str = "Layer_Thickness";
 pub const LAYER_THICKNESS_UNITS: &str = "Layer_Thickness_units";
@@ -51,7 +52,7 @@ pub const CAPTURE_SOFTWARE_VERSION: &str = "Capture_Software_Version";
 pub const CAPTURE_SOFTWARE: &str = "Capture_Software";
 
 /// The attributes of the mount that the build level reads. Every other attribute of the mount is kept in the build's `extra`.
-pub const TYPED_ON_THE_MOUNT: [&str; 16] = [
+pub const TYPED_ON_THE_MOUNT: [&str; 17] = [
     MARKER,
     BUILD_ID,
     DATE,
@@ -60,6 +61,7 @@ pub const TYPED_ON_THE_MOUNT: [&str; 16] = [
     PROJECT_ID,
     NUMBER_OF_PARTS,
     LAYER_QUANTITY,
+    SAMPLE_PERIOD,
     LAYER_THICKNESS,
     LAYER_THICKNESS_UNITS,
     SOURCE_MCF_NAME,
@@ -89,8 +91,12 @@ pub const START_LASER_TIME: &str = "Start_Laser_Time";
 pub const END_LASER_TIME: &str = "End_Laser_Time";
 /// The attributes of a laser's group in a layer that the laser level reads.
 pub const TYPED_ON_A_LASER: [&str; 2] = [START_LASER_TIME, END_LASER_TIME];
-/// The sample period of a laser, an attribute of the laser's own group: seconds.
-pub const SAMPLE_PERIOD: &str = "Sample_Period";
+/// What a laser's group holds besides its layers: its calibration and corrections, kept as they are.
+pub const CORRECTIONS: &str = "Corrections";
+pub const CORRECTION_FILE: &str = "Correction_File";
+pub const INVERSE_CORRECTION_DATA: &str = "Inverse_Correction_Data";
+pub const POWER_CALIBRATION: &str = "Power_Calibration";
+pub const DERIVATION_EQUATION_CONSTANTS: &str = "Derivation_Equation_Constants";
 
 pub const ACTUAL_X: &str = "Actual_X";
 pub const ACTUAL_Y: &str = "Actual_Y";
@@ -152,30 +158,22 @@ pub fn channel_specs() -> Vec<ChannelSpec> {
 
 // ---------------------------------------------------------------- the sensors (OPC UA)
 
-/// The group of the mount that holds the sensors, one group for each, named for the signal.
+/// The group of the mount that holds the sensors, one group for each, named for the signal. **The names are flat** (no `/`): the fixture's are `Chamber_Oxygen_Sensor_OPCUA`.
 pub const SENSORS: &str = "Sensors";
-/// The type of a sensor's values: an attribute of the sensor's group, one of the words below.
-pub const VALUE_TYPE: &str = "Value_Type";
-pub const TYPE_F64: &str = "float64";
-pub const TYPE_I64: &str = "int64";
-pub const TYPE_BOOL: &str = "boolean";
-pub const TYPE_STR: &str = "utf8";
+/// The group of a sensor that describes it: attributes such as `Output_units`. A command sensor has none.
+pub const CALIBRATION_DATA: &str = "Calibration_Data";
+pub const OUTPUT_UNITS: &str = "Output_units";
 /// The group of a sensor that holds its records, all of the build's, sorted by the source time.
 pub const SENSOR_RECORDS: &str = "Monitoring_Data";
-/// The time the source (the PLC) stamped each record with, and the time the server did: `uint64` nanoseconds since the epoch.
+/// The time the source (the PLC) stamped each record with: `uint64` nanoseconds since the epoch.
 pub const SOURCE_TS: &str = "Source_Ts";
-pub const SERVER_TS: &str = "Server_Ts";
-pub const VALUE: &str = "Sensor_Value";
-/// The OPC UA status code of each record.
-pub const QUALITY: &str = "Quality";
+/// The value of each record, as text exactly as the fixture stores it (`918`, `18.405`, `True`): variable-length UTF-8. A record with no value is the empty text.
+pub const VALUE: &str = "Value";
 /// The layer the machine said each record belongs to (0 for before the build): a label, kept as recorded. It is not derived from the time.
 pub const LAYER: &str = "Layer_Id";
-/// Flags of a record: bit 0 says the value was null (and `Sensor_Value` holds the type's zero).
-pub const FLAGS: &str = "Flags";
-pub const FLAG_NULL: u8 = 1;
 /// The first source time of each chunk of the records: what a time range is found with, without reading the times.
 pub const TS_INDEX: &str = "Ts_Index";
-/// The group of a sensor that says where the records of each layer are.
+/// The group of `Monitoring_Data` that says where the records of each layer are.
 pub const LAYER_INDEX: &str = "Layer_Index";
 pub const INDEX_LAYER: &str = "Layer_Id";
 pub const FIRST_ROW: &str = "First_Row";
@@ -184,36 +182,3 @@ pub const LAST_ROW: &str = "Last_Row";
 pub const COUNT: &str = "Count";
 /// The layer label of the records that belong to no layer: those of before the build.
 pub const NO_LAYER: u32 = 0;
-
-// ---------------------------------------------------------------- the two clocks
-
-/// The group of the mount that says what each clock read at the start of each layer: the laser's (the FPGA's) and the PLC's. They share no hardware clock.
-pub const CLOCK_OFFSETS: &str = "Clock_Offsets";
-pub const CLOCK_LAYER: &str = "Layer_Id";
-pub const FPGA_NS: &str = "Fpga_Ns";
-pub const PLC_NS: &str = "Plc_Ns";
-
-// ---------------------------------------------------------------- the images (members of the archive) and the loss events
-
-/// The group of the mount that indexes the image members of the archive, by layer, phase and camera.
-pub const IMAGES: &str = "Images";
-pub const IMAGE_INDEX: &str = "Index";
-pub const IMAGE_LAYER: &str = "Layer_Id";
-pub const IMAGE_PHASE: &str = "Phase";
-pub const IMAGE_CAMERA: &str = "Camera";
-pub const IMAGE_MEMBER: &str = "Member";
-pub const IMAGE_WIDTH: &str = "Width";
-pub const IMAGE_HEIGHT: &str = "Height";
-pub const IMAGE_BYTES: &str = "Size_Bytes";
-pub const IMAGE_CRC32: &str = "Crc32";
-pub const IMAGE_TS: &str = "Source_Ts";
-
-/// The group of the mount that holds the acquisition loss events.
-pub const LOSS: &str = "Loss";
-pub const LOSS_LAYER: &str = "Layer_Id";
-pub const LOSS_LASER: &str = "Laser";
-pub const LOSS_FROM: &str = "From_Index";
-pub const LOSS_TO: &str = "To_Index";
-pub const LOSS_TS: &str = "Ts_Ns";
-pub const LOSS_SOURCE: &str = "Source";
-pub const LOSS_DETAIL: &str = "Detail";

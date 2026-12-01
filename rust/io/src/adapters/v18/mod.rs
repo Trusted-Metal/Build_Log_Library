@@ -8,7 +8,8 @@
 //!   source that the registry hands to a consumer, and the column engine, which decodes a coded column. **This folder says what V18 holds**: [`read`] builds the build level, [`layers`] the
 //!   layers, [`events`] the sensors as series, and [`event_columns`] reads their records, by layer or by time.
 //! * **What it reads:** the build level, the layers, the lasers with their channels and **the samples** (through [`columns`] and the engine), and the sensors' records. **What it does not,
-//!   yet:** the images (archive members, whose index is kept in `extra`), the correction grids, the loss events and the clock readings (kept in `extra`: the Model has no place for them).
+//!   yet:** the correction grids and the power calibration under a laser's `Corrections` (kept in `extra`, never dropped), and a sensor's `Calibration_Data`. The images are archive
+//!   members and are not in the HDF5 file at all.
 //!   The writer is [`write`]'s, and is not registered: the registry's writer is declared unsupported until IP-08.
 //! * **It never names another version's module** (BL-VA-05; `tests/adapter_isolation.rs`).
 

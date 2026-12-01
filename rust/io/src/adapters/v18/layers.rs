@@ -1,11 +1,10 @@
 //! The layers of a V18 build.
 //!
-//! * **A layer is an id, and the ids may have gaps.** The layers of a build are those that any laser recorded (a laser's group `Layer_M` in `Monitoring_Data`) and those that
-//!   the two clocks were read for at the start (`Clock_Offsets`), so a layer in which no laser fired is still a layer. A sensor's records are labelled with a layer, and the label
-//!   of one that is not among these says nothing about the layer list: it is a record of a layer the build does not otherwise hold.
+//! * **A layer is an id, and the ids may have gaps.** The layers of a build are those that any laser recorded (a laser's group `Layer_M` in `Monitoring_Data`). A sensor's records are
+//!   labelled with a layer, and the label of one that is not among these says nothing about the layer list: it is a record of a layer the build does not otherwise hold.
 //! * **Layer 0 is not a layer.** It is the label of the records of before the build, and the Model's bucket that no layer owns.
-//! * **A layer has no times of its own in the file yet.** Its lasers have theirs (their windows), and the clocks' readings at its start are `Clock_Offsets`, which the Model has no
-//!   place for; the layer's `start` and `end` stay empty rather than take one laser's window for the layer's.
+//! * **A layer has no times of its own in the file yet.** Its lasers have theirs (their windows); the layer's `start` and `end` stay empty rather than take one laser's window for
+//!   the layer's.
 //! * **What a layer holds is its lasers' groups**, read by the toolkit's laser reader (`lasers_group`); the sensors are the build's, not the layer's.
 
 use std::collections::BTreeSet;
@@ -51,7 +50,7 @@ pub(super) fn lasers_group(mount: &Group) -> Result<Option<Group>, Error> {
         .map_err(|e| from_binding("opening the group of the lasers", e))
 }
 
-/// The layers that the mount holds, by id: one listing of each laser's layers and one read of the clocks. No layer is opened.
+/// The layers that the mount holds, by id: one listing of each laser's layers. No layer is opened.
 pub fn layer_ids(mount: &Group) -> Result<BTreeSet<LayerId>, Error> {
     let mut found = BTreeSet::new();
     if let Some(lasers) = lasers_group(mount)? {
@@ -79,22 +78,6 @@ pub fn layer_ids(mount: &Group) -> Result<BTreeSet<LayerId>, Error> {
                     found.insert(id);
                 }
             }
-        }
-    }
-    if mount.link_exists(layout::CLOCK_OFFSETS) {
-        let clocks = mount
-            .group(layout::CLOCK_OFFSETS)
-            .map_err(|e| from_binding("opening the clock readings", e))?;
-        if clocks.link_exists(layout::CLOCK_LAYER) {
-            let ids = clocks
-                .dataset(layout::CLOCK_LAYER)
-                .and_then(|d| d.read_raw::<u32>())
-                .map_err(|e| from_binding("reading the layers of the clock readings", e))?;
-            found.extend(
-                ids.into_iter()
-                    .filter(|id| *id != layout::NO_LAYER)
-                    .map(LayerId),
-            );
         }
     }
     Ok(found)
