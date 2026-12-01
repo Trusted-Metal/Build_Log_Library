@@ -23,9 +23,9 @@
 //!
 //! | Value | The order of the sources | Identity | BitsGrid |
 //! |---|---|---|---|
-//! | the **field size** of X and of Y (mm) | the user's override, then the file | needed | ignored |
+//! | the **field size** of X and of Y (mm) | the user's override, then the file | needed | not used, but refused if it is there and not finite |
 //! | the **offset** of X and of Y (mm) | the user's override, then the file | needed | needed |
-//! | the **rotation** (degrees) | the user's override, then the file | needed | ignored |
+//! | the **rotation** (degrees) | the user's override, then the file | needed | not used, but refused if it is there and not finite |
 //! | the **bit resolution** of the commanded and of the actual X and Y | the user's override, then the file | needed | needed |
 //! | the **flips** | the user's override; the file has none | off unless set | off unless set |
 //!
@@ -58,6 +58,7 @@ use build_log_model::{
     Origin, ReadSelection,
 };
 
+use crate::bits_grid::{GridAssumptions, GridUnusable};
 use crate::calibration::{file_origin, number, resolve, width_of, Resolved};
 use crate::z_conversion::{MAX_BIT_RESOLUTION, MIN_BIT_RESOLUTION};
 
@@ -132,13 +133,14 @@ impl PositionStreams {
     }
 }
 
-/// What the caller decides for a correction: **the kind it wants**, and which of the two position streams it gives codes for (both unless it says otherwise). There is no request without the
-/// kind. (The grid's own meaning, its domain and axis order, joins it with the BitsGrid phase, L3c.)
+/// What the caller decides for a correction: **the kind it wants**, which of the two position streams it gives codes for (both unless it says otherwise) and, for a grid, **what no file states about
+/// the grid** ([`GridAssumptions`]: which grid is the lookup, which way its axes run, what domain its codes cover). There is no request without the kind.
 // constructed-by: caller-options
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CorrectionAssumptions {
     kind: CorrectionKind,
     streams: PositionStreams,
+    grid: Option<GridAssumptions>,
 }
 
 impl CorrectionAssumptions {
@@ -146,7 +148,19 @@ impl CorrectionAssumptions {
         CorrectionAssumptions {
             kind,
             streams: PositionStreams::both(),
+            grid: None,
         }
+    }
+
+    /// What the caller assumes about the grid. **A BitsGrid correction needs it** and is [`CorrectionUnavailable::Grid`] without it; the other kinds do not use it.
+    pub fn with_grid(mut self, grid: GridAssumptions) -> Self {
+        self.grid = Some(grid);
+        self
+    }
+
+    /// What the caller assumes about the grid, if it said.
+    pub fn grid(&self) -> Option<&GridAssumptions> {
+        self.grid.as_ref()
     }
 
     /// The streams that the caller gives codes for.
@@ -442,6 +456,9 @@ pub enum CorrectionUnavailable {
     BadCalibration(CalibrationProblem),
     /// The caller gives codes for neither stream, so there is nothing to correct (Vision refuses a laser with no position stream in the same way).
     NoPositionStream,
+    /// A BitsGrid correction cannot be made because its grid cannot be used: the reason says why (a grid that is missing, unreadable, of the wrong shape, not repairable, or refused by the corrector's
+    /// lookup). **The caller decides what this means for the laser**: Vision runs the Identity conversion instead and says so.
+    Grid(GridUnusable),
 }
 
 impl fmt::Display for CorrectionUnavailable {
@@ -462,6 +479,9 @@ impl fmt::Display for CorrectionUnavailable {
             }
             CorrectionUnavailable::BadCalibration(problem) => {
                 write!(f, "the calibration cannot be used: {problem}")
+            }
+            CorrectionUnavailable::Grid(reason) => {
+                write!(f, "the bits grid cannot be made: {reason}")
             }
         }
     }
@@ -606,7 +626,8 @@ fn missing(name: &'static str) -> CorrectionUnavailable {
     CorrectionUnavailable::BadCalibration(CalibrationProblem::Missing { name })
 }
 
-/// A number that the kind needs: present and finite. **A number the kind ignores is passed through as it is.**
+/// A number of the calibration: **a number that is there must be finite, whatever the kind** (Vision validates the scanner's parameters when it builds any pipeline, so a BitsGrid refuses a field size
+/// that is not finite although its lookup does not use it); a number that is not there is refused only if the kind needs it, and otherwise stays absent.
 fn needed_number(
     name: &'static str,
     resolved: Option<&Resolved<f64>>,
@@ -615,12 +636,12 @@ fn needed_number(
     match resolved {
         None if required => Err(missing(name)),
         None => Ok(None),
-        Some(r) if required && !r.value().is_finite() => Err(
-            CorrectionUnavailable::BadCalibration(CalibrationProblem::NotFinite {
+        Some(r) if !r.value().is_finite() => Err(CorrectionUnavailable::BadCalibration(
+            CalibrationProblem::NotFinite {
                 name,
                 value: r.value(),
-            }),
-        ),
+            },
+        )),
         Some(r) => Ok(Some(r.clone())),
     }
 }
@@ -1023,9 +1044,34 @@ mod tests {
                 ..
             }
         ));
-        // a bits grid ignores a field size that is not finite
+        // a bits grid does not need a field size or a rotation, but one that is there must be finite: Vision validates the scanner's parameters for every pipeline (the oracle's vectors, xy_bitsgrid.json,
+        // record the refusal), so the lookup that ignores them still refuses them
         let ovr = none().with_field_size_x_mm(f64::NAN);
-        assert!(resolve_correction_inputs(Some(&march()), &widths(), &ovr, &bits_grid()).is_ok());
+        assert!(matches!(
+            problem(resolve_correction_inputs(
+                Some(&march()),
+                &widths(),
+                &ovr,
+                &bits_grid()
+            )),
+            CalibrationProblem::NotFinite {
+                name: "scanner.field_size_x",
+                ..
+            }
+        ));
+        let ovr = none().with_rotation_deg(f64::INFINITY);
+        assert!(matches!(
+            problem(resolve_correction_inputs(
+                Some(&march()),
+                &widths(),
+                &ovr,
+                &bits_grid()
+            )),
+            CalibrationProblem::NotFinite {
+                name: "scanner.rotation",
+                ..
+            }
+        ));
         // zero is a degenerate, harmless field size, as in Vision
         let ovr = none().with_field_size_x_mm(0.0);
         assert!(resolve_correction_inputs(Some(&march()), &widths(), &ovr, &identity()).is_ok());

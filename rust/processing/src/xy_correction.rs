@@ -9,7 +9,7 @@
 //
 // See the accompanying LICENSE file for the full terms of this agreement.
 
-//! The correction of a laser's X and Y from codes to millimetres (IP-28 phase L3b): **Identity**, end to end.
+//! The correction of a laser's X and Y from codes to millimetres (IP-28 phases L3b and L3c): **Identity** and **BitsGrid**, end to end.
 //!
 //! * **Layer:** Processing. It works on numbers and Model values only, so it runs without HDF5.
 //! * **Requirement:** BL-PR-03 (a value says where it came from; what cannot be produced says why).
@@ -33,15 +33,28 @@
 //! (the mirror rule, see [`crate::correction_inputs`]). **Sine and cosine are the platform's** (`f64::sin` and `f64::cos`): a rotation other than a multiple of a right angle may differ in the last bit
 //! between two platforms' maths libraries.
 //!
+//! # BitsGrid (phase L3c)
+//!
+//! The codes are not rotated and not scaled to millimetres: they are **looked up** in the correction grid ([`BitsGridLookup`]), which gives scanner millimetres. For each stream, **in this order**:
+//!
+//! 1. **Scale up** to the axis's common resolution, as for Identity (the corrector's `upscale_in_place`).
+//! 2. **Look up** each `(x, y)` code pair: bilinear, and extrapolated linearly outside the grid (the corrector's `interpolate_pair`, channels 0 and 1).
+//! 3. **Add the scanner offset** to the result. **Identity subtracts it**: the two pipelines have opposite signs, as Vision's do, and the library copies each one's own (decision D28-4).
+//! 4. **Flip**, last, as for Identity.
+//!
+//! **The rotation and the field sizes play no part**, as in Vision (they are not used, and the inputs refuse one that is there and not finite, as Vision's validation does). The grid is built by
+//! [`BitsGridLookup`] from the caller's explicit assumptions, and the correction is made with [`XyCorrection::with_grid`].
+//!
 //! # What is served
 //!
-//! **Identity only.** BitsGrid arrives with phase L3c; the other kinds are never served. A request for a kind that is not served is [`CorrectionUnavailable::NotSupported`], and **never a silent
-//! fallback to an uncorrected or differently corrected result.**
+//! **Identity and BitsGrid.** The other kinds are never served. A request for a kind that is not served is [`CorrectionUnavailable::NotSupported`], and **never a silent fallback to an uncorrected or
+//! differently corrected result**; a BitsGrid whose grid cannot be used is [`CorrectionUnavailable::Grid`] with the reason.
 
 use std::fmt;
 
 use build_log_model::Axis;
 
+use crate::bits_grid::{BitsGridLookup, GridUnusable};
 use crate::correction_inputs::{
     CalibrationProblem, CorrectionInputs, CorrectionKind, CorrectionUnavailable, PositionStream,
 };
@@ -113,16 +126,25 @@ struct Depth {
     target_y: u32,
 }
 
+/// What turns the codes into millimetres: the rotation, the scaling and the conversion (Identity), or the lookup in a grid (BitsGrid).
+#[derive(Debug, Clone, PartialEq)]
+enum Engine {
+    Identity {
+        field_size_x_mm: f64,
+        field_size_y_mm: f64,
+        rotation_deg: f64,
+    },
+    BitsGrid(BitsGridLookup),
+}
+
 /// The correction of one laser's X and Y: checked, so that applying it to equal-length codes cannot fail.
 // constructed-by: library
 #[derive(Debug, Clone, PartialEq)]
 pub struct XyCorrection {
     inputs: CorrectionInputs,
-    field_size_x_mm: f64,
-    field_size_y_mm: f64,
+    engine: Engine,
     offset_x_mm: f64,
     offset_y_mm: f64,
-    rotation_deg: f64,
     flip_x: bool,
     flip_y: bool,
     commanded: Depth,
@@ -134,28 +156,34 @@ fn missing(name: &'static str) -> CorrectionUnavailable {
 }
 
 impl XyCorrection {
-    /// The correction for resolved inputs, or the reason it cannot be made. **Identity is served;** a BitsGrid input is [`CorrectionUnavailable::NotSupported`] until phase L3c, and so is any kind that
-    /// the library does not serve.
+    /// The Identity correction for resolved inputs, or the reason it cannot be made. **A BitsGrid input needs a grid**, which this does not have: it is [`CorrectionUnavailable::Grid`] with
+    /// [`GridUnusable::NotGiven`] (make it with [`XyCorrection::with_grid`]); any kind that the library does not serve is [`CorrectionUnavailable::NotSupported`].
     pub fn new(inputs: CorrectionInputs) -> Result<XyCorrection, CorrectionUnavailable> {
-        let kind = inputs.kind();
-        if kind != CorrectionKind::Identity {
-            return Err(CorrectionUnavailable::NotSupported(kind));
+        match inputs.kind() {
+            CorrectionKind::Identity => XyCorrection::build(inputs, None),
+            CorrectionKind::BitsGrid => Err(CorrectionUnavailable::Grid(GridUnusable::NotGiven)),
+            kind => Err(CorrectionUnavailable::NotSupported(kind)),
         }
-        // L3a requires these for Identity, so they are there; a gap is reported and never a panic
+    }
+
+    /// **The BitsGrid correction** for resolved inputs of that kind and the lookup built from the laser's grid. Inputs of another kind are [`CorrectionUnavailable::NotSupported`]: a grid is for BitsGrid.
+    pub fn with_grid(
+        inputs: CorrectionInputs,
+        lookup: BitsGridLookup,
+    ) -> Result<XyCorrection, CorrectionUnavailable> {
+        match inputs.kind() {
+            CorrectionKind::BitsGrid => XyCorrection::build(inputs, Some(lookup)),
+            kind => Err(CorrectionUnavailable::NotSupported(kind)),
+        }
+    }
+
+    fn build(
+        inputs: CorrectionInputs,
+        lookup: Option<BitsGridLookup>,
+    ) -> Result<XyCorrection, CorrectionUnavailable> {
+        // L3a requires these, so they are there; a gap is reported and never a panic
         let x = inputs.axis(Axis::X).ok_or_else(|| missing("axis X"))?;
         let y = inputs.axis(Axis::Y).ok_or_else(|| missing("axis Y"))?;
-        let field_size_x_mm = x
-            .field_size_mm()
-            .ok_or_else(|| missing("scanner.field_size_x"))?
-            .value();
-        let field_size_y_mm = y
-            .field_size_mm()
-            .ok_or_else(|| missing("scanner.field_size_y"))?
-            .value();
-        let rotation_deg = inputs
-            .rotation_deg()
-            .ok_or_else(|| missing("scanner.rotation"))?
-            .value();
         let flip_x = inputs
             .flip(Axis::X)
             .ok_or_else(|| missing("flip X"))?
@@ -164,6 +192,24 @@ impl XyCorrection {
             .flip(Axis::Y)
             .ok_or_else(|| missing("flip Y"))?
             .value();
+        let engine = match lookup {
+            // a bits grid does not use the field sizes or the rotation
+            Some(lookup) => Engine::BitsGrid(lookup),
+            None => Engine::Identity {
+                field_size_x_mm: x
+                    .field_size_mm()
+                    .ok_or_else(|| missing("scanner.field_size_x"))?
+                    .value(),
+                field_size_y_mm: y
+                    .field_size_mm()
+                    .ok_or_else(|| missing("scanner.field_size_y"))?
+                    .value(),
+                rotation_deg: inputs
+                    .rotation_deg()
+                    .ok_or_else(|| missing("scanner.rotation"))?
+                    .value(),
+            },
+        };
         let depth = |stream: PositionStream| Depth {
             src_x: x.depth(stream).effective(),
             src_y: y.depth(stream).effective(),
@@ -176,17 +222,23 @@ impl XyCorrection {
             depth(PositionStream::Actual),
         );
         Ok(XyCorrection {
-            field_size_x_mm,
-            field_size_y_mm,
+            engine,
             offset_x_mm,
             offset_y_mm,
-            rotation_deg,
             flip_x,
             flip_y,
             commanded,
             actual,
             inputs,
         })
+    }
+
+    /// The grid this correction looks the codes up in, if it is a BitsGrid.
+    pub fn grid(&self) -> Option<&BitsGridLookup> {
+        match &self.engine {
+            Engine::BitsGrid(lookup) => Some(lookup),
+            Engine::Identity { .. } => None,
+        }
     }
 
     /// What this correction was made from: every value with its origin, and what the caller should know about how they were worked out.
@@ -233,20 +285,39 @@ impl XyCorrection {
         }
         let depth = self.depth(stream);
 
-        // 1. the rotation, of the raw codes
-        let radians = self.rotation_deg.to_radians();
-        if radians.abs() > f64::EPSILON {
-            rotate_in_place(x, y, radians);
-        }
-        // 2. up to the common resolution of each axis
-        upscale_in_place(x, depth.src_x, depth.target_x);
-        upscale_in_place(y, depth.src_y, depth.target_y);
-        // 3. codes to millimetres, the offset subtracted
-        for v in x.iter_mut() {
-            *v = bits_to_mm(*v, self.field_size_x_mm, depth.target_x, self.offset_x_mm);
-        }
-        for v in y.iter_mut() {
-            *v = bits_to_mm(*v, self.field_size_y_mm, depth.target_y, self.offset_y_mm);
+        match &self.engine {
+            Engine::Identity {
+                field_size_x_mm,
+                field_size_y_mm,
+                rotation_deg,
+            } => {
+                // 1. the rotation, of the raw codes
+                let radians = rotation_deg.to_radians();
+                if radians.abs() > f64::EPSILON {
+                    rotate_in_place(x, y, radians);
+                }
+                // 2. up to the common resolution of each axis
+                upscale_in_place(x, depth.src_x, depth.target_x);
+                upscale_in_place(y, depth.src_y, depth.target_y);
+                // 3. codes to millimetres, the offset subtracted
+                for v in x.iter_mut() {
+                    *v = bits_to_mm(*v, *field_size_x_mm, depth.target_x, self.offset_x_mm);
+                }
+                for v in y.iter_mut() {
+                    *v = bits_to_mm(*v, *field_size_y_mm, depth.target_y, self.offset_y_mm);
+                }
+            }
+            Engine::BitsGrid(lookup) => {
+                // 1. up to the common resolution of each axis
+                upscale_in_place(x, depth.src_x, depth.target_x);
+                upscale_in_place(y, depth.src_y, depth.target_y);
+                // 2. the lookup, and 3. the offset ADDED (Identity subtracts it)
+                for (xv, yv) in x.iter_mut().zip(y.iter_mut()) {
+                    let (x_mm, y_mm) = lookup.lookup(*xv, *yv);
+                    *xv = x_mm + self.offset_x_mm;
+                    *yv = y_mm + self.offset_y_mm;
+                }
+            }
         }
         // 4. the flips, last
         flip_in_place(x, self.flip_x);
@@ -276,6 +347,7 @@ fn flip_in_place(values: &mut [f64], flip: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bits_grid::{GridBounds, GridBoundsOverride};
     use crate::correction_inputs::{
         resolve_correction_inputs, CorrectionAssumptions, PositionStreams, StoredXyWidths,
     };
@@ -522,21 +594,186 @@ mod tests {
         assert_eq!((bits_of(&px), bits_of(&py)), (bits_of(&x), bits_of(&y)));
     }
 
-    #[test]
-    fn only_identity_is_served_and_the_other_kinds_are_refused_and_not_replaced() {
+    /// A lookup over the 20-bit domain whose three-by-three nodes lie on a plane: `x_mm = x_code / 1000` and `y_mm = y_code / 500`.
+    fn plane_lookup() -> BitsGridLookup {
+        let half = 524_287.5;
+        let code = |i: usize| -half + i as f64 * half;
+        let x_mm: Vec<Vec<f64>> = (0..3)
+            .map(|_| (0..3).map(|c| code(c) / 1000.0).collect())
+            .collect();
+        let y_mm: Vec<Vec<f64>> = (0..3)
+            .map(|r| (0..3).map(|_| code(r) / 500.0).collect())
+            .collect();
+        let bounds = GridBounds {
+            x_min: -half,
+            x_max: half,
+            y_min: -half,
+            y_max: half,
+        };
+        BitsGridLookup::from_nodes(&x_mm, &y_mm, bounds, &GridBoundsOverride::new())
+            .expect("a grid")
+    }
+
+    fn bits_grid_for(
+        p: &LaserParameters,
+        overrides: &CorrectionOverride,
+        streams: PositionStreams,
+    ) -> XyCorrection {
+        let assumptions =
+            CorrectionAssumptions::new(CorrectionKind::BitsGrid).with_streams(streams);
         let widths = StoredXyWidths::new(Some(32), Some(32), Some(32), Some(32));
-        let bits_grid = resolve_correction_inputs(
-            Some(&march()),
-            &widths,
+        let inputs = resolve_correction_inputs(Some(p), &widths, overrides, &assumptions)
+            .expect("usable inputs");
+        XyCorrection::with_grid(inputs, plane_lookup()).expect("BitsGrid is served")
+    }
+
+    #[test]
+    fn a_bits_grid_looks_the_codes_up_adds_the_offset_and_flips_last() {
+        let lookup = plane_lookup();
+        let plain = bits_grid_for(
+            &march(),
             &CorrectionOverride::new(),
-            &CorrectionAssumptions::new(CorrectionKind::BitsGrid),
+            PositionStreams::both(),
         )
-        .expect("the inputs of a BitsGrid are resolved (L3a)");
-        // its correction is not built until phase L3c, and it is not an Identity in its place
+        .correct(PositionStream::Commanded, &CODES_X, &CODES_Y)
+        .expect("equal lengths");
+        for i in 0..CODES_X.len() {
+            let (x_mm, y_mm) = lookup.lookup(CODES_X[i], CODES_Y[i]);
+            // the offset is ADDED, where Identity subtracts it
+            assert_eq!(plain.x_mm()[i].to_bits(), (x_mm + -87.5).to_bits());
+            assert_eq!(plain.y_mm()[i].to_bits(), (y_mm + 23.5).to_bits());
+        }
+        // the flips come last and mirror the whole result, the offset included
+        let flipped = bits_grid_for(
+            &march(),
+            &CorrectionOverride::new()
+                .with_flip_x(true)
+                .with_flip_y(true),
+            PositionStreams::both(),
+        )
+        .correct(PositionStream::Commanded, &CODES_X, &CODES_Y)
+        .expect("equal lengths");
+        for i in 0..CODES_X.len() {
+            assert_eq!(flipped.x_mm()[i].to_bits(), (-plain.x_mm()[i]).to_bits());
+            assert_eq!(flipped.y_mm()[i].to_bits(), (-plain.y_mm()[i]).to_bits());
+        }
+        assert_eq!(plain.stage(), Stage::Corrected);
+    }
+
+    #[test]
+    fn a_bits_grid_neither_rotates_nor_uses_the_field_size() {
+        let base = bits_grid_for(
+            &march(),
+            &CorrectionOverride::new(),
+            PositionStreams::both(),
+        )
+        .correct(PositionStream::Actual, &CODES_X, &CODES_Y)
+        .expect("equal lengths");
+        let other = bits_grid_for(
+            &march(),
+            &CorrectionOverride::new()
+                .with_rotation_deg(33.3)
+                .with_field_size_x_mm(250.0)
+                .with_field_size_y_mm(300.0),
+            PositionStreams::both(),
+        )
+        .correct(PositionStream::Actual, &CODES_X, &CODES_Y)
+        .expect("equal lengths");
+        assert_eq!(bits_of(base.x_mm()), bits_of(other.x_mm()));
+        assert_eq!(bits_of(base.y_mm()), bits_of(other.y_mm()));
+    }
+
+    #[test]
+    fn a_bits_grid_scales_a_narrower_stream_up_to_the_common_resolution_before_the_lookup() {
+        let mut p = march();
+        for galvo in [&mut p.galvo_x, &mut p.galvo_y] {
+            galvo.commanded_bit_resolution = Some(16);
+        }
+        let correction = bits_grid_for(&p, &CorrectionOverride::new(), PositionStreams::both());
+        let (mut x, mut y) = (vec![65_535.0, -300.0], vec![1.0, 12_000.0]);
+        let corrected = correction
+            .correct(PositionStream::Commanded, &x, &y)
+            .expect("equal lengths");
+        upscale_in_place(&mut x, 16, 20);
+        upscale_in_place(&mut y, 16, 20);
+        let lookup = plane_lookup();
+        for i in 0..x.len() {
+            let (x_mm, y_mm) = lookup.lookup(x[i], y[i]);
+            assert_eq!(corrected.x_mm()[i].to_bits(), (x_mm + -87.5).to_bits());
+            assert_eq!(corrected.y_mm()[i].to_bits(), (y_mm + 23.5).to_bits());
+        }
+        // the grid is the one the correction was made with
+        assert_eq!(correction.grid(), Some(&lookup));
+    }
+
+    #[test]
+    fn without_a_grid_a_bits_grid_is_refused_and_a_grid_for_another_kind_is_refused_and_neither_is_replaced(
+    ) {
+        let widths = StoredXyWidths::new(Some(32), Some(32), Some(32), Some(32));
+        let inputs = |kind: CorrectionKind| {
+            resolve_correction_inputs(
+                Some(&march()),
+                &widths,
+                &CorrectionOverride::new(),
+                &CorrectionAssumptions::new(kind),
+            )
+            .expect("the inputs are resolved (L3a)")
+        };
+        // no grid: it is not an Identity in its place
         assert_eq!(
-            XyCorrection::new(bits_grid).expect_err("not built yet"),
-            CorrectionUnavailable::NotSupported(CorrectionKind::BitsGrid)
+            XyCorrection::new(inputs(CorrectionKind::BitsGrid)).expect_err("no grid"),
+            CorrectionUnavailable::Grid(GridUnusable::NotGiven)
         );
+        // a grid for inputs that are not a bits grid's
+        assert_eq!(
+            XyCorrection::with_grid(inputs(CorrectionKind::Identity), plane_lookup())
+                .expect_err("not a bits grid"),
+            CorrectionUnavailable::NotSupported(CorrectionKind::Identity)
+        );
+        // the kinds that are not served are refused when their inputs are asked for, as before
+        for kind in [CorrectionKind::Grid, CorrectionKind::Geometric] {
+            assert_eq!(
+                resolve_correction_inputs(
+                    Some(&march()),
+                    &widths,
+                    &CorrectionOverride::new(),
+                    &CorrectionAssumptions::new(kind),
+                )
+                .expect_err("not served"),
+                CorrectionUnavailable::NotSupported(kind)
+            );
+        }
+    }
+
+    #[test]
+    fn two_bits_grid_corrections_are_equal_when_their_grids_are_the_same_to_the_bit() {
+        let make = |lookup: BitsGridLookup| {
+            let widths = StoredXyWidths::new(Some(32), Some(32), Some(32), Some(32));
+            let inputs = resolve_correction_inputs(
+                Some(&march()),
+                &widths,
+                &CorrectionOverride::new(),
+                &CorrectionAssumptions::new(CorrectionKind::BitsGrid),
+            )
+            .expect("usable");
+            XyCorrection::with_grid(inputs, lookup).expect("served")
+        };
+        assert_eq!(make(plane_lookup()), make(plane_lookup()));
+        let half = 524_287.5;
+        let nodes = vec![vec![0.0, 1.0], vec![2.0, 3.0]];
+        let other = BitsGridLookup::from_nodes(
+            &nodes,
+            &nodes,
+            GridBounds {
+                x_min: -half,
+                x_max: half,
+                y_min: -half,
+                y_max: half,
+            },
+            &GridBoundsOverride::new(),
+        )
+        .expect("a grid");
+        assert_ne!(make(plane_lookup()), make(other));
     }
 
     #[test]

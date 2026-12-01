@@ -23,8 +23,10 @@
 //!   reported as absent**. There are no defaults here.
 //! * [`correction_inputs`]: **the inputs of the correction of X and Y for one laser** (IP-28 phase L3a): the request, the field sizes, offsets, rotation, bit resolutions and flips with the origin of each,
 //!   the narrower-dataset rule, the common resolution (and the mirror rule for a stream that is not given), and the typed reasons a laser cannot be corrected.
-//! * [`xy_correction`]: **the correction of X and Y from codes to millimetres, Identity** (IP-28 phase L3b): Vision's rotation, scaling, conversion and flips in Vision's order, one stream at a time, built from
-//!   those inputs. BitsGrid arrives with L3c. The pipeline is the library's; **the arithmetic of the conversion and the scaling is the corrector's**, called directly (`tmscanfieldcorrector::bits`) and held by the vectors.
+//! * [`bits_grid`]: **the correction grid of BitsGrid** (IP-28 phase L3c): the grid read from the file as it is recorded, made usable the way Vision's reader makes it (the axes, the domain, the trimming of its NaN
+//!   border), and looked up bilinearly. **What no file states about a grid is answered by the caller's explicit [`GridAssumptions`]**, and a grid that cannot be used says why ([`GridUnusable`]).
+//! * [`xy_correction`]: **the correction of X and Y from codes to millimetres, Identity and BitsGrid** (IP-28 phases L3b and L3c): Vision's rotation, scaling, conversion, lookup, offset and flips in Vision's
+//!   order, one stream at a time, built from those inputs. The pipeline is the library's; **the arithmetic of the conversion, the scaling and the lookup is the corrector's**, called directly (`tmscanfieldcorrector`) and held by the vectors.
 //! * [`z_conversion`]: **the linear conversion of Z from bits to millimetres**, in Vision's order of operations, built from explicit numbers, with the reason when a series cannot be converted.
 //!   Only Z is built.
 //! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, corrected, shifted), so that a result can say which it is at (decision D27-21).
@@ -47,6 +49,7 @@
 
 pub mod beam;
 pub mod beam_units;
+pub mod bits_grid;
 pub mod calibration;
 pub mod correction_inputs;
 pub mod spot_size;
@@ -64,6 +67,10 @@ pub use beam::{
 pub use beam_units::{
     angle_multiplier, convert_angle, convert_length, length_multiplier, wavelength_in_nanometres,
     AngleUnit, LengthUnit,
+};
+pub use bits_grid::{
+    grid_facts, BitsGridLookup, GridAssumptions, GridAxes, GridBounds, GridBoundsOverride,
+    GridDomain, GridFacts, GridUnusable, GridValueDomain,
 };
 pub use calibration::{resolve_z_calibration, Resolved, StoredWidths, ZCalibration};
 pub use correction_inputs::{
