@@ -15,7 +15,7 @@
 //! the miniatures, a layer by its position, a selection, which streams are read and optional overrides, with an optional override of the forward domain; Vision recorded, for each laser it keeps, the count
 //! and **a digest of each of its four corrected series** with their first and last values, and the warnings its loader raised. Four cases also record **every sample**. Here each is run **through the
 //! library**: the file is opened, the rows are chosen, **the library reads the correction grid from the file, makes it usable and looks the codes up in it** (L3c), and everything is compared **bit for bit**.
-//! The 23 pure cases are run by `rust/processing/tests/xy_bitsgrid_vectors.rs`.
+//! The 24 pure cases are run by `rust/processing/tests/xy_bitsgrid_vectors.rs`.
 //!
 //! **The decisions are Vision's and are made in `vision_adapter`, as the adapter of the correction will make them** (D27-18): its numbers (the file's field sizes for its guess, 400 where the file has
 //! none; X's actual resolution for the grid's domain, 20 where the file has none), which lasers it keeps, the `NaN` that stands for a stream that was not read, and **the fall-back to the identity

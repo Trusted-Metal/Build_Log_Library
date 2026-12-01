@@ -22,7 +22,8 @@
 //!   when the grid or the numbers are refused**, and its words for the warning. The library says *what* is wrong and Vision says it in its words.
 //! * **The order is Vision's:** the grid is built first, then the scanner's numbers are validated, then the codes are converted. A grid that cannot be built falls back to Identity with the corrector's
 //!   own words; numbers that are not finite refuse the BitsGrid and then the fall-back, so the laser is unavailable.
-//! * **One case is not run, and the test says which:** a stream whose own resolution is *wider* than the working resolution (see `xy_support`).
+//! * **Every case is run, whatever its depth.** A stream whose own resolution is *wider* than the working resolution is a state that the Identity conversion cannot reproduce (its millimetres depend on
+//!   the working resolution, so the Identity test leaves that case out), but a BitsGrid looks the codes up without scaling them down, so the library gives Vision's bits and the case is compared like the others.
 //! * **No case is compared within a tolerance.** A BitsGrid has no rotation, so the platform's sine and cosine do not enter (the Identity test needs an allowance for two of its cases).
 
 mod xy_support;
@@ -38,7 +39,7 @@ use build_log_processing::{
 };
 use serde_json::Value;
 
-use xy_support::{case_of, codes, vision_parameter_reason, Case};
+use xy_support::{case_at_any_depth, codes, vision_parameter_reason, Case};
 
 const CHUNK: &str = "xy_bitsgrid";
 
@@ -190,22 +191,14 @@ fn fall_back(case: &Case, x: &[f64], y: &[f64], warning: String) -> Run {
     }
 }
 
-/// `None` when the case is a depth that the library cannot be put in (see the header).
-fn run(inputs: &Value) -> Option<Run> {
-    let case = case_of(inputs)?;
+fn run(inputs: &Value) -> Run {
+    let case = case_at_any_depth(inputs);
     let (x, y) = (codes(&inputs["codes_x"]), codes(&inputs["codes_y"]));
 
     // 1. the grid is built first (Vision's adapter); a grid that cannot be built falls back
     let lookup = match lookup_of(inputs) {
         Ok(lookup) => lookup,
-        Err(reason) => {
-            return Some(fall_back(
-                &case,
-                &x,
-                &y,
-                not_applied_words(&grid_words(&reason)),
-            ))
-        }
+        Err(reason) => return fall_back(&case, &x, &y, not_applied_words(&grid_words(&reason))),
     };
     // 2. then the scanner's numbers are validated
     let assumptions = CorrectionAssumptions::new(CorrectionKind::BitsGrid);
@@ -219,7 +212,7 @@ fn run(inputs: &Value) -> Option<Run> {
         Ok(resolved) => resolved,
         Err(CorrectionUnavailable::BadCalibration(problem)) => {
             match vision_parameter_reason(&problem) {
-                Some(reason) => return Some(fall_back(&case, &x, &y, not_applied_words(&reason))),
+                Some(reason) => return fall_back(&case, &x, &y, not_applied_words(&reason)),
                 // a resolution that is out of range is refused by Vision's conversion, after the pipeline was built, in words of its own: the cause is what is compared
                 None => {
                     assert!(
@@ -229,14 +222,7 @@ fn run(inputs: &Value) -> Option<Run> {
                         ),
                         "{problem:?}"
                     );
-                    return Some(run_columns(
-                        &[],
-                        "BitsGrid",
-                        &[problem.to_string()],
-                        &[],
-                        &[],
-                        false,
-                    ));
+                    return run_columns(&[], "BitsGrid", &[problem.to_string()], &[], &[], false);
                 }
             }
         }
@@ -244,7 +230,7 @@ fn run(inputs: &Value) -> Option<Run> {
     };
     // 3. then the codes are converted
     let correction = XyCorrection::with_grid(resolved, lookup).expect("a bits grid is served");
-    Some(convert(&correction, "BitsGrid", &[], &x, &y))
+    convert(&correction, "BitsGrid", &[], &x, &y)
 }
 
 fn pure_cases(doc: &Value) -> Vec<&Value> {
@@ -268,14 +254,11 @@ fn recorded_text(expected: &Columns, column: &str) -> Vec<String> {
 #[test]
 fn the_pure_cases_of_the_bitsgrid_vectors_pass_bit_for_bit() {
     let doc = load_vectors(CHUNK).expect("the vectors");
-    let (mut compared, mut not_run, mut lines) = (0, Vec::new(), Vec::new());
+    let (mut compared, mut lines) = (0, Vec::new());
     for case in pure_cases(&doc) {
         let label = case["case"].as_str().expect("case");
         let expected = expected_columns(case);
-        let Some(run) = run(&case["inputs"]) else {
-            not_run.push(label.to_string());
-            continue;
-        };
+        let run = run(&case["inputs"]);
         let exact_words = run.exact_words;
         lines.extend(differences(label, &expected, &run.columns, &|name| {
             name == "unavailable" && !exact_words
@@ -298,11 +281,9 @@ fn the_pure_cases_of_the_bitsgrid_vectors_pass_bit_for_bit() {
         lines.join("\n")
     );
     assert_eq!(
-        not_run,
-        ["pure_a_source_wider_than_the_target_is_not_scaled_down"],
-        "the one case that the library cannot be put in"
+        compared, 24,
+        "the file holds 24 pure cases, and every one is run"
     );
-    assert_eq!(compared, 23, "the file holds 24 pure cases, 23 of them run");
 }
 
 /// Which pipeline converted is part of what Vision recorded, so that a fall-back is not mistaken for a correction. The cases that fall back, and why, are named: **no other may join them unseen.**
@@ -312,9 +293,7 @@ fn the_cases_that_fall_back_are_the_six_vision_recorded_and_the_rest_are_convert
     let (mut identity, mut none) = (Vec::new(), Vec::new());
     for case in pure_cases(&doc) {
         let label = case["case"].as_str().expect("case").to_string();
-        let Some(run) = run(&case["inputs"]) else {
-            continue;
-        };
+        let run = run(&case["inputs"]);
         let pipeline = recorded_text(&run.columns, "pipeline");
         assert_eq!(
             pipeline,
@@ -371,8 +350,7 @@ fn a_bits_grid_refuses_a_field_size_and_a_rotation_that_are_not_finite_in_the_re
             .into_iter()
             .find(|c| c["case"] == label)
             .expect("the case");
-        let Case { parameters, filled } =
-            case_of(&case["inputs"]).expect("a depth the library can be in");
+        let Case { parameters, filled } = case_at_any_depth(&case["inputs"]);
         let assumptions = CorrectionAssumptions::new(CorrectionKind::BitsGrid);
         match resolve_correction_inputs(Some(&parameters), &widths(), &filled, &assumptions) {
             Err(CorrectionUnavailable::BadCalibration(CalibrationProblem::NotFinite {

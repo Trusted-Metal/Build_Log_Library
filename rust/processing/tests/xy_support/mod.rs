@@ -98,6 +98,14 @@ pub fn case_of(inputs: &Value) -> Option<Case> {
     if src_x > target_x || src_y > target_y {
         return None;
     }
+    Some(case_at_any_depth(inputs))
+}
+
+/// The case as the library is given it, **whatever its depth**. A stream wider than the working resolution is a state the Identity conversion cannot reproduce (its millimetres depend on the working
+/// resolution), but the lookup of a BitsGrid does not scale the codes by a resolution, so there the library gives Vision's bits (see the BitsGrid test).
+pub fn case_at_any_depth(inputs: &Value) -> Case {
+    let (src_x, src_y) = (depth(inputs, "src_x"), depth(inputs, "src_y"));
+    let (target_x, target_y) = (depth(inputs, "target_x"), depth(inputs, "target_y"));
     let parameters = parameters_of(inputs);
     let user = override_of(&inputs["override"]);
     // Vision's defaults, where neither the file nor the user gives a value
@@ -121,7 +129,7 @@ pub fn case_of(inputs: &Value) -> Option<Case> {
         .with_commanded_bit_resolution_y(src_y)
         .with_actual_bit_resolution_x(target_x)
         .with_actual_bit_resolution_y(target_y);
-    Some(Case { parameters, filled })
+    Case { parameters, filled }
 }
 
 /// Vision's name for a value that its pipeline refuses (`invalid parameter: <name> must be finite, got <value>`): the library names a value as the snapshot does.
