@@ -735,19 +735,19 @@ fn main() {
         .with_zip64(true)
         .with_member(
             "logs/clearbox/capture.log",
-            MemberSource::Bytes(log_text(400, "capture").into_bytes()),
+            MemberSource::Bytes(log_text(400, "ClearBox Capture").into_bytes()),
         )
         .with_member(
             "logs/clearbox/daemon/clearboxd.log",
-            MemberSource::Bytes(log_text(800, "daemon").into_bytes()),
+            MemberSource::Bytes(log_text(800, "clearboxd").into_bytes()),
         )
         .with_member(
             "logs/fpga/laser_1.log",
-            MemberSource::Bytes(log_text(200, "fpga1").into_bytes()),
+            MemberSource::Bytes(log_text(200, "ClearBox FPGA laser 1").into_bytes()),
         )
         .with_member(
             "logs/fpga/laser_2.log",
-            MemberSource::Bytes(log_text(200, "fpga2").into_bytes()),
+            MemberSource::Bytes(log_text(200, "ClearBox FPGA laser 2").into_bytes()),
         )
         .with_member(
             "extensions/sample_vendor/scan_calibration.bin",
