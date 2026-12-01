@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! How a V17 build ended, what was done to it after capture, and whether each laser fired (IP-13 phase 13J, task T13.12; decisions J9, J14, D13-21 and D13-24).
 //!
 //! * `Build_Status` is the build's outcome; `Opcua_Join_Status` and `Opcua_Join_Version` are provenance. Only the words that tauri writes are named, matched

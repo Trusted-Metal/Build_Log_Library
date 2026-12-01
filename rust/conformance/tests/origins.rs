@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The two origins of a laser's stream (IP-07 phase 7A, task T07.1; decisions D07-1 and D07-2), held by the conformance check and shown to fail when they are wrong.
 //!
 //! * Where the channels of a laser in a layer differ in length, the laser's **stored samples** carry the origin `LongestChannel` (`stored_samples_origin` of the laser's entry for the layer).

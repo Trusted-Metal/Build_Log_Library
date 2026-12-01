@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Column access: the requests, the typed, shared results, cancellation and progress, the `ColumnSource` trait and the in-memory source. Bulk data is reached only through here (decision D02-13).
 //!
 //! * **Layer:** the Model: plain types, no I/O, no HDF5, and nothing that names a group or path of a file. **Group (decision G1):** shared.

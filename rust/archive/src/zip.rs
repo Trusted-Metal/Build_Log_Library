@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The parts of the ZIP format that an archive uses: reading the central directory (ZIP64 included), and the bytes of the headers a writer produces.
 //!
 //! Only what an `.lbl` needs is here: no compression, no encryption, no multi-disk archives. A member that is compressed or encrypted is listed (so that a tool can say so) and is not readable by range.

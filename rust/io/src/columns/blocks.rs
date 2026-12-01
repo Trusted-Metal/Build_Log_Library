@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The walk over the blocks of a range, with the cache (IP-06 phases 6B and 6C, decisions D06-4 to D06-7).
 //!
 //! A range of a column is read **one block at a time**, in order. For each block the walk looks in the cache first (**a hit is served whatever the budget**), and on a miss

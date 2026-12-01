@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The typed lookup of a channel's origin (IP-26 phase 26C, finding F16 of IP-24), shown on the committed miniatures through the facade alone.
 //!
 //! Before it, a consumer that wanted to know whether a channel's dataspace is null, or why a channel was not read, had to build the text key `channel <name>` and read the

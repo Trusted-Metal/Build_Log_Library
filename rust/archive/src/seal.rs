@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Sealing a working file into an archive, and unsealing a sealed one to change its HDF5 member.
 //!
 //! A **working file** is an HDF5 file created at its final path with a userblock of [`USERBLOCK`] bytes (the IO layer's `create_working_file`): the build is written into it, growing it, by HDF5 itself, with no copy. **Sealing** it makes it an

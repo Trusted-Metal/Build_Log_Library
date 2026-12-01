@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The source of a build: its metadata, and its samples (IP-13 decision D13-8 and phase 13L; moved to the toolkit by IP-12 phase 12A, decision D12-1).
 //!
 //! It holds the metadata that the reader built and a locator that knows where the samples are (which holds the mount the build was read from, so the file stays open for the life of the

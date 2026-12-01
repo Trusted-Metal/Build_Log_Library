@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The inputs of the correction of X and Y, resolved on the library's miniatures (IP-28 phase L3a, decisions D27-21, D28-2, D28-4 and D28-5).
 //!
 //! Each miniature is opened, a laser of its first layer is taken with what the file records for it (the parameter snapshot) and the stored width of its position datasets, and the inputs are

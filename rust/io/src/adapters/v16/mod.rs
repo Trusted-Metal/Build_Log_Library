@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The V16 adapter (IP-12): the version that the earlier writer produced, key `"16"`, **read-only** (decision D12-2).
 //!
 //! * **One folder, one reader, one shape.** V16 has one shape (the miniature, the trimmed file and the original agree), so there is no detector (decision D12-8): the registry selects the

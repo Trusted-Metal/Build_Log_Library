@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The columns of the OPC UA series of V17 (IP-06 phase 6F, task T06.6; decision D06-12): the times, the values as stored (text), the typed view of them, and a task's start and stop.
 //!
 //! * `every_event_place_of_the_two_files_matches_its_fingerprint`: each place where a series was recorded in the two miniatures that hold events (the gate file's 11, in the bucket that no

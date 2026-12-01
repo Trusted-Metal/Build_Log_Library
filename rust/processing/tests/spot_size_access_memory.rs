@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The spot-size accessors on a source in memory (IP-27 phase 27J; decisions D27-18, D27-21 and D27-24; BL-PR-03, BL-PR-04, V:QE-04).
 //!
 //! The miniatures cannot reach every branch of the accessor: each of their lasers has Z series of the same length, every laser of a layer has both Z channels, and none records a laser outside

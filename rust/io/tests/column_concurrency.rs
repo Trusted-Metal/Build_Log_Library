@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Readers at once (IP-06 phase 6D, task T06.4; decisions D06-8 and PS-03, PS-09): the cache and the engine under many threads.
 //!
 //! * `the_source_is_send_and_sync`: the sources, the reader and the cache can be shared between threads (a compile-time test).

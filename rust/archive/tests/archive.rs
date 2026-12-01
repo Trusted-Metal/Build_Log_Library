@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The archive layer on files: sealing a working file, reading the archive back by range, what an interrupted seal or a damaged file looks like, unsealing, and what the open file guards.
 //!
 //! A *working file* here is a file with a zeroed userblock and a valid HDF5 superblock (version 0 or 3) followed by filler: the archive layer treats the HDF5 member as bytes, and the IO layer's tests seal real HDF5 files.

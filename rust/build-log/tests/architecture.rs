@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The architecture of the workspace, checked on the real thing (IP-01 tasks T01.3 and T01.5; requirements BL-AR-01, BL-AR-02, BL-AR-06).
 //!
 //! The guards themselves are in `support`; `guards_reject_violations.rs` shows each of them catching a workspace made to break its rule.
@@ -61,6 +72,43 @@ fn unsafe_code_is_forbidden_where_the_decision_says() {
     }
 }
 
+/// The first line of a source file that is neither blank nor a plain `//` comment. The licence header is made of such lines (`rust/testkit/tests/licence_header.rs`), so it may come first;
+/// a `///` or a `//!` line is not plain, and is what this returns.
+fn first_line_after_plain_comments(source: &str) -> Option<&str> {
+    source
+        .lines()
+        .find(|l| !l.is_empty() && !is_plain_comment(l))
+}
+
+fn is_plain_comment(line: &str) -> bool {
+    line.starts_with("//") && !line.starts_with("///") && !line.starts_with("//!")
+}
+
+#[test]
+fn the_description_check_skips_a_plain_comment_header_and_nothing_else() {
+    let header = "// Copyright (c) 2026 Trusted Metal.\n//\n// See the LICENSE file.\n\n";
+    // the description after a header, and without one: found
+    assert_eq!(
+        first_line_after_plain_comments(&format!("{header}//! A layer.\n")),
+        Some("//! A layer.")
+    );
+    assert_eq!(
+        first_line_after_plain_comments("//! A layer.\n"),
+        Some("//! A layer.")
+    );
+    // code after the header, or an item's own documentation first: that line is what is found, and it is not a description
+    assert_eq!(
+        first_line_after_plain_comments(&format!("{header}pub fn f() {{}}\n//! late\n")),
+        Some("pub fn f() {}")
+    );
+    assert_eq!(
+        first_line_after_plain_comments(&format!("{header}/// of an item\n//! late\n")),
+        Some("/// of an item")
+    );
+    // nothing but comments: nothing is found
+    assert_eq!(first_line_after_plain_comments(header), None);
+}
+
 #[test]
 fn every_lib_rs_states_its_layer_and_what_it_may_depend_on() {
     let root = repo_root();
@@ -69,8 +117,8 @@ fn every_lib_rs_states_its_layer_and_what_it_may_depend_on() {
             .expect("a lib.rs")
             .replace("\r\n", "\n");
         assert!(
-            source.lines().next().is_some_and(|l| l.starts_with("//!")),
-            "{name}: lib.rs must start with a `//!` description"
+            first_line_after_plain_comments(&source).is_some_and(|l| l.starts_with("//!")),
+            "{name}: lib.rs must start with a `//!` description (after the licence header, if it has one)"
         );
         assert!(
             source.contains("**Layer:**") && source.contains("**May depend on:**"),

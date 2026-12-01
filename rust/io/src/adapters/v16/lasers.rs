@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The lasers of a V16 build (IP-12 phase 12D): what V16 says about where its lasers and their channels are. **The reader is the toolkit's** ([`crate::toolkit::lasers`], decision D12-1), which holds the rules
 //! that every version shares (a laser's stream is as long as its longest channel, a null dataspace is an empty channel, a laser that cannot be read is reported on itself); this file passes it
 //! V16's names and facts.

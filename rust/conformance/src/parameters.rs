@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The parameter snapshot of a laser, checked against an expectation and built from one (IP-13 phase 13H; decisions D13-18 and D13-25).
 //!
 //! An expectation lists, for a laser, the optical train it comes from (none for a version that has no optical trains: V16's calibration is the laser's own), each value by the CDM's name and
