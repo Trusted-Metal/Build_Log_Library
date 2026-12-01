@@ -210,7 +210,7 @@ impl RecordValue<'_> {
 #[derive(Debug, Clone, Copy)]
 pub struct SensorRecord<'a> {
     pub sensor: &'a str,
-    /// The layer the machine labelled it with; 0 for before the build.
+    /// The layer that the record is assigned to; 0 for before the build.
     pub layer: u32,
     pub source_ts_ns: u64,
     pub value: RecordValue<'a>,
@@ -618,7 +618,7 @@ impl BuildWriter {
         Ok(())
     }
 
-    /// Ends the open layer: writes the partial chunk that remains, and the layer's window on the laser's clock (microseconds).
+    /// Ends the open layer: writes the partial chunk that remains, and the layer's window on ClearBox's computer clock (microseconds, UTC).
     pub fn end_layer(&mut self, layer: u32, start_us: i64, end_us: i64) -> Result<(), Error> {
         if self.open_layer != Some(layer) {
             return Err(invalid(format!("layer {layer} is not the open layer")));

@@ -86,7 +86,8 @@ pub const LASER_PREFIX: &str = "Laser_";
 pub const MONITORING_DATA: &str = "Monitoring_Data";
 /// What the name of a layer's group starts with; the layer's id, in digits, follows it.
 pub const LAYER_PREFIX: &str = "Layer_";
-/// The start and the end of a laser's stream in a layer, as integers: microseconds on the laser's (the FPGA's) clock.
+/// The start and the end of a laser's capture of a layer, as integers: microseconds, UTC, on **ClearBox's computer clock** (when the capture of the layer began and ended; it is not the FPGA's
+/// clock, and the window includes idle time, so it is not the time of the first and last stored sample).
 pub const START_LASER_TIME: &str = "Start_Laser_Time";
 pub const END_LASER_TIME: &str = "End_Laser_Time";
 /// The attributes of a laser's group in a layer that the laser level reads.
@@ -169,7 +170,7 @@ pub const SENSOR_RECORDS: &str = "Monitoring_Data";
 pub const SOURCE_TS: &str = "Source_Ts";
 /// The value of each record, as text exactly as the fixture stores it (`918`, `18.405`, `True`): variable-length UTF-8. A record with no value is the empty text.
 pub const VALUE: &str = "Value";
-/// The layer the machine said each record belongs to (0 for before the build): a label, kept as recorded. It is not derived from the time.
+/// The layer that each record was assigned to (0 for before the build): a label, stored as written. It is the writer's to assign; the reader does not derive it from the time.
 pub const LAYER: &str = "Layer_Id";
 /// The first source time of each chunk of the records: what a time range is found with, without reading the times.
 pub const TS_INDEX: &str = "Ts_Index";
