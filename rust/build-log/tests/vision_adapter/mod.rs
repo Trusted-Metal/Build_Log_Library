@@ -30,11 +30,10 @@ use build_log_conformance::vectors::{
     bits, digest_f64, exact_opt_f64, head_and_tail, opt_i64, whole, words, Columns,
 };
 use build_log_processing::{
-    resolve_correction_inputs, resolve_xy_calibration, resolve_z_calibration, BitsGridLookup,
-    CalibrationProblem, CorrectionAssumptions, CorrectionKind, CorrectionUnavailable,
+    correct_xy, resolve_xy_calibration, resolve_z_calibration, CalibrationProblem, CorrectedLaser,
+    CorrectedXy, CorrectionAssumptions, CorrectionKind, CorrectionRequest, CorrectionUnavailable,
     GridAssumptions, GridAxes, GridBoundsOverride, GridDomain, GridUnusable, GridValueDomain,
-    PositionStream, PositionStreams, Resolved, SpotSeries, StoredWidths, StoredXyWidths,
-    XyCorrection, ZConverter, ZSeries,
+    PositionStream, PositionStreams, Resolved, SpotSeries, StoredWidths, ZConverter, ZSeries,
 };
 use serde_json::Value;
 
@@ -330,16 +329,42 @@ pub fn kept_xy_layer(
     )
 }
 
-/// The identity correction of a laser, or `None` when it is refused (Vision drops the laser).
-fn identity_correction(
-    parameters: Option<&LaserParameters>,
-    widths: &StoredXyWidths,
+/// A request for the correction of a laser's X and Y: the kind, the streams asked for, the selection and the user's overrides with Vision's defaults added.
+fn xy_request(
+    layer: LayerId,
+    key: &LaserKey,
+    assumptions: CorrectionAssumptions,
+    selection: &ReadSelection,
     filled: &CorrectionOverride,
-    present: PositionStreams,
-) -> Option<XyCorrection> {
-    let assumptions = CorrectionAssumptions::new(CorrectionKind::Identity).with_streams(present);
-    let inputs = resolve_correction_inputs(parameters, widths, filled, &assumptions).ok()?;
-    XyCorrection::new(inputs).ok()
+) -> CorrectionRequest {
+    CorrectionRequest::new(layer, key.clone(), assumptions)
+        .with_selection(*selection)
+        .with_override(filled.clone())
+}
+
+/// What the library says for a request. `Err` is an expected absence (the laser has no correction, and says why); a failure of a read is a panic, because a miniature reads.
+fn ask_xy(
+    source: &dyn BuildSource,
+    request: &CorrectionRequest,
+) -> Result<CorrectedLaser, CorrectionUnavailable> {
+    correct_xy(source, request, None, &ReadContext::new()).expect("a miniature reads")
+}
+
+/// The identity correction of a laser, or `None` when it is refused (Vision drops the laser).
+fn identity_xy(
+    source: &dyn BuildSource,
+    layer: LayerId,
+    key: &LaserKey,
+    selection: &ReadSelection,
+    asked: PositionStreams,
+    filled: &CorrectionOverride,
+) -> Option<CorrectedLaser> {
+    let assumptions = CorrectionAssumptions::new(CorrectionKind::Identity).with_streams(asked);
+    ask_xy(
+        source,
+        &xy_request(layer, key, assumptions, selection, filled),
+    )
+    .ok()
 }
 
 /// Vision's words for a grid that cannot be used: **its reader returns no grid** (a missing dataset, a shape that differs, a grid the sanitiser cannot repair), and its pipeline then says there is no data; or
@@ -354,20 +379,21 @@ fn grid_not_applied_words(reason: &GridUnusable) -> String {
     }
 }
 
-/// **The BitsGrid correction of one laser as Vision's reader and layer reader build it**, with the library's pieces and **Vision's numbers, which are the adapter's**: the file's field sizes for the guess
+/// **The BitsGrid correction of one laser as Vision's reader and layer reader build it**, with the library's accessor and **Vision's numbers, which are the adapter's**: the file's field sizes for the guess
 /// (400 where the file records none) and X's actual resolution for the domain (20 where the file records none or one outside 1 to 32). A grid that cannot be used, or numbers that are not finite, **fall
 /// back to the identity conversion with Vision's warning**; a resolution that is out of range drops the laser, with no warning of the correction, as Vision's conversion does.
 #[allow(clippy::too_many_arguments)]
-fn bits_grid_correction(
+fn bits_grid_xy(
     source: &dyn BuildSource,
+    layer: LayerId,
     key: &LaserKey,
     index: usize,
     parameters: Option<&LaserParameters>,
-    widths: &StoredXyWidths,
+    selection: &ReadSelection,
+    asked: PositionStreams,
     filled: &CorrectionOverride,
-    present: PositionStreams,
     bounds: GridBoundsOverride,
-) -> (Option<XyCorrection>, Option<String>) {
+) -> (Option<CorrectedLaser>, Option<String>) {
     let empty = LaserParameters::new();
     let file = parameters.unwrap_or(&empty);
     let field_size = |recorded: &Option<Quantity>| {
@@ -381,7 +407,7 @@ fn bits_grid_correction(
         .and_then(|r| u32::try_from(r).ok())
         .filter(|r| (1..=32).contains(r))
         .unwrap_or(u32::try_from(VISION_BIT_RESOLUTION).expect("20"));
-    let assumptions = GridAssumptions::new(
+    let grid = GridAssumptions::new(
         GridValueDomain::GuessLikeVision {
             field_size_x_mm: field_size(&file.scanner.field_size_x),
             field_size_y_mm: field_size(&file.scanner.field_size_y),
@@ -397,21 +423,21 @@ fn bits_grid_correction(
             index + 1
         );
         (
-            identity_correction(parameters, widths, filled, present),
+            identity_xy(source, layer, key, selection, asked, filled),
             Some(warning),
         )
     };
-    let lookup = match BitsGridLookup::read(source, key, file, &assumptions, &ReadContext::new()) {
-        Ok(lookup) => lookup,
-        Err(reason) => return fall_back(grid_not_applied_words(&reason)),
-    };
-    let wanted = CorrectionAssumptions::new(CorrectionKind::BitsGrid).with_streams(present);
-    match resolve_correction_inputs(parameters, widths, filled, &wanted) {
-        Ok(inputs) => (
-            Some(XyCorrection::with_grid(inputs, lookup).expect("a bits grid is served")),
-            None,
-        ),
-        // the pipeline is refused for a number that is not finite, and the fall-back is refused too
+    let assumptions = CorrectionAssumptions::new(CorrectionKind::BitsGrid)
+        .with_streams(asked)
+        .with_grid(grid);
+    match ask_xy(
+        source,
+        &xy_request(layer, key, assumptions, selection, filled),
+    ) {
+        Ok(corrected) => (Some(corrected), None),
+        // the library says why the grid cannot be made, and Vision falls back to the identity conversion
+        Err(CorrectionUnavailable::Grid(reason)) => fall_back(grid_not_applied_words(&reason)),
+        // the pipeline is refused for a number that is not finite, and the fall-back is refused too: the laser is dropped
         Err(CorrectionUnavailable::BadCalibration(CalibrationProblem::NotFinite {
             name,
             value,
@@ -425,14 +451,14 @@ fn bits_grid_correction(
                 "invalid parameter: {vision_name} must be finite, got {value}"
             ))
         }
-        // a resolution out of range: the pipeline was built, and the laser is dropped when its codes are converted
+        // anything else (a resolution out of range, a laser with no rows): the laser is dropped, with no warning of the correction
         Err(_) => (None, None),
     }
 }
 
-/// A miniature's layer corrected as Vision's reader does it: **a laser is kept when a stream that was asked for has its X and Y rows**, and `n` is the
-/// shortest of the streams that have rows; a stream that was not read is **NaN** in the answer and takes the other stream's resolution before the common resolution is chosen (the mirror rule,
-/// which the library applies from the streams it is told are given); **a laser whose correction is refused is dropped whole**. Vision's defaults fill what neither the file nor the user gives.
+/// A miniature's layer corrected as Vision's reader does it: **a laser is kept when a stream that was asked for has its X and Y rows**, and `n` is the shortest of the streams that have rows; a stream that
+/// was not read is **NaN** in the answer, which is Vision's placeholder and not the library's (it leaves the stream absent); **a laser whose correction is refused is dropped whole**. Vision's defaults fill
+/// what neither the file nor the user gives. The library's accessor does the reading and the correcting.
 pub fn kept_xy_layer_with(
     mode: &XyMode,
     miniature: &str,
@@ -450,81 +476,30 @@ pub fn kept_xy_layer_with(
     let mut lasers = Vec::new();
     let mut warnings = Vec::new();
     for (index, found) in detail.lasers.iter().enumerate() {
-        let rows = match source.laser_rows(layer, &found.key, selection, &ReadContext::new()) {
-            Ok(rows) => rows,
-            Err(e) if matches!(e.kind(), ErrorKind::NotPresent { .. }) => continue,
-            Err(e) => panic!("laser {}: {e}", found.key.number),
-        };
-        let laser = Laser {
-            source,
-            layer,
-            key: found.key.clone(),
-            channels: found.channels.clone(),
-            rows,
-        };
-        // the streams that were asked for and have their X and Y rows are the ones that are read
-        let commanded_rows = asked
-            .has(PositionStream::Commanded)
-            .then(|| laser.stream(|axis| ChannelKind::CommandedPosition { axis }))
-            .flatten();
-        let actual_rows = asked
-            .has(PositionStream::Actual)
-            .then(|| laser.stream(|axis| ChannelKind::ActualPosition { axis }))
-            .flatten();
-        let Some(n) = [&commanded_rows, &actual_rows]
-            .into_iter()
-            .flatten()
-            .map(|(len, _)| *len)
-            .min()
-        else {
-            continue;
-        };
-        let present = PositionStreams::new(commanded_rows.is_some(), actual_rows.is_some());
-
         let parameters = build.laser(&found.key).and_then(|l| l.parameters.as_ref());
         let filled = vision_xy_override(user, parameters);
-        let widths = StoredXyWidths::of_channels(&found.channels);
         // Vision's decision: a laser whose correction is refused is dropped
-        let (correction, warning) = match mode {
+        let (corrected, warning) = match mode {
             XyMode::Identity => (
-                identity_correction(parameters, &widths, &filled, present),
+                identity_xy(source, layer, &found.key, selection, asked, &filled),
                 None,
             ),
-            XyMode::BitsGrid { bounds } => bits_grid_correction(
-                source, &found.key, index, parameters, &widths, &filled, present, *bounds,
+            XyMode::BitsGrid { bounds } => bits_grid_xy(
+                source, layer, &found.key, index, parameters, selection, asked, &filled, *bounds,
             ),
         };
         warnings.extend(warning);
-        let Some(correction) = correction else {
+        let Some(corrected) = corrected else {
             continue;
         };
-
-        let codes = |kind: fn(Axis) -> ChannelKind, axis: Axis| -> Vec<f64> {
-            let (mut values, _) = laser.read(kind(axis)).expect("a stream that has rows");
-            values.truncate(n);
-            values
+        let n = corrected.n();
+        // the stream that was not read is NaN, as Vision overwrites its placeholder
+        let series = |stream: Option<&CorrectedXy>| match stream {
+            Some(s) => (s.x_mm().to_vec(), s.y_mm().to_vec()),
+            None => (vec![f64::NAN; n], vec![f64::NAN; n]),
         };
-        let corrected =
-            |is_present: bool, kind: fn(Axis) -> ChannelKind, stream: PositionStream| {
-                if !is_present {
-                    // the stream that was not read is NaN, as Vision overwrites its placeholder
-                    return (vec![f64::NAN; n], vec![f64::NAN; n]);
-                }
-                correction
-                    .correct(stream, &codes(kind, Axis::X), &codes(kind, Axis::Y))
-                    .expect("equal lengths")
-                    .into_parts()
-            };
-        let (commanded_x, commanded_y) = corrected(
-            present.has(PositionStream::Commanded),
-            |axis| ChannelKind::CommandedPosition { axis },
-            PositionStream::Commanded,
-        );
-        let (actual_x, actual_y) = corrected(
-            present.has(PositionStream::Actual),
-            |axis| ChannelKind::ActualPosition { axis },
-            PositionStream::Actual,
-        );
+        let (commanded_x, commanded_y) = series(corrected.commanded());
+        let (actual_x, actual_y) = series(corrected.actual());
         lasers.push(KeptXyLaser {
             index,
             n,
