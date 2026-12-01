@@ -74,8 +74,14 @@ if [ "$provisional" -eq 1 ]; then
   src="$from"
   snapshot_commit="" tree="" source_tag="" status="provisional" release_tag=""
 else
-  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" "$repo" "$work/src" 2>&1 | sed 's/^/refresh-corrector: git: /' >&2 || true
+  # core.autocrlf is switched off for this clone: with it on (the Windows default of Git for Windows) the checkout writes CRLF, and the sums below would be the hashes of files that no other
+  # platform has (the repository stores LF, and .gitattributes keeps the copy LF on every checkout).
+  git -c advice.detachedHead=false -c core.autocrlf=false clone --quiet --depth 1 --branch "$tag" "$repo" "$work/src" 2>&1 | sed 's/^/refresh-corrector: git: /' >&2 || true
   [ -d "$work/src/.git" ] || fail "could not clone tag $tag from $repo (does the tag exist, and do you have read access?)"
+  # The copy must be the tag's files as the tag stores them, whatever the cause of a difference (a configuration, an attribute): compare each file with the blob that the tag holds.
+  while IFS=$'\t' read -r meta path; do
+    [ "$(git hash-object --no-filters -- "$work/src/$path")" = "${meta##* }" ] || fail "$path was not extracted as the tag stores it (is a line-ending conversion in effect? check core.autocrlf and gitattributes)"
+  done < <(git -C "$work/src" ls-tree -r HEAD)
   snapshot_commit="$(git -C "$work/src" rev-parse HEAD)"
   tree="$(git -C "$work/src" rev-parse 'HEAD^{tree}')"
   body="$(git -C "$work/src" log -1 --format=%B)"
