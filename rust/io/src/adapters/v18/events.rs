@@ -44,7 +44,7 @@ pub(super) fn read_layer_index(records: &Group) -> Result<Option<LayerIndex>, Er
             .map_err(|e| from_binding("reading the layer index of a sensor", e))
     };
     let layers = index
-        .dataset(layout::LAYER)
+        .dataset(layout::LABEL)
         .and_then(|d| d.read_raw::<u32>())
         .map_err(|e| from_binding("reading the layer index of a sensor", e))?;
     let found = LayerIndex {

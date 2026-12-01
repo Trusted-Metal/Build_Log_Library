@@ -14,7 +14,7 @@
 //!     /Calibration_Data                         attrs Output_units, ... (optional)
 //!     /Monitoring_Data                          ONE set of columns for the whole build, sorted by Source_Ts (decision F29)
 //!         Source_Ts (uint64 ns)  Value (text)  Layer_Id (uint32 label)  Ts_Index (uint64, first Source_Ts of each chunk)
-//!         /Layer_Index                          Layer_Id First_Row Last_Row Count: where the rows that carry each layer's label are
+//!         /Layer_Index                          Label First_Row Last_Row Count: where the rows that carry each layer's label are
 //! ```
 //!
 //! Every path is **relative to the mount** (decision D04-9).
@@ -176,7 +176,8 @@ pub const LAYER: &str = "Layer_Id";
 pub const TS_INDEX: &str = "Ts_Index";
 /// The group of `Monitoring_Data` that says where the records of each layer are.
 pub const LAYER_INDEX: &str = "Layer_Index";
-pub const INDEX_LAYER: &str = "Layer_Id";
+/// The layer label that a row of the layer index is about. It is named apart from the per-record [`LAYER`] column, which is as long as the records are, because this one has a row for each *distinct* label.
+pub const LABEL: &str = "Label";
 pub const FIRST_ROW: &str = "First_Row";
 pub const LAST_ROW: &str = "Last_Row";
 /// How many records carry the layer's label (rows between the first and the last can carry another label: a record that arrived late).

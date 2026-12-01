@@ -494,7 +494,7 @@ fn the_file_holds_what_the_format_notes_say_and_nothing_else() {
     );
     assert_eq!(
         names(&temp.group("Monitoring_Data/Layer_Index").unwrap()),
-        ["Count", "First_Row", "Last_Row", "Layer_Id"]
+        ["Count", "First_Row", "Label", "Last_Row"]
     );
 }
 

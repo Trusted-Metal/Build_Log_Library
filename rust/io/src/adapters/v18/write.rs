@@ -932,7 +932,7 @@ fn write_layer_index(sensor: &Sensor) -> Result<(), Error> {
     let group = sensor.records.create_group(layout::LAYER_INDEX).w()?;
     column(
         &group,
-        layout::LAYER,
+        layout::LABEL,
         &seen.keys().copied().collect::<Vec<_>>(),
     )?;
     column(
