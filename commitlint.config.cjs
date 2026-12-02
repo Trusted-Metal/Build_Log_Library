@@ -40,6 +40,7 @@ module.exports = {
         "facade",     // the public entry point orchestrating the other layers
         "ci",         // pipeline/workflow changes
         "docs",       // standalone docs/ content, not inline rustdoc (that's scoped to its own crate)
+        "archive",    // the archive crate: the .lbl container, seal, append and the done check
     "schema",     // the language-neutral schema in schema/ (IP-18)
     "adapter",    // a version adapter: the V16, V17 and V18 readers and writers
     "tools",      // scripts under tools/
