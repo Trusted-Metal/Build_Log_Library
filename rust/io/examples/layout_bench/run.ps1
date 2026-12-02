@@ -58,7 +58,7 @@ foreach ($layout in $Layouts) {
 
     if ($Realtime) {
         $layers = [int]($RealtimeMinutes * 6) # 10-second layers
-        Invoke-Measured "$layout.realtime" @('write', '--layout', $layout, '--path', $file, '--realtime', '--max-layers', $layers, '--target-gb', 9999, '--filters', $Filters, '--no-seal')
+        Invoke-Measured "$layout.realtime" (@('write', '--layout', $layout, '--path', $file, '--realtime', '--max-layers', $layers, '--target-gb', 9999, '--filters', $Filters, '--no-seal') + $extra)
     }
     else {
         if (-not $skipWrite) { Invoke-Measured "$layout.write" (@('write', '--layout', $layout, '--path', $file, '--target-gb', $TargetGb, '--filters', $Filters) + $extra) }

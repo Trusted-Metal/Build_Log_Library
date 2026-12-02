@@ -33,7 +33,7 @@ function Invoke-Docker([string]$Script) {
     docker run --rm `
         -v "${repo}:/src" -v "lbl-target:/cargo-target" -v "lbl-cargo:/usr/local/cargo/registry" -v "lbl-work:/work" `
         -v "${realDir}:/real:ro" -v "${Results}:/results" `
-        -e CARGO_TARGET_DIR=/cargo-target -w /src $Image bash -c $Script
+        -e CARGO_TARGET_DIR=/cargo-target -w /src $Image bash -c "set -o pipefail; $Script"
     if ($LASTEXITCODE -ne 0) { throw "docker step failed ($LASTEXITCODE): $Script" }
 }
 

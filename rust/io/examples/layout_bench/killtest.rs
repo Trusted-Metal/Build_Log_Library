@@ -111,6 +111,22 @@ pub fn kill_test(a: &Args) -> Res<()> {
     let mut rng = Rng(a.get("seed", 7u64) | 1);
     let label = format!("{layout}/flush{flush_layers}/tail{tail_layers}");
     let mut results: Vec<Value> = Vec::new();
+    // the verifier regenerates every layer from these settings, so the child writer must write with the same ones: a setting that only the verifier saw would
+    // make every layer read as silently corrupt
+    let mut forwarded: Vec<String> = Vec::new();
+    for key in [
+        "rate-hz",
+        "batch",
+        "sensor-chunk",
+        "cmd-noise",
+        "act-noise",
+        "power-noise",
+    ] {
+        if let Some(value) = a.text(key) {
+            forwarded.push(format!("--{key}"));
+            forwarded.push(value);
+        }
+    }
 
     for i in 0..runs {
         let path = dir.join(format!("kill_{i}.lbl"));
@@ -141,6 +157,7 @@ pub fn kill_test(a: &Args) -> Res<()> {
                 "--progress",
             ])
             .arg(&prog)
+            .args(&forwarded)
             .args(if a.flag("encode") {
                 vec!["--encode"]
             } else {
