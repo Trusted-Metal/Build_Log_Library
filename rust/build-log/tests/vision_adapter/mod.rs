@@ -30,10 +30,11 @@ use build_log_conformance::vectors::{
     bits, digest_f64, exact_opt_f64, head_and_tail, opt_i64, whole, words, Columns,
 };
 use build_log_processing::{
-    correct_xy, resolve_xy_calibration, resolve_z_calibration, CalibrationProblem, CorrectedLaser,
-    CorrectedXy, CorrectionAssumptions, CorrectionKind, CorrectionRequest, CorrectionUnavailable,
+    convert_z, correct_xy, resolve_xy_calibration, CalibrationProblem, CorrectedLaser, CorrectedXy,
+    CorrectionAssumptions, CorrectionKind, CorrectionRequest, CorrectionUnavailable,
     GridAssumptions, GridAxes, GridBoundsOverride, GridDomain, GridUnusable, GridValueDomain,
-    PositionStream, PositionStreams, Resolved, SpotSeries, StoredWidths, ZConverter, ZSeries,
+    PositionRequest, PositionStream, PositionStreams, SpotSeries, ZAssumptions, ZRequest,
+    ZSeriesOutcome,
 };
 use serde_json::Value;
 
@@ -48,13 +49,35 @@ pub const VISION_FIELD_SIZE_Z_MM: f64 = 400.0;
 pub const VISION_OFFSET_Z_MM: f64 = 0.0;
 pub const VISION_BIT_RESOLUTION: i64 = 20;
 
-/// Vision's narrower-dataset rule: a series is converted at the width of its stored type when that is smaller than the calibrated resolution (itself Vision's 20 when none is given).
-pub fn vision_resolution(calibrated: Option<i64>, stored_width: Option<u32>) -> i64 {
-    let calibrated = calibrated.unwrap_or(VISION_BIT_RESOLUTION);
-    match stored_width {
-        Some(width) if i64::from(width) < calibrated => i64::from(width),
-        _ => calibrated,
+/// What Vision answers where the file is silent about the Z: its defaults (400 mm, 0 mm, 20 bits) and **its narrower-dataset rule** (a series is converted at the width of its stored type when that is
+/// smaller than the calibrated resolution). **These are Vision's numbers, which are the adapter's:** the library has none, and the accessor applies the rule where the caller says so.
+pub fn vision_z_assumptions() -> ZAssumptions {
+    ZAssumptions {
+        field_size_mm: VISION_FIELD_SIZE_Z_MM,
+        offset_mm: VISION_OFFSET_Z_MM,
+        bit_resolution: VISION_BIT_RESOLUTION,
+        narrow_to_stored_width: true,
     }
+}
+
+/// The request for a laser's whole position as Vision's reader makes it with `CorrectionMode::None` (the Identity correction): Vision's numbers for the Z and, added where neither the file nor the
+/// user gives a value, for the X and Y; the case's selection and Z override.
+pub fn vision_position_request(
+    layer: LayerId,
+    key: &LaserKey,
+    parameters: Option<&LaserParameters>,
+    selection: &ReadSelection,
+    z_override: &ZCalibrationOverride,
+) -> PositionRequest {
+    PositionRequest::new(
+        layer,
+        key.clone(),
+        CorrectionAssumptions::new(CorrectionKind::Identity),
+        vision_z_assumptions(),
+    )
+    .with_selection(*selection)
+    .with_override(vision_xy_override(&CorrectionOverride::new(), parameters))
+    .with_z_override(z_override.clone())
 }
 
 /// Vision's reading of a sample period, in seconds. A period whose unit the file states is converted by it (V16 writes `10us`); **a number with no unit is read as Vision reads it: a value above
@@ -179,52 +202,28 @@ pub fn kept_layer(
         };
         let native_index = streams[0].1.clone();
 
-        // what the library reports: the user's override over the file's value, or nothing; and the stored width of each Z dataset
+        // the library converts the Z (IP-28 phase L3e) from Vision's answers: its defaults and its narrower-dataset rule are `vision_z_assumptions`; the user's override is the case's
         let parameters = build.laser(&found.key).and_then(|l| l.parameters.as_ref());
-        let calibration = resolve_z_calibration(parameters, z_override);
-        let widths = StoredWidths::of_channels(&found.channels);
-        // what Vision does with it: its defaults, its narrower-dataset rule, and the converter of each series
-        let field_size = calibration
-            .field_size_mm()
-            .map_or(VISION_FIELD_SIZE_Z_MM, Resolved::value);
-        let offset = calibration
-            .offset_mm()
-            .map_or(VISION_OFFSET_Z_MM, Resolved::value);
-        let commanded = ZConverter::new(
-            ZSeries::Commanded,
-            field_size,
-            offset,
-            vision_resolution(
-                calibration.commanded_resolution().map(Resolved::value),
-                widths.commanded,
-            ),
-        );
-        let actual = ZConverter::new(
-            ZSeries::Actual,
-            field_size,
-            offset,
-            vision_resolution(
-                calibration.actual_resolution().map(Resolved::value),
-                widths.actual,
-            ),
-        );
-        // Vision's decision: a series that cannot be converted drops the whole laser, the commanded one being checked first
-        let (Ok(commanded), Ok(actual)) = (commanded, actual) else {
+        let request = ZRequest::new(layer, found.key.clone(), vision_z_assumptions())
+            .with_selection(*selection)
+            .with_z_override(z_override.clone());
+        // Vision's decision: a laser whose Z cannot be converted is dropped whole, X and Y included (the accessor checks the commanded series first, and both whichever are read)
+        let Ok(converted) =
+            convert_z(source, &request, &ReadContext::new()).expect("a miniature reads")
+        else {
             continue;
         };
-        let convert = |kind: ChannelKind, converter: ZConverter| match laser.read(kind) {
-            // a series with at least n codes is converted, cut to n; a shorter or missing one is zeros
-            Some((codes, _)) if codes.len() >= n => {
-                codes[..n].iter().map(|c| converter.to_mm(*c)).collect()
-            }
+        // Vision's length rule for a Z series: one with at least n samples is cut to n, a shorter or missing one is zeros
+        let kept = |outcome: &ZSeriesOutcome| match outcome.samples() {
+            Some(samples) if samples.len() >= n => samples.values()[..n].to_vec(),
             _ => vec![0.0; n],
         };
         lasers.push(KeptLaser {
             index,
             name: found.key.key.clone(),
             n,
-            commanded_mm: convert(ChannelKind::CommandedPosition { axis: Axis::Z }, commanded),
-            actual_mm: convert(ChannelKind::ActualPosition { axis: Axis::Z }, actual),
+            commanded_mm: kept(converted.commanded()),
+            actual_mm: kept(converted.actual()),
             native_index,
             parameters: parameters.cloned(),
             recorded_period: parameters

@@ -23,14 +23,16 @@
 
 mod vision_adapter;
 
-use build_log::{ReadSelection, ZCalibrationOverride};
+use build_log::testing::miniature_path;
+use build_log::{open, ReadContext, ReadSelection, ZCalibrationOverride};
 use build_log_conformance::vectors::{
     bits, differences, digest_f64, expected_columns, head_and_tail, load_vectors, opt_f64, opt_i64,
     whole, words, Columns,
 };
+use build_log_processing::{convert_z, correct_xy, laser_position, ZUnavailable};
 use serde_json::Value;
 
-use vision_adapter::{kept_layer, rows_of};
+use vision_adapter::{kept_layer, rows_of, vision_position_request};
 
 const CHUNK: &str = "z_conversion";
 
@@ -130,4 +132,63 @@ fn an_override_changes_the_converted_z_and_the_laser_that_cannot_convert_is_drop
         "file_v17_mock_invalid_override_resolution_makes_the_laser_drop_out",
     ));
     assert_eq!(dropped["lasers_present"], whole(&[]));
+}
+
+#[test]
+fn the_whole_position_of_each_laser_is_what_the_two_accessors_give_on_every_miniature_case() {
+    // the same 12 cases, laser by laser: the composite (the X and Y, the Z, and one choice of the rows) equals the accessor of the X and Y and the accessor of the Z called separately,
+    // which is what Vision's vectors hold for the Z here and for the X and Y in the other two files
+    let doc = load_vectors(CHUNK).expect("the vectors");
+    let (mut compared, mut whole, mut refused) = (0, 0, 0);
+    for case in doc["cases"].as_array().expect("cases") {
+        if case["kind"] != "file" {
+            continue;
+        }
+        let label = case["case"].as_str().expect("case");
+        let inputs = &case["inputs"];
+        let selection = ReadSelection::new()
+            .with_stride(inputs["stride"].as_u64().expect("stride"))
+            .with_rows(rows_of(inputs["rows"].as_str().expect("rows")));
+        let z_override = override_of(&inputs["override"]);
+        let opened = open(miniature_path(
+            inputs["miniature"].as_str().expect("miniature"),
+        ))
+        .expect("the miniature opens");
+        let source = opened.source();
+        let position = usize::try_from(inputs["layer_position"].as_u64().expect("position"))
+            .expect("position");
+        let layer = source.layers().expect("the layers")[position];
+        let detail = source.layer_meta(layer).expect("the layer");
+        let build = source.build().expect("the build");
+        for found in &detail.lasers {
+            let parameters = build.laser(&found.key).and_then(|l| l.parameters.as_ref());
+            let wanted =
+                vision_position_request(layer, &found.key, parameters, &selection, &z_override);
+            let context = ReadContext::new();
+            let together =
+                laser_position(source, &wanted, None, &context).expect("a miniature reads");
+            let xy = correct_xy(source, &wanted.correction_request(), None, &context)
+                .expect("a miniature reads");
+            let z = convert_z(source, &wanted.z_request(), &context).expect("a miniature reads");
+            assert_eq!(
+                together.xy(),
+                &xy,
+                "{label}: the X and Y of laser {}",
+                found.key.number
+            );
+            assert_eq!(
+                together.z(),
+                &z,
+                "{label}: the Z of laser {}",
+                found.key.number
+            );
+            compared += 1;
+            whole += usize::from(together.xy().is_ok() && together.z().is_ok());
+            refused += usize::from(matches!(together.z(), Err(ZUnavailable::ZRefused { .. })));
+        }
+    }
+    // the cases are not all alike: lasers that have a whole position, and the ones whose Z is refused (the invalid resolution), are both there
+    assert!(compared >= 12, "{compared} lasers compared");
+    assert!(whole > 0, "no laser had a whole position");
+    assert!(refused > 0, "no laser had its Z refused");
 }
