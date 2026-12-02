@@ -309,9 +309,9 @@ impl Core {
     /// Ends the layer: writes the partial chunk that remains (a layer that is not a whole number of chunks), then the layer's
     /// times. `data` is the layer's laser data, one entry per laser.
     pub fn end_layer(&mut self, layer: u32, samples: usize, data: &[LaserLayer]) -> Res<()> {
-        for i in 0..self.lasers as usize {
+        for (i, laser_data) in data.iter().enumerate().take(self.lasers as usize) {
             if self.written[i] < self.avail[i] {
-                self.write_range(i, &data[i], self.written[i], self.avail[i])?;
+                self.write_range(i, laser_data, self.written[i], self.avail[i])?;
                 self.written[i] = self.avail[i];
             }
         }
