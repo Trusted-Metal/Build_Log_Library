@@ -29,6 +29,8 @@
 //!   order, one stream at a time, built from those inputs. The pipeline is the library's; **the arithmetic of the conversion, the scaling and the lookup is the corrector's**, called directly (`tmscanfieldcorrector`) and held by the vectors.
 //! * [`xy_access`]: **the correction of a laser's X and Y from a file**, through any `BuildSource` (IP-28 phase L3d): the request goes in, and the library chooses the rows, reads the codes of each stream and, for a
 //!   BitsGrid, the grid, and corrects them; the result says **what was applied** ([`Applied`]) or why the laser has none. It decides only what the arithmetic needs and nothing that is Vision's.
+//! * [`z_access`]: **the Z of a laser from a file, converted to millimetres**, through any `BuildSource` (IP-28 phase L3e): the rows chosen once, each series read and converted with the library's own
+//!   conversion; each series has its own outcome, and a Z that cannot be had does not lose the laser's X and Y. **A conversion, not a correction** (decision D28-9).
 //! * [`z_conversion`]: **the linear conversion of Z from bits to millimetres**, in Vision's order of operations, built from explicit numbers, with the reason when a series cannot be converted.
 //!   Only Z is built.
 //! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, corrected, shifted), so that a result can say which it is at (decision D27-21).
@@ -61,6 +63,7 @@ pub mod time_shift;
 pub mod timing_offsets;
 pub mod xy_access;
 pub mod xy_correction;
+pub mod z_access;
 pub mod z_conversion;
 
 pub use beam::{
@@ -101,6 +104,9 @@ pub use timing_offsets::{
 };
 pub use xy_access::{correct_xy, Applied, CorrectedLaser};
 pub use xy_correction::{CorrectedXy, XyCorrection, XyRefusal};
+pub use z_access::{
+    convert_z, ConvertedZ, ZRequest, ZSamples, ZSeriesAbsent, ZSeriesOutcome, ZUnavailable,
+};
 pub use z_conversion::{
     bits_to_mm, ZConverter, ZRefusal, ZSeries, MAX_BIT_RESOLUTION, MIN_BIT_RESOLUTION,
 };
