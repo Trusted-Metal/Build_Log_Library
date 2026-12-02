@@ -260,7 +260,19 @@ impl<R: ReadAt> Archive<R> {
 
     /// The archive's part of the **done** check (decision F41): reads every member once and checks it against its CRC-32, and compares what the manifest expects with what the archive holds. **It reads the whole archive**, the HDF5 member too, so it is
     /// for the final verification before a capture deletes its local copy, and not for every query. A damaged member is reported in [`DoneReport::damaged`] and does not stop the check; only a failure to read is an error.
+    ///
+    /// **It is about the bytes that were opened.** If the file changed in place before or while it was read, what was read mixes two versions, and the answer is `FileChanged`, never a report that
+    /// could be taken as the file being whole. (A file that was *replaced* is a different question: the path no longer names what was verified, which [`FileArchive::check`] says.)
     pub fn check_done(&self) -> Result<DoneReport, Error> {
+        let changed = || {
+            Error::new(ErrorKind::FileChanged {
+                detail: "the archive was modified in place while it was verified; open it again and verify again"
+                    .to_string(),
+            })
+        };
+        if self.reader.is_modified() {
+            return Err(changed());
+        }
         let mut damaged = Vec::new();
         for member in &self.members {
             match self.verify(member) {
@@ -270,6 +282,10 @@ impl<R: ReadAt> Archive<R> {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        // a change while the members were read makes every verdict above unreliable, the damaged ones included
+        if self.reader.is_modified() {
+            return Err(changed());
         }
         let mut missing = Vec::new();
         let mut skipped = Vec::new();

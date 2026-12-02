@@ -75,13 +75,24 @@ impl Opened {
     }
 
     /// The **done** check (decision F41): how the build ended as its file says, and the archive's part. **It reads the whole archive**, the HDF5 member too: it is the final verification before a capture deletes its local copy, and not for every query.
+    ///
+    /// The answer is about the file that was opened. If that file changed in place before or while it was verified this is `FileChanged`, and `Done::file` says whether the path still names
+    /// it: a file that was replaced or deleted after it was opened was verified, but it is not the file at the path, and the verdict is not done.
     pub fn check_done(&self) -> Result<Done, Error> {
         let outcome = self.source.build()?.quality.outcome.clone();
-        let archive = match &self.archive {
-            Some(archive) => Some(archive.check_done()?),
-            None => None,
+        let (archive, file) = match &self.archive {
+            Some(archive) => {
+                let report = archive.check_done()?;
+                // asked after the reads: a replacement during the verification is seen too
+                (Some(report), Some(archive.check()))
+            }
+            None => (None, None),
         };
-        Ok(Done { outcome, archive })
+        Ok(Done {
+            outcome,
+            archive,
+            file,
+        })
     }
 
     /// The three version numbers and the adapter (BL-AR-08). The package version is the one of the package the application depends on, which is the

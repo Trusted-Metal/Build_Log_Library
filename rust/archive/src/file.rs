@@ -106,6 +106,10 @@ impl ReadAt for GuardedFile {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         self.file.read_at(offset, buf)
     }
+
+    fn is_modified(&self) -> bool {
+        GuardedFile::is_modified(self)
+    }
 }
 
 /// An archive on disk.
