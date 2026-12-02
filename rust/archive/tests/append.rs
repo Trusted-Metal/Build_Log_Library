@@ -465,3 +465,80 @@ fn a_working_file_and_a_file_that_is_not_an_archive_cannot_be_appended_to() {
     ));
     assert!(append_members(&dir.path("missing.lbl"), &AppendOptions::new()).is_err());
 }
+
+#[test]
+fn a_note_makes_the_archive_unusable_until_it_is_recovered_whatever_the_file_looks_like() {
+    // the append died before it wrote a byte: the file is the old archive, which parses, and only the note says it is not to be used
+    let dir = TempDir::new();
+    let path = sealed(&dir);
+    let len = fs::metadata(&path).unwrap().len();
+    fs::write(
+        dir.path("build.lbl.append"),
+        format!("{{\"valid_len\": {len}}}\n"),
+    )
+    .unwrap();
+    assert!(
+        matches!(kind(FileArchive::open_path(&path)), ErrorKind::Unsealed { detail } if detail.contains("recover_append"))
+    );
+    assert_eq!(recover_append(&path).unwrap(), Recovery::NothingToRecover);
+    FileArchive::open_path(&path).unwrap();
+
+    // the append wrote its end records and died before it removed the note: the new archive parses, and the note still stands
+    let before_len = fs::metadata(&path).unwrap().len();
+    append_members(
+        &path,
+        &AppendOptions::new().with_member("a.bin", MemberSource::Bytes(vec![1; 5_000])),
+    )
+    .unwrap();
+    fs::write(
+        dir.path("build.lbl.append"),
+        format!("{{\"valid_len\": {before_len}}}\n"),
+    )
+    .unwrap();
+    assert!(
+        matches!(kind(FileArchive::open_path(&path)), ErrorKind::Unsealed { detail } if detail.contains("recover_append"))
+    );
+
+    // a torn end record reads as damage on its own; with the note it says what to do
+    let dir2 = TempDir::new();
+    let path2 = sealed(&dir2);
+    let good = fs::read(&path2).unwrap();
+    fs::write(
+        dir2.path("build.lbl.append"),
+        format!("{{\"valid_len\": {}}}\n", good.len()),
+    )
+    .unwrap();
+    let mut torn = good.clone();
+    torn.truncate(good.len() - 10);
+    torn.extend(vec![0xCD; 40]);
+    fs::write(&path2, &torn).unwrap();
+    assert!(
+        matches!(kind(FileArchive::open_path(&path2)), ErrorKind::Unsealed { detail } if detail.contains("recover_append"))
+    );
+}
+
+#[test]
+fn a_skipped_attachment_needs_a_reason_to_be_written_and_to_be_read() {
+    let dir = TempDir::new();
+    let path = sealed(&dir);
+    // written: an empty or blank reason is refused by an append and by a seal, and the file is left as it was
+    let before = fs::read(&path).unwrap();
+    for reason in ["", "   "] {
+        assert!(matches!(
+            kind(append_members(
+                &path,
+                &AppendOptions::new().skip_member("logs/capture.log", reason)
+            )),
+            ErrorKind::ValidationError { .. }
+        ));
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let working = working_file(&dir, 200_000);
+    assert!(matches!(
+        kind(seal(
+            &working,
+            &SealOptions::new().skip_member("images/", "")
+        )),
+        ErrorKind::ValidationError { .. }
+    ));
+}

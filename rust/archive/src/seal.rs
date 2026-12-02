@@ -264,9 +264,9 @@ fn merge_expected(list: &mut Vec<ExpectedMember>, item: ExpectedMember) {
     }
 }
 
-/// An expected name is a member's, or a folder's, which ends in one `/`.
+/// An expected name is a member's, or a folder's, which ends in one `/`; a skipped expectation says why, in text.
 fn expected_violations(expected: &[ExpectedMember]) -> Vec<Violation> {
-    expected
+    let mut violations: Vec<Violation> = expected
         .iter()
         .filter(|e| {
             let stem = e.name.strip_suffix('/').unwrap_or(&e.name);
@@ -278,7 +278,19 @@ fn expected_violations(expected: &[ExpectedMember]) -> Vec<Violation> {
                 e.name
             ))
         })
-        .collect()
+        .collect();
+    violations.extend(
+        expected
+            .iter()
+            .filter(|e| e.skipped.as_deref().is_some_and(|r| r.trim().is_empty()))
+            .map(|e| {
+                Violation::new(format!(
+                    "{:?} is skipped without a reason: a skipped attachment records why",
+                    e.name
+                ))
+            }),
+    );
+    violations
 }
 
 /// The file that says an append to the archive at `path` is under way: `<name>.append`.

@@ -153,10 +153,14 @@ impl Manifest {
                         .ok_or_else(|| corrupt("an entry of the manifest's `expected` has no name"))?;
                     match object.get("status").and_then(Value::as_str) {
                         Some("present") => Ok(ExpectedMember::present(name)),
-                        Some("skipped") => Ok(ExpectedMember::skipped(
-                            name,
-                            object.get("reason").and_then(Value::as_str).unwrap_or(""),
-                        )),
+                        Some("skipped") => match object.get("reason").and_then(Value::as_str) {
+                            Some(reason) if !reason.trim().is_empty() => {
+                                Ok(ExpectedMember::skipped(name, reason))
+                            }
+                            _ => Err(corrupt(format!(
+                                "`{name}` is skipped in the manifest's `expected` without a reason (text that says why)"
+                            ))),
+                        },
                         _ => Err(corrupt(format!(
                             "the status of `{name}` in the manifest's `expected` is not `present` or `skipped`"
                         ))),
@@ -243,6 +247,29 @@ mod tests {
             ..Manifest::default()
         };
         assert_eq!(Manifest::from_json(&manifest.to_json()).unwrap(), manifest);
+    }
+
+    #[test]
+    fn a_skipped_expectation_without_a_reason_is_corrupt() {
+        for bad in [
+            &br#"{"expected":[{"name":"a.log","status":"skipped"}]}"#[..],
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":""}]}"#,
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":"  "}]}"#,
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":5}]}"#,
+        ] {
+            assert!(
+                matches!(
+                    Manifest::from_json(bad).unwrap_err().kind(),
+                    ErrorKind::Corrupt { .. }
+                ),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(Manifest::from_json(
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":"too large"}]}"#
+        )
+        .is_ok());
     }
 
     #[test]

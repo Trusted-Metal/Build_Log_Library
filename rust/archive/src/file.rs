@@ -115,20 +115,15 @@ impl Archive<GuardedFile> {
     /// Opens the archive at `path`, keeping the file as described for [`GuardedFile`].
     pub fn open_path(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        match Archive::open(GuardedFile::open(path)?) {
-            // an interrupted append leaves a file that does not end in end records; say what happened and what to do
-            Err(e)
-                if matches!(e.kind(), build_log_model::ErrorKind::Unsealed { .. })
-                    && crate::seal::append_interrupted(path) =>
-            {
-                Err(Error::new(build_log_model::ErrorKind::Unsealed {
-                    detail:
-                        "an append to this archive was interrupted: call `recover_append` on it"
-                            .to_string(),
-                }))
-            }
-            other => other,
+        // a note means an append was started and not finished or recovered: whatever the file looks like (the old archive, the new one, or
+        // neither), it is not to be used until `recover_append` has run
+        if crate::seal::append_interrupted(path) {
+            return Err(Error::new(build_log_model::ErrorKind::Unsealed {
+                detail: "an append to this archive was interrupted: call `recover_append` on it"
+                    .to_string(),
+            }));
         }
+        Archive::open(GuardedFile::open(path)?)
     }
 
     /// The path the archive was opened by.
