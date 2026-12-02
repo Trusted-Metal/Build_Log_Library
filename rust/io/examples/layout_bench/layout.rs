@@ -565,11 +565,11 @@ impl Layout for BuildWide {
         let t = Instant::now();
         let (mut sorted_sensors, mut sorted_rows) = (0u64, 0u64);
         let chunk = self.chunk;
-        for i in 0..self.s.len() {
-            if !self.s[i].unsorted || self.s[i].ds.is_none() {
+        for sensor in &self.s {
+            if !sensor.unsorted || sensor.ds.is_none() {
                 continue;
             }
-            let ds = self.s[i].ds.as_ref().unwrap();
+            let ds = sensor.ds.as_ref().unwrap();
             let ts = ds[0].read_raw::<u64>()?;
             let val = ds[1].read_raw::<f64>()?;
             let lay = ds[2].read_raw::<u32>()?;
