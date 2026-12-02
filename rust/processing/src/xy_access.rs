@@ -144,6 +144,15 @@ impl CorrectedLaser {
     pub fn grid(&self) -> Option<&BitsGridLookup> {
         self.correction.grid()
     }
+
+    /// The two streams, **commanded then actual, moved out**: a caller that keeps the vectors does not copy them (the Z has the same, [`ConvertedZ::into_outcomes`](crate::z_access::ConvertedZ::into_outcomes)).
+    /// A stream that was not asked for, or has no X and Y rows after the selection, is `None` in its place.
+    ///
+    /// This consumes the result, so what a caller wants of the rest of it (`n`, `applied`, `inputs`, [`grid`](Self::grid), which of the streams are given) is read **before** it. Each
+    /// [`CorrectedXy`] gives its own vectors away in turn with [`CorrectedXy::into_parts`].
+    pub fn into_streams(self) -> (Option<CorrectedXy>, Option<CorrectedXy>) {
+        (self.commanded, self.actual)
+    }
 }
 
 fn commanded_kind(axis: Axis) -> ChannelKind {

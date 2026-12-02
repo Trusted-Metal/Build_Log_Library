@@ -417,6 +417,43 @@ fn a_bits_grid_reads_its_grid_from_the_source_and_says_which_overrides_it_did_no
 }
 
 #[test]
+fn the_streams_are_moved_out_and_not_copied() {
+    let source = build(&Spec::of(10));
+    let corrected = ask(&source, &identity_request()).expect("a correction");
+    let before = corrected.clone();
+    // where each vector lives before the streams are handed over: a move keeps it there, a copy would put it somewhere else
+    let at = |xy: &build_log_processing::CorrectedXy| {
+        (xy.x_mm().as_ptr() as usize, xy.y_mm().as_ptr() as usize)
+    };
+    let commanded_at = at(corrected.commanded().expect("commanded"));
+    let actual_at = at(corrected.actual().expect("actual"));
+    let (commanded, actual) = corrected.into_streams();
+    let (commanded, actual) = (commanded.expect("commanded"), actual.expect("actual"));
+    assert_eq!(
+        at(&commanded),
+        commanded_at,
+        "the commanded vectors were not copied"
+    );
+    assert_eq!(at(&actual), actual_at, "the actual vectors were not copied");
+    // they are the streams that were there, commanded first, and their vectors can be taken in turn
+    assert_eq!(Some(&commanded), before.commanded());
+    assert_eq!(Some(&actual), before.actual());
+    let (x, y) = commanded.into_parts();
+    assert_eq!((x.as_ptr() as usize, y.as_ptr() as usize), commanded_at);
+    // a stream that was not asked for is None, in its place
+    let only_actual = CorrectionRequest::new(
+        LAYER,
+        first(),
+        CorrectionAssumptions::new(CorrectionKind::Identity)
+            .with_streams(PositionStreams::new(false, true)),
+    );
+    let (commanded, actual) = ask(&source, &only_actual)
+        .expect("a correction")
+        .into_streams();
+    assert!(commanded.is_none() && actual.is_some());
+}
+
+#[test]
 fn a_lookup_that_the_caller_kept_is_used_and_the_grid_is_not_read_again() {
     let first_layer = build(&Spec::of(10));
     let corrected = ask(&first_layer, &bits_grid_request()).expect("a correction");
