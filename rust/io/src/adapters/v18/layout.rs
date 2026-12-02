@@ -51,8 +51,9 @@ pub const CAPTURE_SOFTWARE_NAME: &str = "Capture_Software_Name";
 pub const CAPTURE_SOFTWARE_VERSION: &str = "Capture_Software_Version";
 pub const CAPTURE_SOFTWARE: &str = "Capture_Software";
 
-/// The attributes of the mount that the build level reads. Every other attribute of the mount is kept in the build's `extra`.
-pub const TYPED_ON_THE_MOUNT: [&str; 17] = [
+/// The attributes of the mount that the build level reads. Every other attribute of the mount is kept in the build's `extra`. **`Capture_Software_*` are not here**: the Model has no
+/// place for the software that made a capture yet, so they are kept in `extra` as they are (the writer sets them, and the reader must not lose them).
+pub const TYPED_ON_THE_MOUNT: [&str; 14] = [
     MARKER,
     BUILD_ID,
     DATE,
@@ -67,9 +68,6 @@ pub const TYPED_ON_THE_MOUNT: [&str; 17] = [
     SOURCE_MCF_NAME,
     SOURCE_MCF_HASH,
     BUILD_COMPLETE,
-    CAPTURE_SOFTWARE_NAME,
-    CAPTURE_SOFTWARE_VERSION,
-    CAPTURE_SOFTWARE,
 ];
 
 /// The groups of the mount that are read by what is typed, and so are not kept as they are. The clock readings and the image index are not typed (the Model has no place for
@@ -86,8 +84,9 @@ pub const LASER_PREFIX: &str = "Laser_";
 pub const MONITORING_DATA: &str = "Monitoring_Data";
 /// What the name of a layer's group starts with; the layer's id, in digits, follows it.
 pub const LAYER_PREFIX: &str = "Layer_";
-/// The start and the end of a laser's capture of a layer, as integers: microseconds, UTC, on **ClearBox's computer clock** (when the capture of the layer began and ended; it is not the FPGA's
-/// clock, and the window includes idle time, so it is not the time of the first and last stored sample).
+/// The times of a laser's first and last **stored** sample in a layer, as integers: microseconds, UTC, on **ClearBox's computer clock** (not the FPGA's). Every sample between the
+/// bookends is stored, so a sample's time is `Start_Laser_Time + index x Sample_Period`. A laser that stored no samples in the layer has neither attribute. (The fixture's values are
+/// the whole capture of the layer, idle time included: that is the older meaning, and V18 does not use it.)
 pub const START_LASER_TIME: &str = "Start_Laser_Time";
 pub const END_LASER_TIME: &str = "End_Laser_Time";
 /// The attributes of a laser's group in a layer that the laser level reads.
@@ -184,3 +183,7 @@ pub const LAST_ROW: &str = "Last_Row";
 pub const COUNT: &str = "Count";
 /// The layer label of the records that belong to no layer: those of before the build.
 pub const NO_LAYER: u32 = 0;
+/// What a sensor's `Monitoring_Data` holds that the reader reads; anything else in it is kept in the build's `extra`.
+pub const READ_IN_SENSOR_RECORDS: [&str; 5] = [SOURCE_TS, VALUE, LAYER, TS_INDEX, LAYER_INDEX];
+/// What a sensor's `Layer_Index` holds that the reader reads; anything else in it is kept in the build's `extra`.
+pub const READ_IN_LAYER_INDEX: [&str; 4] = [LABEL, FIRST_ROW, LAST_ROW, COUNT];

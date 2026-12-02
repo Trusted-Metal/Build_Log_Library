@@ -14,7 +14,7 @@ use build_log_model::{
 use hdf5::Group;
 
 use super::layout;
-use crate::hdf5::from_binding;
+use crate::hdf5::{from_binding, require_unsigned_column};
 use crate::toolkit::content::is_about_the_content;
 
 fn corrupt(detail: String) -> Error {
@@ -37,15 +37,30 @@ pub(super) fn read_layer_index(records: &Group) -> Result<Option<LayerIndex>, Er
     let index = records
         .group(layout::LAYER_INDEX)
         .map_err(|e| from_binding("opening the layer index of a sensor", e))?;
+    // the columns are read as unsigned integers: a column of another type would be converted, and the rows it names would be other rows
     let column = |name: &str| -> Result<Vec<u64>, Error> {
-        index
+        let dataset = index
             .dataset(name)
-            .and_then(|d| d.read_raw::<u64>())
+            .map_err(|e| from_binding("reading the layer index of a sensor", e))?;
+        require_unsigned_column(
+            &dataset,
+            64,
+            &format!("the `{name}` of a sensor's layer index"),
+        )?;
+        dataset
+            .read_raw::<u64>()
             .map_err(|e| from_binding("reading the layer index of a sensor", e))
     };
-    let layers = index
+    let labels = index
         .dataset(layout::LABEL)
-        .and_then(|d| d.read_raw::<u32>())
+        .map_err(|e| from_binding("reading the layer index of a sensor", e))?;
+    require_unsigned_column(
+        &labels,
+        32,
+        &format!("the `{}` of a sensor's layer index", layout::LABEL),
+    )?;
+    let layers = labels
+        .read_raw::<u32>()
         .map_err(|e| from_binding("reading the layer index of a sensor", e))?;
     let found = LayerIndex {
         layers,

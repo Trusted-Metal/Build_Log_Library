@@ -9,14 +9,14 @@
 
 use build_log_model::{
     ColumnRange, Error, ErrorKind, EventColumns, EventKind, EventPlace, EventRequest, ReadContext,
-    Shared,
+    Shared, TimeValue,
 };
 use hdf5::types::VarLenUnicode;
 use hdf5::Group;
 
 use super::events::read_layer_index;
 use super::layout;
-use crate::hdf5::from_binding;
+use crate::hdf5::{from_binding, require_unsigned_column};
 
 fn corrupt(detail: String) -> Error {
     Error::new(ErrorKind::Corrupt { detail })
@@ -76,14 +76,35 @@ pub(super) fn read_events(
         move |e| from_binding(&what, e)
     };
 
-    // the rows of the place: those between the first and the last that carry the label
-    let labels = records
+    // the rows of the place: those between the first and the last that carry the label. The columns are read as the unsigned integers they are stored as: a column of another
+    // type would be converted by the read, and the records it selects would be other records
+    let layer_column = records
         .dataset(layout::LAYER)
-        .and_then(|d| d.read_slice_1d::<u32, _>(first..=last))
         .map_err(read("reading the layer labels of a sensor"))?;
-    let times = records
+    require_unsigned_column(
+        &layer_column,
+        32,
+        &format!("the `{}` of a sensor", layout::LAYER),
+    )?;
+    let time_column = records
         .dataset(layout::SOURCE_TS)
-        .and_then(|d| d.read_slice_1d::<u64, _>(first..=last))
+        .map_err(read("reading the source times of a sensor"))?;
+    require_unsigned_column(
+        &time_column,
+        64,
+        &format!("the `{}` of a sensor", layout::SOURCE_TS),
+    )?;
+    let rows_in_column = time_column.size();
+    if last >= rows_in_column || last >= layer_column.size() || first > last {
+        return Err(corrupt(format!(
+            "the layer index of a sensor names the rows {first}..={last}, and the sensor has {rows_in_column} records"
+        )));
+    }
+    let labels = layer_column
+        .read_slice_1d::<u32, _>(first..=last)
+        .map_err(read("reading the layer labels of a sensor"))?;
+    let times = time_column
+        .read_slice_1d::<u64, _>(first..=last)
         .map_err(read("reading the source times of a sensor"))?;
     let mut rows: Vec<usize> = labels
         .iter()
@@ -109,6 +130,17 @@ pub(super) fn read_events(
             rows = rows[wanted.start as usize..wanted.end as usize].to_vec();
         }
         ColumnRange::Time { from, to } => {
+            // the source clock is the PLC's, in nanoseconds: a bound in another unit is not compared as if it were, and a range ends at or after its start
+            let clock = TimeValue::from_file(0, Some("ns"));
+            if !from.is_comparable_to(&clock)
+                || !to.is_comparable_to(&clock)
+                || from.value > to.value
+            {
+                return Err(Error::new(ErrorKind::InvalidIndex {
+                    what: "a time range must use nanoseconds and end at or after its start"
+                        .to_string(),
+                }));
+            }
             rows.retain(|i| {
                 let t = times[*i] as i128;
                 t >= from.value as i128 && t <= to.value as i128

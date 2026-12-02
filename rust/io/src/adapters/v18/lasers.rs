@@ -3,9 +3,9 @@
 //!
 //! * **A laser holds its layers**, the other way round from V17: `Lasers/Laser_N/Monitoring_Data/Layer_M` is the laser's stream in layer M, and its channels are datasets of that
 //!   group itself. The toolkit's layout says so (`lasers_group`).
-//! * **The window is the laser's own start and end times as written**, microseconds UTC on ClearBox's computer clock (the capture of the layer, idle time included), and the laser has no
-//!   completeness flag: a layer that was not recorded
-//!   is a layer with no group.
+//! * **The window is the laser's first and last stored sample times**, microseconds UTC on ClearBox's computer clock (not the FPGA's). Every sample between the bookends is stored, so a
+//!   sample's time is `Start_Laser_Time + index x Sample_Period`. A laser with no stored samples in a layer has no window attributes. The laser has no completeness flag: a layer that
+//!   was not recorded is a layer with no group. (The fixture's window is the whole capture of the layer, idle time included: the older meaning, which V18 does not use.)
 //! * **The sample period is an attribute of the build** (`Sample_Period`, seconds): the lasers of a build do not differ, so every laser has it.
 
 use build_log_model::{Error, Quantity};

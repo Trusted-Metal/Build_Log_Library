@@ -15,7 +15,7 @@ use std::ops::Range;
 
 use build_log_model::{Error, ErrorKind, ReadContext};
 use hdf5::dataset::Dataset;
-use hdf5::types::FixedAscii;
+use hdf5::types::{FixedAscii, TypeDescriptor};
 
 use super::error::{from_binding, unsupported};
 use super::range::{read_blocks, Region};
@@ -128,10 +128,42 @@ pub fn restart_of(dataset: &Dataset) -> Result<Option<usize>, Error> {
             ),
         }));
     }
-    let restart = dataset
+    // the run length is a whole number that is stored as one: a float would be truncated by the read (2.5 would become 2) and change how every run decodes
+    let attribute = dataset
         .attr(RESTART_ATTRIBUTE)
-        .and_then(|a| a.read_scalar::<u64>())
         .map_err(|e| from_binding("the run length of a coded dataset", e))?;
+    let stored = attribute
+        .dtype()
+        .and_then(|d| d.to_descriptor())
+        .map_err(|e| from_binding("the run length of a coded dataset", e))?;
+    let not_an_integer = || {
+        Error::new(ErrorKind::Corrupt {
+            detail: format!(
+                "the run length of a coded column is stored as {stored:?}, and it must be a single whole number"
+            ),
+        })
+    };
+    if attribute.ndim() != 0 {
+        return Err(not_an_integer());
+    }
+    let restart = match &stored {
+        TypeDescriptor::Unsigned(_) => attribute
+            .read_scalar::<u64>()
+            .map_err(|e| from_binding("the run length of a coded dataset", e))?,
+        TypeDescriptor::Integer(_) => {
+            let signed = attribute
+                .read_scalar::<i64>()
+                .map_err(|e| from_binding("the run length of a coded dataset", e))?;
+            u64::try_from(signed).map_err(|_| {
+                Error::new(ErrorKind::Corrupt {
+                    detail: format!(
+                        "the run length of a coded column is {signed}, and it must be a positive number"
+                    ),
+                })
+            })?
+        }
+        _ => return Err(not_an_integer()),
+    };
     match usize::try_from(restart) {
         Ok(r) if r > 0 => Ok(Some(r)),
         _ => Err(Error::new(ErrorKind::Corrupt {
@@ -236,6 +268,53 @@ mod tests {
                 "{a}..{b}"
             );
         }
+        drop(file);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// A coded dataset with the given run length attribute, whatever its type.
+    fn coded_with<T: hdf5::H5Type>(file: &hdf5::File, name: &str, restart: T) -> hdf5::Dataset {
+        let dataset = file
+            .new_dataset::<u32>()
+            .shape(3)
+            .create(name)
+            .expect("a dataset");
+        let coding: FixedAscii<16> = FixedAscii::from_ascii(CODING).expect("ascii");
+        dataset
+            .new_attr::<FixedAscii<16>>()
+            .create(CODING_ATTRIBUTE)
+            .expect("attr")
+            .write_scalar(&coding)
+            .expect("written");
+        dataset
+            .new_attr::<T>()
+            .create(RESTART_ATTRIBUTE)
+            .expect("attr")
+            .write_scalar(&restart)
+            .expect("written");
+        dataset
+    }
+
+    #[test]
+    fn a_run_length_that_is_not_stored_as_a_whole_number_is_refused_and_never_truncated() {
+        let (path, file) = file("restart_types");
+        // a float would be truncated by the read: 2.5 would decode every run as if it were 2 samples long
+        let float = coded_with(&file, "float", 2.5f64);
+        assert!(matches!(
+            restart_of(&float).unwrap_err().kind(),
+            ErrorKind::Corrupt { detail } if detail.contains("whole number")
+        ));
+        // a signed integer is read when it is positive, and refused when it is not
+        let signed = coded_with(&file, "signed", 10_000i32);
+        assert_eq!(restart_of(&signed).expect("read"), Some(10_000));
+        let negative = coded_with(&file, "negative", -5i32);
+        assert!(matches!(
+            restart_of(&negative).unwrap_err().kind(),
+            ErrorKind::Corrupt { .. }
+        ));
+        // an unsigned one of any width is the normal case
+        let unsigned = coded_with(&file, "unsigned", 10_000u64);
+        assert_eq!(restart_of(&unsigned).expect("read"), Some(10_000));
         drop(file);
         std::fs::remove_file(path).ok();
     }

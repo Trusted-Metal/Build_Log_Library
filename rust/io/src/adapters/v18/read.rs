@@ -12,7 +12,10 @@ use hdf5::Group;
 use super::events;
 use super::layers;
 use super::layout;
-use crate::hdf5::{from_binding, keep_group_remainder, keep_other_attributes, keep_other_nodes};
+use crate::hdf5::{
+    from_binding, keep_dataset_remainder, keep_group_remainder, keep_group_remainder_named,
+    keep_node, keep_other_attributes, keep_other_nodes,
+};
 use crate::toolkit::values::{optional_float, optional_integer, optional_text};
 
 /// The build's own level, with no layer and no sensor: the identity, the declared layer count, the layer thickness, how the build ended, and what the mount holds that is not
@@ -79,6 +82,8 @@ pub fn read_overview(mount: &Group, layers: Vec<LayerId>) -> Result<BuildOvervie
 pub fn read_build(mount: &Group) -> Result<BuildMeta, Error> {
     let mut build = read_build_level(mount)?;
     layers::read_layers(mount, &mut build)?;
+    // a laser that the file declares and that holds no layer is still a laser of the build, as it is in the overview
+    add_lasers(mount, &mut build)?;
     events::read_all(mount, &mut build)?;
     keep_the_rest(mount, &mut build)?;
     Ok(build)
@@ -87,13 +92,33 @@ pub fn read_build(mount: &Group) -> Result<BuildMeta, Error> {
 /// What the mount holds that is not typed: the groups the Model has no place for, and what each laser holds besides its layers.
 fn keep_the_rest(mount: &Group, build: &mut BuildMeta) -> Result<(), Error> {
     keep_other_nodes(mount, &layout::READ_ON_THE_MOUNT, &[], &mut build.extra)?;
+    keep_the_rest_of_the_sensors(mount, build)?;
     let Some(lasers) = layers::lasers_group(mount)? else {
         return Ok(());
     };
+    // the attributes of the group of the lasers itself
+    keep_group_remainder_named(
+        &lasers,
+        &[],
+        &[],
+        &[],
+        &[layout::LASERS.to_string()],
+        &mut build.extra,
+    )?;
     for name in lasers
         .member_names()
         .map_err(|e| from_binding("listing the lasers", e))?
     {
+        // a node under `Lasers` that is not a laser (a dataset, or a group with another name) is kept as it is, and is not opened as a laser
+        if !name.starts_with(layout::LASER_PREFIX) {
+            keep_node(
+                &lasers,
+                &name,
+                &[layout::LASERS.to_string()],
+                &mut build.extra,
+            )?;
+            continue;
+        }
         let laser = lasers
             .group(&name)
             .map_err(|e| from_binding("opening a laser", e))?;
@@ -104,6 +129,98 @@ fn keep_the_rest(mount: &Group, build: &mut BuildMeta) -> Result<(), Error> {
             &[layout::LASERS.to_string(), name.clone()],
             &mut build.extra,
         )?;
+    }
+    Ok(())
+}
+
+/// What the sensors hold that the reader does not read, kept as it is: the attributes of the group of the sensors, a node under it that is not a sensor (a group with no
+/// `Monitoring_Data` is not one), and, of a sensor, its attributes, its `Calibration_Data`, anything else in it, and what its records and its layer index hold besides the columns
+/// that are read. The columns themselves are read, so they are kept only if they carry attributes.
+fn keep_the_rest_of_the_sensors(mount: &Group, build: &mut BuildMeta) -> Result<(), Error> {
+    if !mount.link_exists(layout::SENSORS) {
+        return Ok(());
+    }
+    let sensors = mount
+        .group(layout::SENSORS)
+        .map_err(|e| from_binding("opening the group of the sensors", e))?;
+    let base = [layout::SENSORS.to_string()];
+    keep_group_remainder_named(&sensors, &[], &[], &[], &base, &mut build.extra)?;
+    let mut names = sensors
+        .member_names()
+        .map_err(|e| from_binding("listing the sensors", e))?;
+    names.sort();
+    for name in names {
+        let is_a_sensor = sensors
+            .group(&name)
+            .map(|g| g.link_exists(layout::SENSOR_RECORDS))
+            .unwrap_or(false);
+        if !is_a_sensor {
+            keep_node(&sensors, &name, &base, &mut build.extra)?;
+            continue;
+        }
+        let sensor = sensors
+            .group(&name)
+            .map_err(|e| from_binding("opening a sensor", e))?;
+        let path = vec![layout::SENSORS.to_string(), name.clone()];
+        keep_group_remainder(
+            &sensor,
+            &[layout::SENSOR_RECORDS],
+            &[],
+            &path,
+            &mut build.extra,
+        )?;
+        let records = sensor
+            .group(layout::SENSOR_RECORDS)
+            .map_err(|e| from_binding("opening the records of a sensor", e))?;
+        let mut records_path = path.clone();
+        records_path.push(layout::SENSOR_RECORDS.to_string());
+        keep_group_remainder(
+            &records,
+            &layout::READ_IN_SENSOR_RECORDS,
+            &[],
+            &records_path,
+            &mut build.extra,
+        )?;
+        keep_attributes_of_columns(
+            &records,
+            &layout::READ_IN_SENSOR_RECORDS,
+            &records_path,
+            &mut build.extra,
+        )?;
+        if let Ok(index) = records.group(layout::LAYER_INDEX) {
+            let mut index_path = records_path.clone();
+            index_path.push(layout::LAYER_INDEX.to_string());
+            keep_group_remainder(
+                &index,
+                &layout::READ_IN_LAYER_INDEX,
+                &[],
+                &index_path,
+                &mut build.extra,
+            )?;
+            keep_attributes_of_columns(
+                &index,
+                &layout::READ_IN_LAYER_INDEX,
+                &index_path,
+                &mut build.extra,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The attributes that the columns of `group` carry, kept (a column that has none adds nothing).
+fn keep_attributes_of_columns(
+    group: &Group,
+    columns: &[&str],
+    at: &[String],
+    extra: &mut build_log_model::Extra,
+) -> Result<(), Error> {
+    for column in columns {
+        if let Ok(dataset) = group.dataset(column) {
+            let mut path = at.to_vec();
+            path.push(column.to_string());
+            keep_dataset_remainder(&dataset, &[], &path, extra)?;
+        }
     }
     Ok(())
 }

@@ -126,6 +126,16 @@ fn record<'a>(sensor: &'a str, layer: u32, ts: u64, value: RecordValue<'a>) -> S
 
 /// Writes the whole build and seals it; returns the archive.
 fn write_build(dir: &Dir, options: Options, complete: bool) -> PathBuf {
+    write_build_tampered(dir, options, complete, &|_| {})
+}
+
+/// [`write_build`], with `tamper` given the finished working file before it is sealed: a way to make the file another tool, or damage, could have made.
+fn write_build_tampered(
+    dir: &Dir,
+    options: Options,
+    complete: bool,
+    tamper: &dyn Fn(&hdf5::File),
+) -> PathBuf {
     let path = dir.0.join("build.lbl");
     let mut writer = BuildWriter::create(&path, &info(), options).expect("a writer");
     for (layer, n) in LAYER_SAMPLES {
@@ -192,6 +202,10 @@ fn write_build(dir: &Dir, options: Options, complete: bool) -> PathBuf {
         writer.record(&r).expect("a record");
     }
     let working = writer.finish(complete).expect("the build ends");
+    {
+        let file = hdf5::File::open_rw(&working).expect("the working file opens for the test");
+        tamper(&file);
+    }
     seal(
         &working,
         &SealOptions::new()
@@ -841,4 +855,297 @@ fn a_sensor_name_with_a_slash_is_refused() {
     writer
         .record(&record("Fine_OPCUA", 1, 11, RecordValue::F64(1.0)))
         .unwrap();
+}
+
+#[test]
+fn a_time_range_must_be_in_nanoseconds_and_end_at_or_after_its_start() {
+    let dir = Dir::new();
+    let path = write_build(&dir, Options::default(), true);
+    let opened = open(production(), &path).expect("the archive opens");
+    let source = opened.source();
+    let place = EventPlace::Layer(LayerId(1));
+    let read = |from: TimeValue, to: TimeValue| {
+        read_events(
+            source,
+            "Chamber_Temp_OPCUA",
+            place,
+            Some(ColumnRange::Time { from, to }),
+        )
+    };
+    // a bound in seconds is not read as nanoseconds (1 s is not 1 ns), and bounds in two units are not compared
+    for (from, to) in [
+        (
+            TimeValue::from_file(1, Some("s")),
+            TimeValue::from_file(3, Some("s")),
+        ),
+        (
+            TimeValue::from_file(1000, Some("ns")),
+            TimeValue::from_file(3, Some("s")),
+        ),
+        (
+            TimeValue::from_file(1000, None),
+            TimeValue::from_file(2000, None),
+        ),
+    ] {
+        let error = read(from, to).expect_err("the unit is not the source clock's");
+        assert!(
+            matches!(error.kind(), ErrorKind::InvalidIndex { .. }),
+            "{error:?}"
+        );
+    }
+    // a range that ends before it starts is an error, not an empty answer
+    let error = read(
+        TimeValue::from_file(1500, Some("ns")),
+        TimeValue::from_file(1001, Some("ns")),
+    )
+    .expect_err("reversed");
+    assert!(
+        matches!(error.kind(), ErrorKind::InvalidIndex { .. }),
+        "{error:?}"
+    );
+    // a range of one instant, and an empty answer for a range that holds no record, are fine
+    let (ts, _) = read(
+        TimeValue::from_file(1500, Some("ns")),
+        TimeValue::from_file(1500, Some("ns")),
+    )
+    .unwrap();
+    assert_eq!(ts, [1500]);
+    let (ts, _) = read(
+        TimeValue::from_file(1600, Some("ns")),
+        TimeValue::from_file(1700, Some("ns")),
+    )
+    .unwrap();
+    assert!(ts.is_empty());
+}
+
+/// Replaces a sensor dataset with the same numbers stored as 64-bit floats: what a tool that writes floats everywhere would have made.
+fn store_as_floats(file: &hdf5::File, path: &str) {
+    let dataset = file.dataset(path).expect("the dataset");
+    let values: Vec<f64> = dataset
+        .read_raw::<u64>()
+        .expect("read")
+        .into_iter()
+        .map(|v| v as f64 + 0.5)
+        .collect();
+    let (group, name) = path.rsplit_once('/').unwrap();
+    let group = file.group(group).unwrap();
+    group.unlink(name).expect("unlinked");
+    group
+        .new_dataset_builder()
+        .with_data(&values)
+        .create(name)
+        .expect("recreated as floats");
+}
+
+#[test]
+fn an_index_or_record_column_stored_as_floats_is_refused_and_never_converted() {
+    // the layer index of a sensor: a float offset would be truncated, and the records of a layer would be other records
+    for column in ["First_Row", "Last_Row", "Count"] {
+        let dir = Dir::new();
+        let path = write_build_tampered(&dir, Options::default(), true, &|file| {
+            store_as_floats(
+                file,
+                &format!("Build/Sensors/Chamber_Temp_OPCUA/Monitoring_Data/Layer_Index/{column}"),
+            )
+        });
+        let opened = open(production(), &path).expect("the archive opens");
+        let source = opened.source();
+        let error = read_events(
+            source,
+            "Chamber_Temp_OPCUA",
+            EventPlace::Layer(LayerId(1)),
+            None,
+        )
+        .expect_err(column);
+        assert!(
+            matches!(error.kind(), ErrorKind::Corrupt { detail } if detail.contains(column)),
+            "{column}: {error:?}"
+        );
+        // the other sensors, and the lasers, are still read, and the build says it could not read this one
+        let (_, values) = read_events(
+            source,
+            "Door_Open_OPCUA",
+            EventPlace::Layer(LayerId(1)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(values, ["True"]);
+        let build = source.build().expect("the build still opens");
+        assert!(build
+            .events
+            .iter()
+            .all(|e| e.path[0] != "Chamber_Temp_OPCUA"));
+    }
+    // the per-record columns, read by the records of a layer
+    for column in ["Layer_Id", "Source_Ts"] {
+        let dir = Dir::new();
+        let path = write_build_tampered(&dir, Options::default(), true, &|file| {
+            store_as_floats(
+                file,
+                &format!("Build/Sensors/Chamber_Temp_OPCUA/Monitoring_Data/{column}"),
+            )
+        });
+        let opened = open(production(), &path).expect("the archive opens");
+        let error = read_events(
+            opened.source(),
+            "Chamber_Temp_OPCUA",
+            EventPlace::Layer(LayerId(1)),
+            None,
+        )
+        .expect_err(column);
+        assert!(
+            matches!(error.kind(), ErrorKind::Corrupt { detail } if detail.contains(column)),
+            "{column}: {error:?}"
+        );
+    }
+}
+
+fn node_path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| p.to_string()).collect()
+}
+
+#[test]
+fn what_the_reader_does_not_type_is_kept_in_extra_and_never_dropped() {
+    let dir = Dir::new();
+    let path = write_build_tampered(&dir, Options::default(), true, &|file| {
+        // a node under `Lasers` that is not a laser, a laser the file declares that holds no layer, and an attribute of the group of the lasers
+        let lasers = file.group("Build/Lasers").unwrap();
+        lasers
+            .new_dataset_builder()
+            .with_data(&[1u8, 2, 3])
+            .create("summary")
+            .unwrap();
+        lasers.create_group("Laser_9").unwrap();
+        lasers
+            .new_attr::<u8>()
+            .create("Lasers_Note")
+            .unwrap()
+            .write_scalar(&7u8)
+            .unwrap();
+        // a sensor with something of its own: an attribute, a dataset beside its records, a column of its records that is not read, an attribute of a read column
+        let sensor = file.group("Build/Sensors/Chamber_Temp_OPCUA").unwrap();
+        sensor
+            .new_attr::<u8>()
+            .create("Sensor_Note")
+            .unwrap()
+            .write_scalar(&1u8)
+            .unwrap();
+        sensor
+            .new_dataset_builder()
+            .with_data(&[9u8])
+            .create("Notes")
+            .unwrap();
+        let records = sensor.group("Monitoring_Data").unwrap();
+        records
+            .new_dataset_builder()
+            .with_data(&[5u8])
+            .create("Quality")
+            .unwrap();
+        records
+            .dataset("Value")
+            .unwrap()
+            .new_attr::<u8>()
+            .create("Value_Note")
+            .unwrap()
+            .write_scalar(&2u8)
+            .unwrap();
+        records
+            .group("Layer_Index")
+            .unwrap()
+            .new_dataset_builder()
+            .with_data(&[1u8])
+            .create("Extra_Column")
+            .unwrap();
+        // a group of the sensors that is not a sensor (no records), and a dataset of the sensors
+        let sensors = file.group("Build/Sensors").unwrap();
+        sensors
+            .new_attr::<u8>()
+            .create("Sensors_Note")
+            .unwrap()
+            .write_scalar(&6u8)
+            .unwrap();
+        sensors.create_group("Not_A_Sensor").unwrap();
+        sensors
+            .new_dataset_builder()
+            .with_data(&[4u8])
+            .create("Loose")
+            .unwrap();
+        // an attribute of the mount that nobody typed
+        file.group("Build")
+            .unwrap()
+            .new_attr::<u8>()
+            .create("Vendor_Flag")
+            .unwrap()
+            .write_scalar(&3u8)
+            .unwrap();
+    });
+    let opened = open(production(), &path).expect("the archive opens");
+    let build = opened.source().build().expect("the build still opens");
+    let extra = &build.extra;
+
+    // the software that made the capture has no place in the Model, so it is kept as it was written
+    for name in [
+        "Capture_Software_Name",
+        "Capture_Software_Version",
+        "Capture_Software",
+        "Vendor_Flag",
+    ] {
+        assert!(extra.attribute(name).is_some(), "{name} is kept");
+    }
+    // typed attributes are not kept twice
+    assert!(extra.attribute("Sample_Period").is_none());
+    assert!(extra.attribute("Build_ID").is_none());
+
+    for parts in [
+        &["Lasers", "summary"][..],
+        &["Lasers"],
+        &["Sensors"][..],
+        &["Sensors", "Loose"],
+        &["Sensors", "Not_A_Sensor"],
+        &["Sensors", "Chamber_Temp_OPCUA"],
+        &["Sensors", "Chamber_Temp_OPCUA", "Calibration_Data"],
+        &[
+            "Sensors",
+            "Chamber_Temp_OPCUA",
+            "Monitoring_Data",
+            "Quality",
+        ],
+        &["Sensors", "Chamber_Temp_OPCUA", "Monitoring_Data", "Value"],
+        &[
+            "Sensors",
+            "Chamber_Temp_OPCUA",
+            "Monitoring_Data",
+            "Layer_Index",
+            "Extra_Column",
+        ],
+    ] {
+        assert!(extra.node(&node_path(parts)).is_some(), "{parts:?} is kept");
+    }
+    assert!(extra
+        .node(&node_path(&["Sensors", "Chamber_Temp_OPCUA", "Notes"]))
+        .is_some());
+    // what is read is not kept as a node
+    for parts in [
+        &[
+            "Sensors",
+            "Chamber_Temp_OPCUA",
+            "Monitoring_Data",
+            "Source_Ts",
+        ][..],
+        &[
+            "Sensors",
+            "Chamber_Temp_OPCUA",
+            "Monitoring_Data",
+            "Layer_Index",
+        ],
+    ] {
+        assert!(
+            extra.node(&node_path(parts)).is_none(),
+            "{parts:?} is read, not kept"
+        );
+    }
+
+    // a laser the file declares is a laser of the build even when it holds no layer, as it is in the overview
+    assert!(build.laser(&LaserKey::new("Laser_9", 9)).is_some());
+    assert_eq!(build.lasers().len(), 3);
 }
