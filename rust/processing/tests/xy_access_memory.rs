@@ -660,6 +660,20 @@ fn a_bits_grid_whose_grid_cannot_be_made_says_why_and_is_not_replaced_by_an_iden
 }
 
 #[test]
+fn a_kind_that_is_not_served_is_refused_before_anything_is_read() {
+    // the layer is one that the build does not hold, which any read would fail on: the refusal comes first, and it is an absence
+    let request = CorrectionRequest::new(
+        LayerId(9),
+        first(),
+        CorrectionAssumptions::new(CorrectionKind::Geometric),
+    );
+    assert_eq!(
+        ask(&build(&Spec::of(10)), &request).expect_err("not served"),
+        CorrectionUnavailable::NotSupported(CorrectionKind::Geometric)
+    );
+}
+
+#[test]
 fn a_laser_that_the_build_does_not_hold_and_a_cancelled_read_are_failures_and_not_absences() {
     let source = build(&Spec::of(10));
     let nobody = CorrectionRequest::new(

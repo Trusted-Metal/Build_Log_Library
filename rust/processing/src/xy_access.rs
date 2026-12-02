@@ -53,7 +53,7 @@ use crate::correction_inputs::{
     resolve_correction_inputs, CorrectionInputs, CorrectionKind, CorrectionRequest,
     CorrectionUnavailable, PositionStream, PositionStreams, StoredXyWidths,
 };
-use crate::spot_size_access::parameters_in;
+use crate::laser_facts::{with_facts, LaserFacts, RowsOnce};
 use crate::stage::Stage;
 use crate::xy_correction::{CorrectedXy, XyCorrection};
 
@@ -192,6 +192,27 @@ pub fn correct_xy(
     lookup: Option<&BitsGridLookup>,
     context: &ReadContext,
 ) -> Result<Result<CorrectedLaser, CorrectionUnavailable>, Error> {
+    // a kind that is not served needs nothing from the file
+    let kind = request.assumptions().kind();
+    if !kind.is_supported() {
+        return Ok(Err(CorrectionUnavailable::NotSupported(kind)));
+    }
+    let (layer, laser) = (request.layer(), request.laser());
+    with_facts(source, layer, laser, |facts| {
+        let rows = RowsOnce::new(source, layer, laser, request.selection(), context);
+        correct_xy_in(source, request, lookup, context, facts, &rows)
+    })
+}
+
+/// [`correct_xy`] over the laser's facts and rows that the caller has: **the part of the work that a composite shares with the Z** (see [`crate::position_access`]). The checks are in the same order.
+pub(crate) fn correct_xy_in(
+    source: &dyn BuildSource,
+    request: &CorrectionRequest,
+    lookup: Option<&BitsGridLookup>,
+    context: &ReadContext,
+    facts: &LaserFacts<'_>,
+    rows_once: &RowsOnce<'_>,
+) -> Result<Result<CorrectedLaser, CorrectionUnavailable>, Error> {
     let assumptions = request.assumptions();
     let kind = assumptions.kind();
     if !kind.is_supported() {
@@ -199,17 +220,8 @@ pub fn correct_xy(
     }
     let layer = request.layer();
     let laser = request.laser();
-
-    // the layer, and whether the laser is recorded in it (the one layer is read, and no other); the laser's parameters come from the overview when the layer records it
-    let detail = source.layer_meta(layer)?;
-    let found = detail
-        .lasers
-        .iter()
-        .find(|candidate| &candidate.key == laser);
-    let overview = source.overview()?;
-    let own_parameters = parameters_in(source, &overview, laser, found.is_some())?;
-    let parameters = own_parameters.as_deref();
-    let Some(found) = found else {
+    let parameters = facts.parameters;
+    let Some(found) = facts.found else {
         return Ok(Err(CorrectionUnavailable::LaserNotInLayer));
     };
 
@@ -218,8 +230,8 @@ pub fn correct_xy(
         return Ok(Err(CorrectionUnavailable::NoPositionStream));
     }
 
-    // the rows of the laser, chosen once
-    let rows = match source.laser_rows(layer, laser, request.selection(), context) {
+    // the rows of the laser, chosen once (by whichever part asks first)
+    let rows = match rows_once.get() {
         Ok(rows) => rows,
         Err(error) if matches!(error.kind(), ErrorKind::NotPresent { .. }) => {
             return Ok(Err(CorrectionUnavailable::FilterNeedsState))
@@ -245,7 +257,7 @@ pub fn correct_xy(
             laser,
             &found.channels,
             kind_of(Axis::X),
-            &rows,
+            rows,
             context,
         )?;
         let y = read_position(
@@ -254,7 +266,7 @@ pub fn correct_xy(
             laser,
             &found.channels,
             kind_of(Axis::Y),
-            &rows,
+            rows,
             context,
         )?;
         if let (Some(x), Some(y)) = (x, y) {

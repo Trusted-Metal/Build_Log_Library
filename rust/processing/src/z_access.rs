@@ -43,9 +43,8 @@ use build_log_model::{
 };
 
 use crate::correction_inputs::{PositionStream, PositionStreams};
-use crate::spot_size_access::{
-    parameters_in, read_z, z_channel, z_converters, ZAssumptions, ZUsed,
-};
+use crate::laser_facts::{with_facts, LaserFacts, RowsOnce};
+use crate::spot_size_access::{read_z, z_channel, z_converters, ZAssumptions, ZUsed};
 use crate::stage::Stage;
 use crate::z_conversion::{ZConverter, ZRefusal, ZSeries};
 
@@ -360,19 +359,26 @@ pub fn convert_z(
     request: &ZRequest,
     context: &ReadContext,
 ) -> Result<Result<ConvertedZ, ZUnavailable>, Error> {
+    let (layer, laser) = (request.layer(), request.laser());
+    with_facts(source, layer, laser, |facts| {
+        let rows = RowsOnce::new(source, layer, laser, request.selection(), context);
+        convert_z_in(source, request, context, facts, &rows)
+    })
+}
+
+/// [`convert_z`] over the laser's facts and rows that the caller has: **the part of the work that a composite shares with the X and Y** (see [`crate::position_access`]). The checks are in the same
+/// order.
+pub(crate) fn convert_z_in(
+    source: &dyn BuildSource,
+    request: &ZRequest,
+    context: &ReadContext,
+    facts: &LaserFacts<'_>,
+    rows_once: &RowsOnce<'_>,
+) -> Result<Result<ConvertedZ, ZUnavailable>, Error> {
     let layer = request.layer();
     let laser = request.laser();
-
-    // the layer, and whether the laser is recorded in it (the one layer is read, and no other); the laser's parameters come from the overview when the layer records it
-    let detail = source.layer_meta(layer)?;
-    let found = detail
-        .lasers
-        .iter()
-        .find(|candidate| &candidate.key == laser);
-    let overview = source.overview()?;
-    let own_parameters = parameters_in(source, &overview, laser, found.is_some())?;
-    let parameters = own_parameters.as_deref();
-    let Some(found) = found else {
+    let parameters = facts.parameters;
+    let Some(found) = facts.found else {
         return Ok(Err(ZUnavailable::LaserNotInLayer));
     };
 
@@ -392,8 +398,8 @@ pub fn convert_z(
         Err((series, refusal)) => return Ok(Err(ZUnavailable::ZRefused { series, refusal })),
     };
 
-    // the rows of the laser, chosen once
-    let rows = match source.laser_rows(layer, laser, request.selection(), context) {
+    // the rows of the laser, chosen once (by whichever part asks first)
+    let rows = match rows_once.get() {
         Ok(rows) => rows,
         Err(error) if matches!(error.kind(), ErrorKind::NotPresent { .. }) => {
             return Ok(Err(ZUnavailable::FilterNeedsState))
@@ -413,7 +419,7 @@ pub fn convert_z(
                 laser,
                 z_channel(&found.channels, series),
                 converter,
-                &rows,
+                rows,
                 context,
             )?;
         }

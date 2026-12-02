@@ -29,6 +29,8 @@
 //!   order, one stream at a time, built from those inputs. The pipeline is the library's; **the arithmetic of the conversion, the scaling and the lookup is the corrector's**, called directly (`tmscanfieldcorrector`) and held by the vectors.
 //! * [`xy_access`]: **the correction of a laser's X and Y from a file**, through any `BuildSource` (IP-28 phase L3d): the request goes in, and the library chooses the rows, reads the codes of each stream and, for a
 //!   BitsGrid, the grid, and corrects them; the result says **what was applied** ([`Applied`]) or why the laser has none. It decides only what the arithmetic needs and nothing that is Vision's.
+//! * [`position_access`]: **a laser's whole position from a file** (IP-28 phase L3e): [`laser_position`] is the X and Y and the Z called once over one choice of the laser's rows, so the three axes are
+//!   the same samples and the laser's state is read once; each part keeps its own result, and whether a laser is served whole is the caller's decision.
 //! * [`z_access`]: **the Z of a laser from a file, converted to millimetres**, through any `BuildSource` (IP-28 phase L3e): the rows chosen once, each series read and converted with the library's own
 //!   conversion; each series has its own outcome, and a Z that cannot be had does not lose the laser's X and Y. **A conversion, not a correction** (decision D28-9).
 //! * [`z_conversion`]: **the linear conversion of Z from bits to millimetres**, in Vision's order of operations, built from explicit numbers, with the reason when a series cannot be converted.
@@ -56,6 +58,8 @@ pub mod beam_units;
 pub mod bits_grid;
 pub mod calibration;
 pub mod correction_inputs;
+mod laser_facts;
+pub mod position_access;
 pub mod spot_size;
 pub mod spot_size_access;
 pub mod stage;
@@ -85,6 +89,7 @@ pub use correction_inputs::{
     CorrectionUnavailable, PositionStream, PositionStreams, SeriesDepth, StoredXyWidths,
     XyCalibration,
 };
+pub use position_access::{laser_position, LaserPosition, PositionRequest};
 pub use spot_size::{
     actual_defocus, commanded_defocus, compute_spot_size, propagate, spot_size_from_z, BeamShape,
     SpotKernelInput, SpotSeries, SpotSize, SpotSizeResult, SPOT_SIZE_ALGORITHM_VERSION,
