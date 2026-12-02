@@ -20,12 +20,24 @@ fn corrupt(detail: String) -> Error {
     Error::new(ErrorKind::Corrupt { detail })
 }
 
-/// The id of the layer that a group name stands for: the layer prefix and nothing but digits after it. `None` for any other name.
-fn layer_id_of(name: &str) -> Result<Option<LayerId>, Error> {
+/// Whether a name under the lasers is a laser's: the laser prefix and a nonempty run of ASCII digits after it, as the collector reads it. `Laser_Summary` is not a laser, and is kept as
+/// what it is.
+pub(super) fn is_laser_name(name: &str) -> bool {
+    name.strip_prefix(layout::LASER_PREFIX)
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The id of the layer that a group name stands for: the layer prefix and the id's digits, **spelled as the writer spells them** (no leading zero), and nothing else. `None` for any other
+/// name, `Layer_00001` included: the lookup of a layer's group is by the id, so a name that the id does not give back would be listed as a layer and read as an empty one. Such a group is
+/// not a layer here; it is kept as it is, with what it holds.
+pub(super) fn layer_id_of(name: &str) -> Result<Option<LayerId>, Error> {
     let Some(digits) = name.strip_prefix(layout::LAYER_PREFIX) else {
         return Ok(None);
     };
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+    if digits.is_empty()
+        || !digits.chars().all(|c| c.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
         return Ok(None);
     }
     digits
@@ -58,7 +70,7 @@ pub fn layer_ids(mount: &Group) -> Result<BTreeSet<LayerId>, Error> {
             .member_names()
             .map_err(|e| from_binding("listing the lasers", e))?
         {
-            if !laser.starts_with(layout::LASER_PREFIX) {
+            if !is_laser_name(&laser) {
                 continue;
             }
             let group = lasers

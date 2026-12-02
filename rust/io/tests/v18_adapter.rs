@@ -1149,3 +1149,243 @@ fn what_the_reader_does_not_type_is_kept_in_extra_and_never_dropped() {
     assert!(build.laser(&LaserKey::new("Laser_9", 9)).is_some());
     assert_eq!(build.lasers().len(), 3);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_was_replaced_or_deleted_after_it_was_opened_is_not_done() {
+    let dir = Dir::new();
+    let make = |name: &str| {
+        let path = dir.0.join(name);
+        let mut writer = BuildWriter::create(&path, &info(), Options::default()).unwrap();
+        writer.begin_layer(1).unwrap();
+        put_samples(&mut writer, 1, 1, 1_000);
+        put_samples(&mut writer, 2, 1, 1_000);
+        writer.end_layer(1, 0, 1).unwrap();
+        let working = writer.finish(true).unwrap();
+        seal(
+            &working,
+            &SealOptions::new().with_schema_version(18).with_final(true),
+        )
+        .unwrap();
+        path
+    };
+    let path = make("build.lbl");
+    // (on Windows HDF5 holds the file once it has read it, so the replacement comes before the first read, as in the container tests)
+    let opened = open(production(), &path).unwrap();
+    assert_eq!(
+        opened.check_file(),
+        Some(build_log_io::container::FileState::Unchanged)
+    );
+
+    // a new file takes its place: the one that was opened is intact, and is not the file a capture would delete
+    let next = make("next.lbl");
+    fs::rename(&next, &path).expect("a new version replaces the file");
+    let done = opened.check_done().unwrap();
+    assert!(
+        done.archive.as_ref().unwrap().is_done(),
+        "the opened file is intact"
+    );
+    assert_eq!(
+        done.file,
+        Some(build_log_io::container::FileState::Superseded)
+    );
+    assert!(!done.is_done(), "{done:?}");
+
+    // a deleted file
+    let opened = open(production(), &path).unwrap();
+    fs::remove_file(&path).expect("the file is deleted, even while it is open");
+    let done = opened.check_done().unwrap();
+    assert_eq!(done.file, Some(build_log_io::container::FileState::Removed));
+    assert!(!done.is_done(), "{done:?}");
+}
+
+/// On Windows an open V18 archive cannot be replaced at all (HDF5 holds the file), which is a stronger guard than the one that `Done::file` is: the replacement that the Unix test makes is
+/// refused.
+#[cfg(windows)]
+#[test]
+fn on_windows_an_open_v18_archive_cannot_be_replaced_so_it_cannot_be_verified_and_then_swapped() {
+    let dir = Dir::new();
+    let path = write_build(&dir, Options::default(), true);
+    let opened = open(production(), &path).unwrap();
+    let other = dir.0.join("other.lbl");
+    fs::write(&other, b"not an archive").unwrap();
+    assert!(
+        fs::rename(&other, &path).is_err(),
+        "a new version cannot take the place of an open archive"
+    );
+    drop(opened);
+}
+
+/// What an interrupted capture leaves: the records of every sensor in the order they arrived, which the build's end would have sorted, and no layer index, which the build's end
+/// would have made.
+fn leave_as_an_interrupted_capture_does(file: &hdf5::File) {
+    use hdf5::types::VarLenUnicode;
+    let sensors = file.group("Build/Sensors").unwrap();
+    for name in sensors.member_names().unwrap() {
+        let records = sensors
+            .group(&name)
+            .unwrap()
+            .group("Monitoring_Data")
+            .unwrap();
+        let mut times = records
+            .dataset("Source_Ts")
+            .unwrap()
+            .read_raw::<u64>()
+            .unwrap();
+        let mut labels = records
+            .dataset("Layer_Id")
+            .unwrap()
+            .read_raw::<u32>()
+            .unwrap();
+        let mut values = records
+            .dataset("Value")
+            .unwrap()
+            .read_raw::<VarLenUnicode>()
+            .unwrap();
+        times.reverse();
+        labels.reverse();
+        values.reverse();
+        for column in ["Source_Ts", "Layer_Id", "Value"] {
+            records.unlink(column).unwrap();
+        }
+        records
+            .new_dataset_builder()
+            .with_data(&times)
+            .create("Source_Ts")
+            .unwrap();
+        records
+            .new_dataset_builder()
+            .with_data(&labels)
+            .create("Layer_Id")
+            .unwrap();
+        records
+            .new_dataset_builder()
+            .with_data(&values)
+            .create("Value")
+            .unwrap();
+        records.unlink("Layer_Index").unwrap();
+    }
+}
+
+#[test]
+fn the_sensors_of_an_interrupted_capture_read_as_they_do_in_a_build_that_ended() {
+    let dir = Dir::new();
+    let path = write_build_tampered(
+        &dir,
+        Options::default(),
+        false,
+        &leave_as_an_interrupted_capture_does,
+    );
+    let opened = open(production(), &path).expect("the archive opens");
+    let source = opened.source();
+    // every sensor is there, with the records of each place in time order, and the same answers as for the build that ended
+    check_sensors(source);
+    let build = source.build().expect("the build opens");
+    let mut paths: Vec<Vec<String>> = build.events.iter().map(|e| e.path.clone()).collect();
+    paths.sort();
+    assert_eq!(paths.len(), 4, "no sensor is hidden for want of an index");
+    let temp = build
+        .events
+        .iter()
+        .find(|e| e.path[0] == "Chamber_Temp_OPCUA")
+        .unwrap();
+    assert!(temp.no_layer.is_some() && temp.layers.len() == 3);
+    assert_eq!(temp.layers.get(LayerId(1)).unwrap().records, 4);
+    assert_eq!(build.quality.outcome, Outcome::InProgress);
+}
+
+#[test]
+fn a_sensor_whose_layer_index_lacks_a_column_is_left_out_and_the_build_still_opens() {
+    for missing in ["Label", "First_Row", "Last_Row", "Count"] {
+        let dir = Dir::new();
+        let path = write_build_tampered(&dir, Options::default(), true, &|file| {
+            file.group("Build/Sensors/Chamber_Temp_OPCUA/Monitoring_Data/Layer_Index")
+                .unwrap()
+                .unlink(missing)
+                .unwrap();
+        });
+        let opened = open(production(), &path).expect("the archive opens");
+        let source = opened.source();
+        let build = source.build().expect("the build opens");
+        assert!(
+            build
+                .events
+                .iter()
+                .all(|e| e.path[0] != "Chamber_Temp_OPCUA"),
+            "{missing}: the damaged sensor is left out"
+        );
+        assert_eq!(build.events.len(), 3, "{missing}: the others are read");
+        let error = read_events(
+            source,
+            "Chamber_Temp_OPCUA",
+            EventPlace::Layer(LayerId(1)),
+            None,
+        )
+        .expect_err(missing);
+        assert!(
+            matches!(error.kind(), ErrorKind::Corrupt { detail } if detail.contains(missing)),
+            "{missing}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_that_only_starts_like_a_laser_or_a_layer_is_kept_and_never_read_as_one() {
+    let dir = Dir::new();
+    let path = write_build_tampered(&dir, Options::default(), true, &|file| {
+        let lasers = file.group("Build/Lasers").unwrap();
+        lasers
+            .new_dataset_builder()
+            .with_data(&[1u8])
+            .create("Laser_Summary")
+            .unwrap();
+        lasers.create_group("Laser_").unwrap();
+        let layers = file.group("Build/Lasers/Laser_1/Monitoring_Data").unwrap();
+        // the writer spells a layer's id without leading zeros; another tool's spelling is not a layer here
+        let odd = layers.create_group("Layer_00009").unwrap();
+        odd.new_dataset_builder()
+            .with_data(&[1i32, 2, 3])
+            .create("Actual_X")
+            .unwrap();
+        layers
+            .new_dataset_builder()
+            .with_data(&[5u8])
+            .create("Vendor_Blob")
+            .unwrap();
+        layers
+            .new_attr::<u8>()
+            .create("Vendor_Note")
+            .unwrap()
+            .write_scalar(&4u8)
+            .unwrap();
+    });
+    let opened = open(production(), &path).expect("the archive opens");
+    let source = opened.source();
+    // the layers are the writer's, and `Layer_00009` is not one (it would have been read as an empty layer 9, with its samples out of reach)
+    assert_eq!(
+        source.layers().unwrap(),
+        [LayerId(1), LayerId(2), LayerId(3)]
+    );
+    let build = source.build().expect("the build opens");
+    assert_eq!(build.lasers().len(), 2);
+    let extra = &build.extra;
+    let at = |parts: &[&str]| extra.node(&node_path(parts)).is_some();
+    assert!(at(&["Lasers", "Laser_Summary"]));
+    assert!(at(&["Lasers", "Laser_"]));
+    assert!(at(&["Lasers", "Laser_1", "Monitoring_Data", "Layer_00009"]));
+    assert!(at(&[
+        "Lasers",
+        "Laser_1",
+        "Monitoring_Data",
+        "Layer_00009",
+        "Actual_X"
+    ]));
+    // what `Monitoring_Data` holds besides its layers: a dataset, and its own attribute
+    assert!(at(&["Lasers", "Laser_1", "Monitoring_Data", "Vendor_Blob"]));
+    let group = extra
+        .node(&node_path(&["Lasers", "Laser_1", "Monitoring_Data"]))
+        .expect("the group's own attribute is kept");
+    assert!(group.attribute("Vendor_Note").is_some());
+    // the real layers are read, not kept as nodes
+    assert!(!at(&["Lasers", "Laser_1", "Monitoring_Data", "Layer_1"]));
+}

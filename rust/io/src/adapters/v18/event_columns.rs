@@ -14,7 +14,7 @@ use build_log_model::{
 use hdf5::types::VarLenUnicode;
 use hdf5::Group;
 
-use super::events::read_layer_index;
+use super::events::{read_layer_index, required_column};
 use super::layout;
 use crate::hdf5::{from_binding, require_unsigned_column};
 
@@ -78,17 +78,13 @@ pub(super) fn read_events(
 
     // the rows of the place: those between the first and the last that carry the label. The columns are read as the unsigned integers they are stored as: a column of another
     // type would be converted by the read, and the records it selects would be other records
-    let layer_column = records
-        .dataset(layout::LAYER)
-        .map_err(read("reading the layer labels of a sensor"))?;
+    let layer_column = required_column(&records, layout::LAYER, "a sensor")?;
     require_unsigned_column(
         &layer_column,
         32,
         &format!("the `{}` of a sensor", layout::LAYER),
     )?;
-    let time_column = records
-        .dataset(layout::SOURCE_TS)
-        .map_err(read("reading the source times of a sensor"))?;
+    let time_column = required_column(&records, layout::SOURCE_TS, "a sensor")?;
     require_unsigned_column(
         &time_column,
         64,
@@ -112,6 +108,9 @@ pub(super) fn read_events(
         .filter(|(_, l)| **l == label)
         .map(|(i, _)| i)
         .collect();
+    // in time order: the order of a build that ended, whose records were sorted when it did. The records of an interrupted capture are in the order they arrived; the sort is by
+    // time and then by row, which is the order the writer sorts by, so the two read alike
+    rows.sort_by_key(|i| (times[*i], *i));
 
     // which of the place's records were asked for
     match &request.range {
@@ -156,7 +155,7 @@ pub(super) fn read_events(
 
     let timestamps: Vec<u64> = rows.iter().map(|i| times[*i]).collect();
     let columns = EventColumns::new(Shared::new(timestamps));
-    let (Some(&low), Some(&high)) = (rows.first(), rows.last()) else {
+    let (Some(&low), Some(&high)) = (rows.iter().min(), rows.iter().max()) else {
         return Ok(columns.with_values(Shared::new(Vec::new()), None));
     };
     context.check_cancelled()?;

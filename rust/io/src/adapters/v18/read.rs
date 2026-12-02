@@ -110,7 +110,7 @@ fn keep_the_rest(mount: &Group, build: &mut BuildMeta) -> Result<(), Error> {
         .map_err(|e| from_binding("listing the lasers", e))?
     {
         // a node under `Lasers` that is not a laser (a dataset, or a group with another name) is kept as it is, and is not opened as a laser
-        if !name.starts_with(layout::LASER_PREFIX) {
+        if !layers::is_laser_name(&name) {
             keep_node(
                 &lasers,
                 &name,
@@ -122,13 +122,35 @@ fn keep_the_rest(mount: &Group, build: &mut BuildMeta) -> Result<(), Error> {
         let laser = lasers
             .group(&name)
             .map_err(|e| from_binding("opening a laser", e))?;
+        let laser_path = [layout::LASERS.to_string(), name.clone()];
         keep_group_remainder(
             &laser,
             &[layout::MONITORING_DATA],
             &[],
-            &[layout::LASERS.to_string(), name.clone()],
+            &laser_path,
             &mut build.extra,
         )?;
+        // the layers are read, and what `Monitoring_Data` holds besides them (its own attributes, any other node, a group that is not spelled as a layer) is kept
+        if let Ok(layers_group) = laser.group(layout::MONITORING_DATA) {
+            let names = layers_group
+                .member_names()
+                .map_err(|e| from_binding("listing the layers of a laser", e))?;
+            let layer_names: Vec<&str> = names
+                .iter()
+                .filter(|n| matches!(layers::layer_id_of(n), Ok(Some(_))))
+                .map(String::as_str)
+                .collect();
+            let mut at = laser_path.to_vec();
+            at.push(layout::MONITORING_DATA.to_string());
+            keep_group_remainder_named(
+                &layers_group,
+                &names,
+                &layer_names,
+                &[],
+                &at,
+                &mut build.extra,
+            )?;
+        }
     }
     Ok(())
 }
