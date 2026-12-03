@@ -71,12 +71,9 @@ pub fn locate(
         .find(|spec| ChannelKey::new([spec.dataset]) == request.channel)
         .ok_or_else(|| not_present(format!("a channel of {}", layout.label)))?;
 
-    let layer_name = format!("{}{}", layout.layer_prefix, request.layer.0);
-    let group = mount
-        .group(layout.layers_group)
-        .and_then(|layers| layers.group(&layer_name))
-        .and_then(|layer| layer.group(&laser_key.key))
-        .map_err(|_| {
+    let group = layout
+        .laser_group(mount, request.layer, laser_key)
+        .ok_or_else(|| {
             corrupt(format!(
                 "the metadata says the laser is recorded in layer {}, and the file has no group for it",
                 request.layer.0

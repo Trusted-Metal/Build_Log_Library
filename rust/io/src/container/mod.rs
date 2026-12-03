@@ -21,14 +21,17 @@
 //! Reading needs no help from here: the HDF5 member starts at the userblock, so the stock HDF5 library opens the archive's file itself.
 
 mod detect;
+mod done;
 mod guarded;
 mod working;
 
 pub use detect::{detect, extension_kind, Detected};
+pub use done::Done;
 pub use guarded::GuardedSource;
 pub use working::{create_working_file, create_working_file_with_minimum};
 
 pub use build_log_archive::{
-    pack, seal, unseal, Detached, FileArchive, FileState, Manifest, Member, MemberSource,
+    append_members, pack, recover_append, seal, unseal, AppendOptions, AppendReport, Detached,
+    DoneReport, ExpectedMember, FileArchive, FileState, Manifest, Member, MemberSource, Recovery,
     SealMember, SealOptions, SealReport, Sniff, DEFAULT_PRIMARY, MACHINE_CONFIG_MEMBER, USERBLOCK,
 };

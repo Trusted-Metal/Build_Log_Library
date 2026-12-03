@@ -18,6 +18,7 @@
 use std::path::Path;
 
 use build_log_io::binding::Group;
+use build_log_io::container::Done;
 use build_log_io::dispatch;
 use build_log_model::{
     BuildSource, Capabilities, ContainerKind, Error, VersionReport, CDM_VERSION,
@@ -76,6 +77,12 @@ impl Opened {
     /// [`crate::ErrorKind::FileChanged`], and the file must be opened again). `None` for a bare HDF5 file, which is not watched. On Windows an open archive keeps writers out, so `Modified` cannot happen there.
     pub fn check_file(&self) -> Option<crate::archive::FileState> {
         self.inner.check_file()
+    }
+
+    /// The **done** check (decision F41): how the build ended, as its file says, and the archive's part (final, every member intact, every expected member present or recorded as skipped). **It reads the whole archive**, the HDF5 member too: it
+    /// is the final verification before a capture deletes its local copy, and not for every query. A bare HDF5 file has no archive, so it is never done in this sense.
+    pub fn check_done(&self) -> Result<Done, Error> {
+        self.inner.check_done()
     }
 }
 

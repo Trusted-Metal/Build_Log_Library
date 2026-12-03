@@ -21,6 +21,12 @@ pub trait ReadAt: Send + Sync {
     /// Reads up to `buf.len()` bytes at `offset`; fewer only at the end. Zero means the end.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
 
+    /// Whether the bytes behind this reader changed since it was opened, so that what was read from it mixes versions. A reader that cannot change (memory) says no, which is
+    /// this default; a file that is kept as it was opened says what it saw. A verification that reads the whole source asks before and after, and is not reported as passed when it changed.
+    fn is_modified(&self) -> bool {
+        false
+    }
+
     /// Is it empty?
     fn is_empty(&self) -> io::Result<bool> {
         Ok(self.len()? == 0)

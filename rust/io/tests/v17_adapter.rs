@@ -56,8 +56,8 @@ fn kind(error: &build_log_model::Error) -> String {
 
 #[test]
 fn the_v17_adapter_is_registered_under_17() {
-    // V17 and, since IP-12 phase 12C, V16: the registry is ordered by version
-    assert_eq!(production().supported_versions(), ["16", "17"]);
+    // V16, V17 and V18: the registry is ordered by version
+    assert_eq!(production().supported_versions(), ["16", "17", "18"]);
     let set = common::v17_set();
     assert_eq!(set.key().as_str(), "17");
     assert_eq!(set.name(), "v17");

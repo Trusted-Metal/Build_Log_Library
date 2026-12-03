@@ -375,3 +375,37 @@ pub fn read_strings(dataset: &Dataset, range: Range<usize>) -> Result<Vec<String
         Ok(values.iter().map(|s| s.as_str().to_string()).collect())
     }
 }
+
+/// Checks that a one-dimensional dataset stores unsigned integers of at most `max_bits`, so that a read into an unsigned type of that many bits **converts nothing**. HDF5 converts
+/// on a read whatever the stored type is (a float is truncated, a negative number wraps), and a reader that trusts the conversion selects the wrong records without saying so
+/// (BL-ST-07). `what` names the dataset for the message. A dataset of another type, or of another shape, is `Corrupt`.
+pub fn require_unsigned_column(
+    dataset: &Dataset,
+    max_bits: usize,
+    what: &str,
+) -> Result<(), Error> {
+    let descriptor = dataset
+        .dtype()
+        .and_then(|d| d.to_descriptor())
+        .map_err(|e| from_binding(what, e))?;
+    let fits = match &descriptor {
+        TypeDescriptor::Unsigned(size) => (*size as usize) * 8 <= max_bits,
+        _ => false,
+    };
+    if !fits {
+        return Err(Error::new(ErrorKind::Corrupt {
+            detail: format!(
+                "{what} is stored as {descriptor:?}, and it is read as unsigned integers of at most {max_bits} bits: reading it would convert the values"
+            ),
+        }));
+    }
+    if dataset.ndim() != 1 {
+        return Err(Error::new(ErrorKind::Corrupt {
+            detail: format!(
+                "{what} has {} dimensions, and it is a column",
+                dataset.ndim()
+            ),
+        }));
+    }
+    Ok(())
+}

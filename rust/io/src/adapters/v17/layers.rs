@@ -32,7 +32,7 @@ use super::images::Images;
 use super::lasers;
 use super::layout;
 use crate::hdf5::{from_binding, keep_group_remainder, keep_other_attributes, keep_other_nodes};
-use crate::toolkit::lasers::Lasers;
+use crate::toolkit::lasers::LaserCollector;
 use crate::toolkit::values::{optional_float, optional_integer};
 
 /// What V17 writes for a thickness it does not know (decision J4). A thickness of `1.0` is a real one in V17.
@@ -126,7 +126,7 @@ fn read_one(
     monitoring: &Group,
     name: &str,
     id: LayerId,
-    lasers: &mut Lasers,
+    lasers: &mut LaserCollector,
     images: &mut Images,
     events: &mut Events,
 ) -> Result<LayerMeta, Error> {

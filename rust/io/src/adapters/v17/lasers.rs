@@ -22,7 +22,7 @@ use build_log_model::{Axis, ChannelKind, Error, ErrorKind, Quantity};
 use hdf5::Group;
 
 use super::layout;
-use crate::toolkit::lasers::{ChannelSpec, LaserLayout, Lasers};
+use crate::toolkit::lasers::{ChannelSpec, LaserCollector, LaserLayout};
 
 fn corrupt(detail: String) -> Error {
     Error::new(ErrorKind::Corrupt { detail })
@@ -103,6 +103,7 @@ pub(super) fn laser_layout() -> LaserLayout {
         layers_group: layout::MONITORING_DATA,
         layer_prefix: layout::LAYER_PREFIX,
         laser_prefix: layout::LASER_PREFIX,
+        lasers_group: None,
         channels: specs(),
         window: Some((layout::START_LASER_TIME, layout::END_LASER_TIME)),
         completeness: Some(layout::COMPLETE),
@@ -112,6 +113,6 @@ pub(super) fn laser_layout() -> LaserLayout {
 }
 
 /// The lasers of the build whose data is under `mount`, collected layer by layer.
-pub fn collector(mount: &Group) -> Lasers {
-    Lasers::new(mount, laser_layout())
+pub fn collector(mount: &Group) -> LaserCollector {
+    LaserCollector::new(mount, laser_layout())
 }
