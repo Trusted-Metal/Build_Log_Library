@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use build_log_archive::{
-    pack, seal, unseal, Detached, FileArchive, FileState, Manifest, MemberSource, ReadAt,
+    pack, seal, unseal, Archive, Detached, FileArchive, FileState, Manifest, MemberSource, ReadAt,
     SealOptions, Sniff, DEFAULT_PRIMARY, MACHINE_CONFIG_MEMBER, MIMETYPE, USERBLOCK,
 };
 use build_log_model::ErrorKind;
@@ -615,6 +615,52 @@ fn a_damaged_directory_is_corrupt_and_a_zip_that_is_not_an_lbl_is_refused() {
 // ---------------------------------------------------------------- unsealing
 
 #[test]
+fn a_machine_configuration_sealed_under_a_folder_is_found_by_the_manifest_and_survives_an_unseal() {
+    let dir = TempDir::new("mcf-at");
+    let (path, _) = working_file(&dir, "build.lbl", 3, 60_000, 31);
+    let name = "machine_configuration/machine_config.h5";
+    let options = SealOptions::new()
+        .with_machine_config_at(name, MemberSource::Bytes(vec![7; 500]))
+        .with_member("logs/capture.log", MemberSource::Bytes(vec![1; 10]));
+    seal(&path, &options).unwrap();
+    let archive = FileArchive::open_path(&path).unwrap();
+    assert_eq!(archive.manifest().machine_config.as_deref(), Some(name));
+    assert_eq!(
+        archive.machine_config().map(|m| m.name.as_str()),
+        Some(name)
+    );
+    assert!(
+        archive.manifest().attachments.iter().all(|a| a != name),
+        "the machine configuration is not an attachment"
+    );
+    drop(archive);
+
+    // the folder name is checked like any member's, and may not collide with another member
+    for bad in ["/machine_config.h5", "a/../b.h5"] {
+        let refused = SealOptions::new().with_machine_config_at(bad, MemberSource::Bytes(vec![1]));
+        let (p, _) = working_file(&dir, "bad.lbl", 3, 60_000, 32);
+        assert!(matches!(
+            error_kind(seal(&p, &refused)),
+            ErrorKind::ValidationError { .. }
+        ));
+    }
+
+    let detached = unseal(&path, 1 << 30).unwrap();
+    seal(&path, &detached.to_options()).unwrap();
+    detached.finish().unwrap();
+    let archive = FileArchive::open_path(&path).unwrap();
+    assert_eq!(
+        archive.machine_config().map(|m| m.name.as_str()),
+        Some(name)
+    );
+    assert_eq!(
+        archive
+            .read_member(archive.machine_config().unwrap(), 1 << 20)
+            .unwrap(),
+        vec![7; 500]
+    );
+}
+#[test]
 fn unsealing_cuts_the_file_back_to_a_working_file_and_sealing_again_restores_every_other_member() {
     let dir = TempDir::new("unseal");
     let (path, bytes) = working_file(&dir, "build.lbl", 3, 120_000, 21);
@@ -936,4 +982,88 @@ fn packing_refuses_what_it_cannot_pack_and_leaves_no_half_made_archive() {
         ErrorKind::IoError { .. }
     ));
     assert_eq!(fs::read(&dest).unwrap(), b"mine");
+}
+
+/// A reader over the bytes of an archive that says it was modified once `changed_after` reads were made (or at once, with 0): the way a file changed in place under an open handle looks to
+/// the archive layer, on a system where that can be made to happen in a test.
+struct Changing {
+    bytes: Vec<u8>,
+    reads: std::sync::atomic::AtomicUsize,
+    changed_after: usize,
+}
+
+impl ReadAt for Changing {
+    fn len(&self) -> std::io::Result<u64> {
+        Ok(self.bytes.len() as u64)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.bytes.as_slice().read_at(offset, buf)
+    }
+
+    fn is_modified(&self) -> bool {
+        self.reads.load(Ordering::SeqCst) >= self.changed_after
+    }
+}
+
+#[test]
+fn the_done_check_is_not_a_report_when_the_file_changed_before_or_while_it_was_read() {
+    let dir = TempDir::new("done_changed");
+    let (path, _) = working_file(&dir, "build.lbl", 3, 30_000, 31);
+    seal(&path, &SealOptions::new().with_final(true)).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let opening = |changed_after| {
+        let reader = Changing {
+            bytes: bytes.clone(),
+            reads: AtomicUsize::new(0),
+            changed_after,
+        };
+        // opening reads some bytes of its own, so the change is counted from then
+        let probe = Archive::open(Changing {
+            bytes: bytes.clone(),
+            reads: AtomicUsize::new(0),
+            changed_after: usize::MAX,
+        })
+        .unwrap();
+        let reads_to_open = probe.reader().reads.load(Ordering::SeqCst);
+        let reader = Changing {
+            changed_after: if changed_after == usize::MAX {
+                usize::MAX
+            } else {
+                reads_to_open + changed_after
+            },
+            ..reader
+        };
+        Archive::open(reader).unwrap()
+    };
+
+    // never changed: a report, and it says the archive is done
+    assert!(opening(usize::MAX).check_done().unwrap().is_done());
+    // changed while its members were being read: the verdict mixes two versions, so there is no report
+    for after in [0, 1, 3] {
+        let error = opening(after).check_done().expect_err("the file changed");
+        assert!(
+            matches!(error.kind(), ErrorKind::FileChanged { .. }),
+            "{after}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_memory_archive_cannot_change_and_a_file_that_was_replaced_is_still_verified_as_opened() {
+    let dir = TempDir::new("done_unchanged");
+    let (path, _) = working_file(&dir, "build.lbl", 3, 30_000, 32);
+    seal(&path, &SealOptions::new().with_final(true)).unwrap();
+    // bytes in memory never change
+    let in_memory = Archive::open(fs::read(&path).unwrap()).unwrap();
+    assert!(!in_memory.reader().is_modified());
+    assert!(in_memory.check_done().unwrap().is_done());
+    // a replaced file is not a change of the bytes that were opened: the report stands, and `check` is what says the path moved on
+    let archive = FileArchive::open_path(&path).unwrap();
+    let (next, _) = working_file(&dir, "next.lbl", 3, 31_000, 33);
+    seal(&next, &SealOptions::new()).unwrap();
+    fs::rename(&next, &path).unwrap();
+    assert_eq!(archive.check(), FileState::Superseded);
+    assert!(archive.check_done().unwrap().is_done());
 }

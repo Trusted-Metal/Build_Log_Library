@@ -640,6 +640,25 @@ fn a_new_version_put_in_place_of_an_open_archive_is_reported_and_the_open_source
 }
 
 #[test]
+fn a_done_check_says_whether_the_path_still_names_the_file_it_verified() {
+    let dir = Dir::new("done-file");
+    let path = sealed_build(&dir, "build.lbl", ARCHIVED, "old");
+    let opened = open(&registry(), &path).unwrap();
+    let next = sealed_build(&dir, "next.lbl", ARCHIVED, "new");
+    fs::rename(&next, &path).expect("a new version replaces the file, even while it is open");
+    let done = opened.check_done().unwrap();
+    assert!(done.archive.is_some(), "the opened file is verified");
+    assert_eq!(done.file, Some(FileState::Superseded));
+    assert!(!done.is_done());
+
+    let opened = open(&registry(), &path).unwrap();
+    fs::remove_file(&path).expect("a file can be deleted while it is open");
+    let done = opened.check_done().unwrap();
+    assert_eq!(done.file, Some(FileState::Removed));
+    assert!(!done.is_done());
+}
+
+#[test]
 fn a_deleted_archive_is_reported_removed_and_the_open_source_keeps_reading() {
     let dir = Dir::new("removed");
     let path = sealed_build(&dir, "build.lbl", ARCHIVED, "gone");

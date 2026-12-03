@@ -95,7 +95,9 @@ fn build_production() -> Registry {
     registry
         .register(crate::adapters::v17::adapter_set())
         .expect("the production list names each version once");
-    // IP-05 adds the V18 adapter here.
+    registry
+        .register(crate::adapters::v18::adapter_set())
+        .expect("the production list names each version once");
     registry
 }
 

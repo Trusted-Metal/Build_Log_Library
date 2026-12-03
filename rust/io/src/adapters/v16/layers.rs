@@ -21,7 +21,7 @@ use hdf5::Group;
 use super::lasers;
 use super::layout;
 use crate::hdf5::{from_binding, keep_group_remainder, keep_other_attributes, keep_other_nodes};
-use crate::toolkit::lasers::Lasers;
+use crate::toolkit::lasers::LaserCollector;
 use crate::toolkit::values::{optional_float, optional_integer};
 
 fn corrupt(detail: String) -> Error {
@@ -114,7 +114,7 @@ fn read_one(
     monitoring: &Group,
     name: &str,
     id: LayerId,
-    lasers: &mut Lasers,
+    lasers: &mut LaserCollector,
 ) -> Result<LayerMeta, Error> {
     let located = |error: Error| {
         error.at(Location::new()

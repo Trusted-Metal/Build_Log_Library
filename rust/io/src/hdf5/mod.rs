@@ -23,6 +23,7 @@
 
 pub mod attr;
 pub mod dataset;
+pub mod delta;
 pub mod error;
 pub mod extra;
 pub mod file;
@@ -32,8 +33,8 @@ pub mod value;
 pub use attr::read_attribute;
 pub use dataset::{
     describe_dataset, describe_shape, has_null_dataspace, read_name_value_rows, read_strings,
-    Allocation, DatasetDescriptor, DatasetLayout, DatasetShape, Fill, FillWhen, Filter, FilterKind,
-    NameValue,
+    require_unsigned_column, Allocation, DatasetDescriptor, DatasetLayout, DatasetShape, Fill,
+    FillWhen, Filter, FilterKind, NameValue,
 };
 pub use error::from_binding;
 pub use extra::{
