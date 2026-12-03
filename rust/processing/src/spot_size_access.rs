@@ -642,10 +642,10 @@ pub(crate) fn read_z(
         native_index,
         ..
     } = source.read_rows(&request, rows, context)?;
+    // the column's own buffer when no one else holds it, a copy when something does: the callers convert it, and nothing is copied for it
     let codes = values
-        .as_f64()
-        .ok_or_else(|| corrupt("a Z read at f64 did not come back as f64".to_string()))?
-        .to_vec();
+        .into_f64_vec()
+        .ok_or_else(|| corrupt("a Z read at f64 did not come back as f64".to_string()))?;
     Ok((codes, native_index))
 }
 

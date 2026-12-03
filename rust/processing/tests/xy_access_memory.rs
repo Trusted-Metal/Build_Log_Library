@@ -17,12 +17,14 @@
 //!
 //! The numbers that Vision's behaviour is checked against (its vectors) are run through the accessor by `rust/build-log/tests/xy_correction_vectors.rs` and `xy_bitsgrid_vectors.rs`.
 
+use std::sync::{Arc, Mutex};
+
 use build_log_model::{
-    Axis, BuildIdentity, BuildMeta, CancelToken, ChannelDType, ChannelDescriptor, ChannelKey,
-    ChannelKind, ClockClass, ColumnData, CorrectionGrid, CorrectionOverride, Dims, EnumLabels,
-    ErrorKind, GridData, GridRole, InMemorySource, LaserKey, LaserLayerMeta, LaserMeta,
-    LaserParameters, LayerId, NumericType, Presence, Quantity, ReadContext, ReadSelection, Shared,
-    StateRows,
+    Axis, BuildIdentity, BuildMeta, BuildSource, CancelToken, ChannelDType, ChannelDescriptor,
+    ChannelKey, ChannelKind, ClockClass, ColumnData, ColumnRequest, ColumnSource, CorrectionGrid,
+    CorrectionOverride, Dims, EnumLabels, Error, ErrorKind, GridData, GridRole, InMemorySource,
+    LaserKey, LaserLayerMeta, LaserMeta, LaserParameters, LayerId, NumericType, Presence, Quantity,
+    ReadContext, ReadSelection, Revision, Shared, StateRows,
 };
 use build_log_processing::{
     correct_xy, resolve_correction_inputs, BitsGridLookup, CorrectionAssumptions,
@@ -451,6 +453,78 @@ fn the_streams_are_moved_out_and_not_copied() {
         .expect("a correction")
         .into_streams();
     assert!(commanded.is_none() && actual.is_some());
+}
+
+/// A source that is the in-memory one, except that it records where each `f64` column it hands over lives, so that a test can see whether the accessor converts that very buffer or a copy of it.
+struct Recording {
+    inner: InMemorySource,
+    handed: Mutex<Vec<(ChannelKey, usize)>>,
+}
+
+impl Recording {
+    fn of(inner: InMemorySource) -> Recording {
+        Recording {
+            inner,
+            handed: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Where the `f64` column of a channel was handed over.
+    fn handed_at(&self, name: &str) -> usize {
+        let handed = self.handed.lock().unwrap();
+        let key = ChannelKey::new([name]);
+        handed
+            .iter()
+            .find(|(channel, _)| *channel == key)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("{name} was not read at f64"))
+    }
+}
+
+impl ColumnSource for Recording {
+    fn read(&self, request: &ColumnRequest, context: &ReadContext) -> Result<ColumnData, Error> {
+        let column = self.inner.read(request, context)?;
+        if let Some(values) = column.as_f64() {
+            self.handed
+                .lock()
+                .unwrap()
+                .push((request.channel.clone(), values.as_ptr() as usize));
+        }
+        Ok(column)
+    }
+}
+
+impl BuildSource for Recording {
+    fn build(&self) -> Result<Arc<BuildMeta>, Error> {
+        self.inner.build()
+    }
+
+    fn revision(&self) -> Result<Revision, Error> {
+        self.inner.revision()
+    }
+}
+
+/// The buffer fix (IP-28 phase L4; decision D28-18): each stream's X and Y are the very buffers that their reads made, corrected in place, and not copies of them. A read that nothing else holds is
+/// taken back.
+#[test]
+fn the_codes_are_corrected_in_the_buffers_the_reads_made_and_not_in_copies() {
+    let source = Recording::of(build(&Spec::of(10)));
+    let corrected = correct_xy(&source, &identity_request(), None, &ReadContext::new())
+        .expect("a laser and a layer of the build")
+        .expect("a correction");
+    let at = |xy: &build_log_processing::CorrectedXy| {
+        (xy.x_mm().as_ptr() as usize, xy.y_mm().as_ptr() as usize)
+    };
+    assert_eq!(
+        at(corrected.commanded().expect("commanded")),
+        (source.handed_at("x_cmd"), source.handed_at("y_cmd")),
+        "the commanded codes were copied"
+    );
+    assert_eq!(
+        at(corrected.actual().expect("actual")),
+        (source.handed_at("x_act"), source.handed_at("y_act")),
+        "the actual codes were copied"
+    );
 }
 
 #[test]

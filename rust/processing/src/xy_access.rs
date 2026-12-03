@@ -179,12 +179,13 @@ fn read_position(
     let request = ColumnRequest::new(layer, Some(laser.clone()), channel.key.clone())
         .with_precision(Precision::F64);
     let SelectedColumn { values, .. } = source.read_rows(&request, rows, context)?;
-    let codes = values.as_f64().ok_or_else(|| {
+    // the column's own buffer when no one else holds it, a copy when something does: the codes are converted in place, and nothing is copied for it
+    let codes = values.into_f64_vec().ok_or_else(|| {
         Error::new(ErrorKind::Corrupt {
             detail: "a position read at f64 did not come back as f64".to_string(),
         })
     })?;
-    Ok(Some(codes.to_vec()))
+    Ok(Some(codes))
 }
 
 /// The correction of one laser's X and Y in one layer, for a [`CorrectionRequest`]. See the module documentation for what it does and does not decide.

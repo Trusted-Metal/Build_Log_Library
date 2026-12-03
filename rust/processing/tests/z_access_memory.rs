@@ -19,7 +19,7 @@
 //! The numbers that Vision's behaviour is checked against (its vectors) are run through the accessor by `rust/build-log/tests/z_conversion_vectors.rs`.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use build_log_model::{
     Axis, BuildIdentity, BuildMeta, BuildSource, CancelToken, ChannelDType, ChannelDescriptor,
@@ -232,6 +232,55 @@ impl BuildSource for FailingRead {
     }
 }
 
+/// A source that is the in-memory one, except that it records where each `f64` column it hands over lives, so that a test can see whether the accessor converts that very buffer or a copy of it.
+struct Recording {
+    inner: InMemorySource,
+    handed: Mutex<Vec<(ChannelKey, usize)>>,
+}
+
+impl Recording {
+    fn of(inner: InMemorySource) -> Recording {
+        Recording {
+            inner,
+            handed: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Where the `f64` column of a channel was handed over.
+    fn handed_at(&self, name: &str) -> usize {
+        let handed = self.handed.lock().unwrap();
+        let key = ChannelKey::new([name]);
+        handed
+            .iter()
+            .find(|(channel, _)| *channel == key)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("{name} was not read at f64"))
+    }
+}
+
+impl ColumnSource for Recording {
+    fn read(&self, request: &ColumnRequest, context: &ReadContext) -> Result<ColumnData, Error> {
+        let column = self.inner.read(request, context)?;
+        if let Some(values) = column.as_f64() {
+            self.handed
+                .lock()
+                .unwrap()
+                .push((request.channel.clone(), values.as_ptr() as usize));
+        }
+        Ok(column)
+    }
+}
+
+impl BuildSource for Recording {
+    fn build(&self) -> Result<Arc<BuildMeta>, Error> {
+        self.inner.build()
+    }
+
+    fn revision(&self) -> Result<Revision, Error> {
+        self.inner.revision()
+    }
+}
+
 fn request() -> ZRequest {
     ZRequest::new(LAYER, first(), vision())
 }
@@ -329,6 +378,23 @@ fn each_series_is_converted_as_the_converter_does_by_hand_and_the_result_says_wh
         other => panic!("{other:?}"),
     };
     assert_eq!(bits_of(&values), before);
+}
+
+/// The buffer fix (IP-28 phase L4; decision D28-18): each series is the very buffer that its read made, converted in place, and not a copy of it. A read that is not held by anything else is taken back.
+#[test]
+fn the_z_is_converted_in_the_buffer_the_read_made_and_not_in_a_copy() {
+    let source = Recording::of(build(&Spec::of(10)));
+    let converted = ask(&source, &request()).expect("a conversion");
+    assert_eq!(
+        samples(converted.commanded()).values().as_ptr() as usize,
+        source.handed_at("z_cmd"),
+        "the commanded series was copied"
+    );
+    assert_eq!(
+        samples(converted.actual()).values().as_ptr() as usize,
+        source.handed_at("z_act"),
+        "the actual series was copied"
+    );
 }
 
 #[test]
