@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Reading a V18 build into the Model (IP-05). The **build level**: the identity, the declared layer count, the layer thickness, how the build ended, and the lasers that it
 //! names. The layers ([`super::layers`]) and the sensors ([`super::events`]) are read with the whole build; what the file holds that the Model has no place for (the clock readings, the
 //! image index, the loss events, a laser's own non-sample groups, an attribute nobody typed) is kept in `extra` and never dropped.

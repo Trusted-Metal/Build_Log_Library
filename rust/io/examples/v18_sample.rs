@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Writes a sample V18 build log for review: 50 layers, two lasers at 100 kHz, OPC UA sensors named as the fixture's are, dummy PNG images in the archive's image folders, and the
 //! members of the agreed `.lbl` structure (the machine configuration in a folder with its siblings, the runtime configuration, logs). It is written with the V18 writer, sealed, opened
 //! again through the registry, and described in a structure report next to it.
