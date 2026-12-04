@@ -1,5 +1,9 @@
 # The `.lbl` archive
 
+> **Container version 2 proposed (2026-12-04).** V18 is being redefined as a growing archive of per-layer Parquet members, written while the build runs, with no HDF5 member at byte 4096 and no seal
+> pass; see the draft [`layouts/v18-members.md`](layouts/v18-members.md). Until it is accepted, this document describes container version 1, which the library implements today. `append_members`, the
+> manifest's done state and the done check carry over.
+
 How a Build Log of **File_Version 18 and later** is stored, read and written. Written 2026-11-13; the facts about libhdf5 and the userblock were checked that day on libhdf5 1.14.5 and 2.0 (Python `h5py` 3.16), and the library's own tests run on the legs listed in the README.
 
 ## What it is, and which version lives where
