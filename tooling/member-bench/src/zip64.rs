@@ -1,6 +1,7 @@
 //! A stored (uncompressed) ZIP64 archive written one member at a time, as each member is complete: local header, data, and
-//! the central directory once, at the end. A member is a byte range of the file, so it is read in place. This is the
-//! container shape under test for "a growing .lbl"; the library's own archive crate would own it in production.
+//! the central directory once, at the end. A member is a byte range of the file, so it is read in place. A growing file (no
+//! central directory yet) is read by walking the local headers from the start. This is the container shape under test for
+//! the redefined V18 (`docs/layouts/v18-members.md`); the library's archive crate would own it in production.
 
 use std::fs::File;
 use std::io::Write;
@@ -62,27 +63,47 @@ impl ZipOut {
         })
     }
 
-    /// Appends one complete member (stored) and returns where its data is.
+    /// Continues an interrupted file: everything after `keep` is cut off, and `entries` are the members before it.
+    pub fn resume(path: &std::path::Path, keep: u64, entries: Vec<Entry>) -> Res<ZipOut> {
+        let file = std::fs::OpenOptions::new().write(true).open(path)?;
+        file.set_len(keep)?;
+        let mut z = ZipOut {
+            file,
+            pos: keep,
+            entries,
+        };
+        use std::io::Seek;
+        z.file.seek(std::io::SeekFrom::Start(keep))?;
+        z.pos = keep;
+        Ok(z)
+    }
+
+    /// Appends one complete member (stored) and returns where its data is. A member under 4 GiB has its sizes in the local
+    /// header itself; a larger one in a ZIP64 extra field. `mimetype` goes first with no extra field, so it is at byte 38.
     pub fn add(&mut self, name: &str, data: &[u8]) -> Res<Entry> {
         let crc = crc32fast::hash(data);
         let size = data.len() as u64;
+        let big = size >= u32::MAX as u64;
         let mut h = Vec::with_capacity(50 + name.len());
         h.extend(LOCAL.to_le_bytes());
-        h.extend(45u16.to_le_bytes());
+        h.extend(if big { 45u16 } else { 20u16 }.to_le_bytes());
         h.extend(UTF8.to_le_bytes());
         h.extend(0u16.to_le_bytes()); // stored
         h.extend(0u16.to_le_bytes());
         h.extend(DOS_DATE.to_le_bytes());
         h.extend(crc.to_le_bytes());
-        h.extend(u32::MAX.to_le_bytes());
-        h.extend(u32::MAX.to_le_bytes());
+        let s32 = if big { u32::MAX } else { size as u32 };
+        h.extend(s32.to_le_bytes());
+        h.extend(s32.to_le_bytes());
         h.extend((name.len() as u16).to_le_bytes());
-        h.extend(20u16.to_le_bytes());
+        h.extend(if big { 20u16 } else { 0u16 }.to_le_bytes());
         h.extend(name.as_bytes());
-        h.extend(1u16.to_le_bytes()); // ZIP64 extra field
-        h.extend(16u16.to_le_bytes());
-        h.extend(size.to_le_bytes());
-        h.extend(size.to_le_bytes());
+        if big {
+            h.extend(1u16.to_le_bytes());
+            h.extend(16u16.to_le_bytes());
+            h.extend(size.to_le_bytes());
+            h.extend(size.to_le_bytes());
+        }
         self.file.write_all(&h)?;
         self.file.write_all(data)?;
         let e = Entry {
@@ -95,6 +116,15 @@ impl ZipOut {
         self.pos = e.data_offset + size;
         self.entries.push(e.clone());
         Ok(e)
+    }
+
+    /// Makes what was written so far durable: `sync` is an fsync; otherwise the bytes are only handed to the operating system.
+    pub fn flush(&mut self, sync: bool) -> Res<()> {
+        self.file.flush()?;
+        if sync {
+            self.file.sync_data()?;
+        }
+        Ok(())
     }
 
     /// Writes the central directory and the end records: from here on any ZIP tool reads the file.
@@ -173,7 +203,7 @@ pub fn read_directory(file: &File) -> Res<Vec<Entry>> {
     let mut tail = [0u8; 42];
     read_at(file, len - 42, &mut tail)?;
     if u32_at(&tail, 20) != EOCD || u32_at(&tail, 0) != LOCATOR {
-        return Err("not a ZIP64 archive written by this tool".into());
+        return Err("not a finished ZIP64 archive written by this tool".into());
     }
     let eocd64_offset = u64_at(&tail, 8);
     let mut e64 = [0u8; 56];
@@ -221,4 +251,41 @@ pub fn data_offset(file: &File, header_offset: u64) -> Res<u64> {
         return Err("no local header".into());
     }
     Ok(header_offset + 30 + u16_at(&h, 26) as u64 + u16_at(&h, 28) as u64)
+}
+
+/// The next complete member of a growing archive, starting at the local header at `at`: `None` if the file does not yet hold
+/// a whole member there (the writer is still writing it, or a crash tore it), or if the central directory begins there.
+pub fn next_member(file: &File, at: u64, len: u64) -> Res<Option<Entry>> {
+    if at + 30 > len {
+        return Ok(None);
+    }
+    let mut h = [0u8; 30];
+    read_at(file, at, &mut h)?;
+    if u32_at(&h, 0) != LOCAL {
+        return Ok(None);
+    }
+    let crc = u32_at(&h, 14);
+    let name_len = u16_at(&h, 26) as u64;
+    let extra_len = u16_at(&h, 28) as u64;
+    if at + 30 + name_len + extra_len > len {
+        return Ok(None);
+    }
+    let mut ne = vec![0u8; (name_len + extra_len) as usize];
+    read_at(file, at + 30, &mut ne)?;
+    let name = String::from_utf8_lossy(&ne[..name_len as usize]).into_owned();
+    let mut size = u32_at(&h, 22) as u64;
+    if size == u32::MAX as u64 && extra_len >= 20 {
+        size = u64_at(&ne, name_len as usize + 4);
+    }
+    let data_offset = at + 30 + name_len + extra_len;
+    if data_offset + size > len {
+        return Ok(None);
+    }
+    Ok(Some(Entry {
+        name,
+        crc,
+        size,
+        header_offset: at,
+        data_offset,
+    }))
 }
