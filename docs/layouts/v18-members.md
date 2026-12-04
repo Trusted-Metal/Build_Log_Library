@@ -65,7 +65,7 @@ build.lbl
 ├── build/lasers/laser_1/layer_00002.parquet         ┐
 ├── ...                                              ┘ layer 2, and so on
 │
-├── build/sensors/by_sensor.parquet                  every sensor record again, by sensor then time, written at a clean end from the chunks (section 5)
+├── build/sensors/by_sensor.parquet                  every sensor record again, by sensor then time, written at the end (or recovery) from the chunks (section 5)
 ├── build/end.json                                   how the build ended (section 7)
 ├── build/index.parquet                              every data member, its place, hashes, digests and statistics (section 8)
 ├── images/<camera>/layer_<NNNNN>/<phase>.png        as before; may arrive at any time, including after the end (F4)
@@ -91,7 +91,7 @@ build.lbl
 | `build/lasers/laser_<N>/layer_<LLLLL>.parquet` | as each layer ends | Parquet | One laser's samples in one layer (section 4). |
 | `build/sensors/chunk_<CCCCCC>.parquet` | as records arrive | Parquet | Sensor records in arrival order (section 5). |
 | `build/layers/layer_<LLLLL>.json` | after the layer's members | JSON | The layer record (section 6). |
-| `build/sensors/by_sensor.parquet` | at a clean end | Parquet | Every sensor record, sorted by sensor and time (section 5). Derived from the chunks. |
+| `build/sensors/by_sensor.parquet` | at the end, or at recovery | Parquet | Every sensor record, sorted by sensor and time (section 5). Derived from the chunks. |
 | `build/end.json` | at a clean end | JSON | `Layer_Quantity`, `Build_Complete` (1), the end time, and the build's content root (section 9). **Absent** after a crash. |
 | `build/index.parquet` | at the end (or at recovery) | Parquet | One row per data member (section 8). |
 | `lbl-manifest.json` | last, and again on every append | JSON | As in F41: `lbl_container_version` 2, `machine_config`, `index`, `final`, `expected`, `created_by`, `created_utc`. The `primary` key is gone (there is no single primary member). |
@@ -145,13 +145,14 @@ arrives late simply lands in a later chunk.
 - `Value` stays text: float64 would be 10% smaller (84 against 93 MB of chunks at 3,000 layers), but OPC UA values need not be numbers. **measured**
 
 **The consolidated member.** One sensor over the whole build is the query chunks answer worst: every chunk holds every sensor, so it reads all of them (7.6 s at 3,000 layers; V18 3 to 331 ms).
-So at a **clean end** the writer appends `build/sensors/by_sensor.parquet`: every record of every chunk, sorted by `Sensor`, then `Source_Ts`, then arrival, in row groups of at most 16,384 rows that
+So at the **end of the build** (a clean end, or a recovery) the writer appends `build/sensors/by_sensor.parquet`: every record of every chunk, sorted by `Sensor`, then `Source_Ts`, then arrival, in row groups of at most 16,384 rows that
 never span two sensors, with the same columns and encodings as the chunks. Its row groups' statistics (sensor, time, layer) let any Parquet reader go to one sensor; the library uses it for a query that
 names a sensor and the chunks for a time window or a layer label. Measured: 66 MB (0.8% of an 8 GB build, smaller than the chunks), 9 s at the end of the build, and one sensor over the build in
-1.6 and 178 ms (a 0.1 Hz and a 10 Hz sensor; V18 2.9 and 331 ms). **measured**
+1.6 and 178 ms (a 0.1 Hz and a 10 Hz sensor; V18 2.9 and 331 ms). **decided** (2026-12-04)
 
 - It is **derived**: the chunks stay (they are what was shipped live, and the content digest covers them); its records must equal theirs, which the deep pass checks (section 9).
-- An interrupted build has no consolidated member (recovery does not write it; section 10); the library then reads the chunks.
+- **Recovery writes it too** (section 10), from the chunks of the layers it keeps, so a recovered file answers the same queries as a finished one. **decided** (2026-12-04)
+- A growing file has no consolidated member yet; the library then reads the chunks (their statistics are in the layer records).
 - The writer builds it by merging the chunks in bounded memory (the benchmark sorted 10 million records in memory, about 0.4 GB). **proposed**
 
 ---
@@ -244,7 +245,8 @@ Three checks, all computed by the writer as it writes and recorded in the file:
 
 - A file with no end records was **interrupted or is still being written**; the library does not distinguish them (as before).
 - **Recovery** (`recover_build`, by the writer when it restarts, or by a tool): walk the members; keep everything up to the **last complete layer record**; cut what follows (a member of the layer in
-  progress, or a torn member); then write `index.parquet`, a manifest and the central directory, with **no `end.json`**, so the file reads as a build that did not end. What a crash loses is at most
+  progress, or a torn member); then write the consolidated sensor member (section 5), `index.parquet`, a manifest and the central directory, with **no `end.json`**, so the file reads as a build
+  that did not end. What a crash loses is at most
   the layer in progress and its sensor records. **measured**: 30 random kills of the writer (0.1 to 14.6 s in, 2 to 248 layers) each recovered exactly the layers whose record had been flushed, and
   every recovered file equalled what the writer was given; recovery took 15 ms to 2.6 s.
 - The central service recovers its copy the same way and asks the producer for the members after its last complete layer; the producer resends them from its local file, byte for byte.
@@ -266,8 +268,8 @@ concurrent readers (section 8); recovery (section 10). The Linux re-run is in th
 
 **To decide:** the JSON schema of `build.json`, `lbl-header.json` and the layer record (field by field from `v18.md` sections 4 and 5); whether the index carries each member's Parquet footer (measured:
 with every footer the index is 37 MB at 3,000 layers and a finished file opens in 70 to 120 ms; footers decoded on first use; without them each member's footer is one more small read); the Parquet
-writer settings pinned per library version (so two writers of one version write the same bytes); what replaces `Sensor_Layout` and F29's swappable writer strategy; whether recovery also writes the
-consolidated sensor member; the bounded-memory merge that builds it.
+writer settings pinned per library version (so two writers of one version write the same bytes); what replaces `Sensor_Layout` and F29's swappable writer strategy; the bounded-memory merge that
+builds the consolidated sensor member.
 
 **Superseded when this is accepted:** in `v18.md`, the HDF5 file (section 3), the delta coding (5.4, F33 as a file feature), `Ts_Index` and `Layer_Index` (8), the working file and seal (2, 10); in
 `archive.md`, container version 1 for V18 builds; decisions F30 to F33 (HDF5 filters, chunk cache, flush) as V18 file rules; F16's spool (the local file's immutable members are the resend source).
