@@ -1,0 +1,234 @@
+# V18 build log: per-layer Parquet members (draft)
+
+**Status: draft for review (Phase 0, 2026-12-04).** V18 is **redefined before its release**: the build's data is no longer one HDF5 file inside the archive but **one immutable Parquet member per
+laser per layer**, and sensor records in immutable Parquet chunks, appended to the archive **while the build runs**. When this draft is accepted it replaces sections 2, 3, 5.3, 5.4, 7.2, 8, 10 and 12
+of [`v18.md`](v18.md) and the container rules of [`archive.md`](../archive.md) for V18; the meaning of the data (what a laser sample, a window, a sensor record and a layer label are) does not change and
+stays in `v18.md`.
+
+**Why.** A build can exceed 1 TB with its images. Other systems must read each layer as soon as it is recorded, while the build goes on, and nothing may hold a build in memory to make that possible. A V18
+file as it was is one HDF5 file that cannot be read until it is sealed. Per-layer members that never change once written can be read by any number of readers while the writer appends, need no
+SWMR, and travel byte for byte from the capture to the central service.
+
+**Evidence.** The benchmark in [`tooling/member-bench`](../../tooling/member-bench/README.md) (branch `bench/parquet-layout`), on 3,000 real layers (78.8 GB raw): against V18 as it was (HDF5, delta
+coding), Parquet members are 6% smaller, write 2.5× faster (39× real-time headroom for four lasers at 100 kHz), scan 1.7× faster across the build with a fifth of the reader's memory, end the build in
+0.02 s instead of a seal, and a second process reads each layer about 30 ms (p50) after it ends. Every value matched V18's.
+
+Marks used below: **decided** (by Richard O'Connell, 2026-12-03 or 2026-12-04), **proposed** (this draft; to review), **phase 1** (to be settled by measurement before the spec is final).
+
+Contents: [1. Decisions](#1-decisions) · [2. The archive](#2-the-archive) · [3. Members](#3-members) · [4. Laser members](#4-laser-members) · [5. Sensor chunks](#5-sensor-chunks) ·
+[6. Layer records](#6-layer-records) · [7. The life of a file](#7-the-life-of-a-file) · [8. Reading](#8-reading) · [9. Verification](#9-verification) · [10. Crash and recovery](#10-crash-and-recovery) ·
+[11. Removing images](#11-removing-images) · [12. Open items](#12-open-items)
+
+---
+
+## 1. Decisions
+
+| # | Decision | Status |
+|---|---|---|
+| P1 | V18 is redefined before release; there is no V19. `File_Version` stays 18. The archive layout changes, so `lbl_container_version` becomes **2** and a version 1 reader refuses the file instead of misreading it. | decided |
+| P2 | The build's data is **Parquet**: one member per laser per layer, written as the samples arrive and closed when the layer ends. No HDF5 in the build's data (the machine configuration member is HDF5 because that is its own format). | decided |
+| P3 | **The same format on both sides.** ClearBox Capture writes its local file with the library; the central service writes its copy with the library from the members it receives, byte for byte. | decided |
+| P4 | **The library is the only reader** of a build log, finished or in progress. Storage details may change behind it. | decided |
+| P5 | Sensor (OPC UA) records are a **build-wide, time-ordered stream** (F29 stands), stored as immutable chunks in arrival order; the layer label stays a column where the source gives it. | decided |
+| P6 | Images and the machine configuration are **members of their own**, so they can be extracted with any ZIP tool and images removed to shrink a file (F1, F4 stand). | decided |
+| P7 | Content validation is **at least as strict as today**: every value of every member is covered by the content digest, and every member's bytes by a hash. | decided |
+| P8 | The library's minimum Rust becomes **1.88** (the Parquet crate's). | decided |
+| P9 | A sub-layer live stream is **deferred**; data is available when each layer ends. | decided |
+| P10 | Everything in sections 2 to 11 not marked decided. | proposed |
+
+---
+
+## 2. The archive
+
+An `.lbl` is a **stored ZIP64** (members never compressed by the ZIP; Parquet compresses its own pages). Members are appended in order, **never modified, moved or replaced**. The central directory and end
+records are written when the build ends; until then the file is a **growing archive** that the library reads by walking its members' local headers (section 8).
+
+```text
+build.lbl
+├── mimetype                                         first, stored, no extra field: "application/vnd.lbl+zip", sniffable at byte 38 (as before)
+├── lbl-header.json                                  second: what this file is (section 3), so a growing file identifies itself
+├── machine_configuration/machine_config.h5          the machine configuration ClearBox loaded (F1); found through the header and the manifest
+├── machine_configuration/clearbox_runtime_config.json
+├── build/build.json                                 the build's identity and its lasers (section 3)
+├── build/lasers/laser_<N>/corrections/...           what each laser was calibrated with (section 3)
+│
+├── build/lasers/laser_1/layer_00001.parquet         ┐
+├── build/lasers/laser_2/layer_00001.parquet         │ layer 1: one member per laser that stored samples (section 4)
+├── build/sensors/chunk_000001.parquet               │ sensor records that arrived during layer 1 (section 5)
+├── build/layers/layer_00001.json                    ┘ the layer record: written last, it makes the layer complete (section 6)
+├── build/lasers/laser_1/layer_00002.parquet         ┐
+├── ...                                              ┘ layer 2, and so on
+│
+├── build/end.json                                   how the build ended (section 7)
+├── build/index.parquet                              every data member, its place, hashes, digests and statistics (section 8)
+├── images/<camera>/layer_<NNNNN>/<phase>.png        as before; may arrive at any time, including after the end (F4)
+├── logs/...                                         as before
+└── lbl-manifest.json                                the done state (F41), last; then the central directory and end records
+```
+
+- Layer and chunk numbers in names are zero-padded (five digits for layers, as images already are; six for chunks), so a listing sorts in order. A layer number above 99,999 is written with more digits.
+- **Alignment padding is not needed** (no member is opened by a stock HDF5 library at a fixed offset) and is not written. **proposed**
+- After the end, images and logs are added with the existing `append_members` (F41): new members, a new manifest and a new central directory after the end of the file, nothing moved.
+
+---
+
+## 3. Members
+
+| Member | Written | Format | What it holds |
+|---|---|---|---|
+| `mimetype` | first | text | As before. |
+| `lbl-header.json` | second | JSON | `lbl_container_version` (2), `file_version` (18), `build_id`, `created_utc`, `writer` (library and version), and the names of the machine configuration and build members. A growing file is identified by this, before any manifest exists. |
+| `machine_configuration/...` | at the start | as ClearBox has them | Unchanged from V18 (F1). |
+| `build/build.json` | at the start | JSON | Everything that was a `/Build` attribute in `v18.md` section 4 **except** `Layer_Quantity` and `Build_Complete` (they are only known at the end and go to `end.json`), under the same names; each laser's number, its attributes (`v18.md` 5.1, same names) and the channels it has (section 6 of `v18.md`); the sensors' calibration as far as it is known at the start. |
+| `build/lasers/laser_<N>/corrections/` | at the start | as before | `correction_file` (the `.fc3`, byte for byte; its document attributes in `build.json`), `inverse_correction_data.f64le` (little-endian float64, shape in `build.json`), `Power_Calibration` and its constants in `build.json`. |
+| `build/lasers/laser_<N>/layer_<LLLLL>.parquet` | as each layer ends | Parquet | One laser's samples in one layer (section 4). |
+| `build/sensors/chunk_<CCCCCC>.parquet` | as records arrive | Parquet | Sensor records in arrival order (section 5). |
+| `build/layers/layer_<LLLLL>.json` | after the layer's members | JSON | The layer record (section 6). |
+| `build/end.json` | at a clean end | JSON | `Layer_Quantity`, `Build_Complete` (1), the end time, and the build's content root (section 9). **Absent** after a crash. |
+| `build/index.parquet` | at the end (or at recovery) | Parquet | One row per data member (section 8). |
+| `lbl-manifest.json` | last, and again on every append | JSON | As in F41: `lbl_container_version` 2, `machine_config`, `index`, `final`, `expected`, `created_by`, `created_utc`. The `primary` key is gone (there is no single primary member). |
+
+Names in the JSON members are the names `v18.md` uses for the attributes they replace, so the meaning of every field stays documented in one place. **proposed**
+
+---
+
+## 4. Laser members
+
+`build/lasers/laser_<N>/layer_<LLLLL>.parquet` holds every stored sample of laser `N` in layer `L`, one row per sample period, in order. A laser that stored no samples in a layer has **no member**
+for it (as it had no window in `v18.md` 5.3).
+
+| Column | Parquet type | Meaning (as `v18.md` 5.3) | Encoding |
+|---|---|---|---|
+| `Actual_X`, `Actual_Y`, `Actual_Z` | INT32 | measured position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
+| `Commanded_X`, `Commanded_Y`, `Commanded_Z` | INT32 | commanded position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
+| `Power` | FLOAT | volts | `PLAIN` (a byte-stream split, like HDF5's shuffle, nearly doubles real power) |
+| `State` | INT32, logical UINT_8 | 0 off, 1 on | dictionary |
+
+- **One row group** per member; **data pages of at most 10,000 rows** (0.1 s at 100 kHz), the random-access unit, as V18's HDF5 chunks were. **zstd level 3.** The page **offset index** is written, so a
+  reader can read a range of samples without the rest of the layer.
+- Statistics: min and max per column for the member; **page-level statistics** (the column index) and **page checksums** are **phase 1** (their cost in size and read speed is to be measured).
+- The footer's key-value metadata carries `lbl.file_version` (18), `lbl.build_id`, `lbl.layer`, `lbl.laser`, so a member extracted from the archive still says what it is.
+- **Our delta coding (F33) is not used**: Parquet's own delta encoding is as small on real data and faster (benchmark, 600-layer variants), and an extracted member then holds plain positions any Parquet
+  tool reads. F33's attributes do not exist in this format.
+- A sample's time is still `Start_Laser_Time + index × Sample_Period` (`v18.md` 5.3, F39); the bookends are in the layer record.
+
+---
+
+## 5. Sensor chunks
+
+`build/sensors/chunk_<CCCCCC>.parquet` holds sensor records **in the order they arrived**, across all sensors. A chunk is closed when the layer that is being captured ends, or when it reaches a size or
+age limit during a long layer (**phase 1**: proposed 65,536 records or 10 s), and is never changed. A record that arrives late simply lands in a later chunk.
+
+| Column | Parquet type | Meaning (as `v18.md` 7.2) |
+|---|---|---|
+| `Sensor` | BYTE_ARRAY (UTF-8), dictionary | the flat sensor name |
+| `Source_Ts` | INT64, logical UINT_64 | nanoseconds since the epoch, PLC clock |
+| `Value` | BYTE_ARRAY (UTF-8) | the value as text, as before |
+| `Layer_Id` | INT32, logical UINT_32 | the layer ClearBox was capturing when the record arrived (F39); 0 before the build |
+
+- Within a chunk the rows are sorted by `Sensor`, then `Source_Ts`, then arrival, so a sensor's records are contiguous and its pages compress and prune well. **proposed**
+- Each chunk's min and max of `Source_Ts` and `Layer_Id` are in its footer and in the index, so a time window or a layer's records are found by skipping chunks that cannot hold them.
+- `Ts_Index` and `Layer_Index` (`v18.md` 8) are replaced by these statistics and the index; the **layer-from-timestamps query** that F29 made its condition is re-measured on this layout in phase 1.
+
+---
+
+## 6. Layer records
+
+`build/layers/layer_<LLLLL>.json` is written **after** every member of the layer, and is what makes the layer **complete**: a reader reads a layer only once its record exists, so it never meets a member
+that is still being written.
+
+```json
+{
+  "layer": 125,
+  "lasers": [
+    { "laser": 1, "member": "build/lasers/laser_1/layer_00125.parquet", "offset": 1844674, "size": 2716532, "sha256": "…",
+      "rows": 412233, "start_laser_time": 1795000000123456, "end_laser_time": 1795000004245786,
+      "leaves": { "Actual_X": "…", "Actual_Y": "…", "Commanded_X": "…", "Commanded_Y": "…", "Power": "…", "State": "…" },
+      "on_rows": 301877, "bbox": { "Actual_X": [-64688, -21852], "Actual_Y": [ … ] } }
+  ],
+  "sensor_chunks": [ { "member": "build/sensors/chunk_000431.parquet", "offset": 9921133, "size": 18321, "sha256": "…",
+                       "rows": 1204, "leaf": "…", "source_ts": [ … ], "layer_id": [124, 125] } ],
+  "attachments": [ ]
+}
+```
+
+- `offset` is where the member's **data** starts, so a reader goes straight to it without reading the local header.
+- `leaves` are the content digest's leaves (section 9) for that member, computed by the writer as it wrote.
+- `on_rows` and `bbox` are a summary for filtering whole layers without opening them (which layers a laser fired in, which layers touch a region). **proposed**
+- `attachments` lists members of other kinds that were completed in the same interval (a log segment, later images), with their hashes.
+
+---
+
+## 7. The life of a file
+
+1. **Start.** The writer creates the file exclusively, writes `mimetype`, `lbl-header.json`, the machine configuration, `build/build.json` and the corrections, and flushes.
+2. **Each layer.** Each laser's samples are written into its open Parquet member chunk by chunk as they arrive (in memory, compressed); sensor records are buffered for the current chunk. When the layer
+   ends, the writer closes and appends each laser's member, closes and appends the sensor chunk, appends the layer record, and **flushes**. Whether that flush is also an `fsync`, and at what cadence, is
+   **phase 1** (the kill tests decide what an interruption may lose; the target is at most the layer in progress).
+3. **Live.** At any moment the file is a valid prefix: complete members, each layer either complete (its record exists) or in progress (no record yet).
+4. **End.** The writer appends `build/end.json` (`Build_Complete` 1, `Layer_Quantity`, the content root), `build/index.parquet` and `lbl-manifest.json` (not `final` while images or logs are expected),
+   then the central directory and end records. From here a ZIP tool lists and extracts the file. There is **no seal pass**: nothing is read back or rewritten (V18's seal read the whole HDF5 data for its
+   CRC).
+5. **After the end.** Images and logs are appended with `append_members`; the last append sets `final` (F41).
+
+---
+
+## 8. Reading
+
+- **A finished file** is opened from its central directory and `build/index.parquet`, which gives every data member's offset, size, hashes, digests and statistics; no member is touched until it is read.
+- **A growing file** has no central directory yet. The library walks the local headers from the start (or from the last place it knew), reads each layer record it meets, and exposes the complete
+  layers; `refresh` continues from where it stopped. A live source and a finished source return the same model types, so a consumer's code does not change when the build ends.
+- **Filters.** A request names layers, lasers, channels and a range of samples or a time window (the library's existing `ColumnRequest` shape). Lasers and layers select members (nothing else is read);
+  channels select column chunks; a sample range or time window selects pages through the offset index; statistics skip members, chunks or pages that cannot match.
+- **Sharing.** A reader opens the file for shared read while the writer appends. The library's file guard (which today excludes writers on Windows) gains a live mode for this; the measurement of
+  concurrent readers on Windows and Linux is **phase 1**.
+
+---
+
+## 9. Verification
+
+Two independent checks, both computed by the writer as it writes and recorded in the file:
+
+| Check | Covers | Recorded in | Proves |
+|---|---|---|---|
+| **Member hash** | every member's bytes: SHA-256 (and the ZIP's CRC-32) | layer records, `index.parquet` | the bytes of a member are the bytes that were written; on the wire, the central copy's member equals the capture's |
+| **Content digest** | every value: the digest of the live-feed contract (v0), with OPC UA leaves per **chunk** instead of per layer (below) | layer records (`leaves`), `end.json` (root) | the values are the values that were captured, whatever the bytes |
+
+- **OPC UA leaves per chunk.** A chunk never changes, so its leaf never changes; a late record lands in a later chunk instead of re-sealing a layer (F23's re-seal is not needed). The leaf is the set
+  digest of the contract (order-insensitive). This amends digest v0 in place (nothing has shipped). **proposed**
+- **Attachments** (the machine configuration, logs, images) get the leaf reserved for them: the SHA-256 of the member's bytes, keyed by its name (F13, F24).
+- **Done** (F41, unchanged in principle): `Build_Complete` is 1 in `end.json`, the manifest is `final`, and a deep pass re-reads every member, matches every hash, **recomputes every content leaf from the
+  decoded values**, recomputes the root and matches `end.json`'s, and finds every expected member present or recorded as skipped. Only then is a local copy deleted.
+- Parquet page checksums (phase 1) would add a per-page check on every read, as HDF5's Fletcher-32 did.
+
+---
+
+## 10. Crash and recovery
+
+- A file with no end records was **interrupted or is still being written**; the library does not distinguish them (as before).
+- **Recovery** (`recover_build`, by the writer when it restarts, or by a tool): walk the members; keep everything up to the **last complete layer record**; cut what follows (a member of the layer in
+  progress, or a torn member); then write `index.parquet`, a manifest and the central directory, with **no `end.json`**, so the file reads as a build that did not end. What a crash loses is at most
+  the layer in progress and its sensor records (**phase 1** kill tests confirm it).
+- The central service recovers its copy the same way and asks the producer for the members after its last complete layer; the producer resends them from its local file, byte for byte.
+
+---
+
+## 11. Removing images
+
+A **derived** file without images (for transport) is made by copying every member except `images/` into a new archive. Its manifest records `images/` as **skipped**, with the reason and the original
+file's content root, so the derived file says what it is and can still be verified for everything it holds. **proposed**
+
+---
+
+## 12. Open items
+
+**Phase 1 measurements** (before this spec is final): the Linux container re-run; page statistics and page checksums (size, read speed); range reads through the offset index; sensor chunks
+(size against V18's build-wide sensors, time-window and layer-from-timestamps queries, string values, late records, the chunk limits); kill tests of the growing archive (what a crash loses, the flush
+and `fsync` cadence); concurrent readers on Windows and Linux.
+
+**To decide:** the JSON schema of `build.json`, `lbl-header.json` and the layer record (field by field from `v18.md` sections 4 and 5); whether the index carries each member's Parquet footer (the
+benchmark decoded every footer at open: 122 ms and 146 MB for 12,000 members; decoding on first use avoids it); the Parquet writer settings pinned per library version (so two writers of one version
+write the same bytes); what replaces `Sensor_Layout` and F29's swappable writer strategy.
+
+**Superseded when this is accepted:** in `v18.md`, the HDF5 file (section 3), the delta coding (5.4, F33 as a file feature), `Ts_Index` and `Layer_Index` (8), the working file and seal (2, 10); in
+`archive.md`, container version 1 for V18 builds; decisions F30 to F33 (HDF5 filters, chunk cache, flush) as V18 file rules; F16's spool (the local file's immutable members are the resend source).
