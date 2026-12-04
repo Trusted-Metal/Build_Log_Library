@@ -1,6 +1,6 @@
 # V18 build log: per-layer Parquet members (draft)
 
-**Status: draft for review (Phase 0, 2026-12-04).** V18 is **redefined before its release**: the build's data is no longer one HDF5 file inside the archive but **one immutable Parquet member per
+**Status: draft for review (Phase 0 and Phase 1, 2026-12-04).** V18 is **redefined before its release**: the build's data is no longer one HDF5 file inside the archive but **one immutable Parquet member per
 laser per layer**, and sensor records in immutable Parquet chunks, appended to the archive **while the build runs**. When this draft is accepted it replaces sections 2, 3, 5.3, 5.4, 7.2, 8, 10 and 12
 of [`v18.md`](v18.md) and the container rules of [`archive.md`](../archive.md) for V18; the meaning of the data (what a laser sample, a window, a sensor record and a layer label are) does not change and
 stays in `v18.md`.
@@ -13,7 +13,13 @@ SWMR, and travel byte for byte from the capture to the central service.
 coding), Parquet members are 6% smaller, write 2.5× faster (39× real-time headroom for four lasers at 100 kHz), scan 1.7× faster across the build with a fifth of the reader's memory, end the build in
 0.02 s instead of a seal, and a second process reads each layer about 30 ms (p50) after it ends. Every value matched V18's.
 
-Marks used below: **decided** (by Richard O'Connell, 2026-12-03 or 2026-12-04), **proposed** (this draft; to review), **phase 1** (to be settled by measurement before the spec is final).
+**Phase 1** (same README, section "Phase 1"), with this spec's archive, 35 OPC UA sensors (10 million records at 3,000 layers), crash recovery, live readers and Linux:
+the members stay 5% smaller and write at 2.4× V18's headroom with OPC UA in the file; reading whole column chunks with a CRC-32 check scans at 3.7× V18's speed; 30 random kills each recovered
+exactly to the last complete layer; 16 live readers each had a layer's data 0.26 s (p50) after it ended without the writer losing real time; and every sensor query is as fast as V18's or faster
+once the sensor records are also consolidated at the end of the build. On Linux (bookworm, libhdf5 1.10.8) every finding held, most by a wider margin (2.2 to 2.5× V18's write headroom, 6.9× its scan
+speed with every column chunk checked, 20 of 20 kills recovered exactly).
+
+Marks used below: **decided** (by Richard O'Connell, 2026-12-03 or 2026-12-04), **proposed** (this draft; to review), **measured** (proposed, and settled by the phase 1 measurements).
 
 Contents: [1. Decisions](#1-decisions) · [2. The archive](#2-the-archive) · [3. Members](#3-members) · [4. Laser members](#4-laser-members) · [5. Sensor chunks](#5-sensor-chunks) ·
 [6. Layer records](#6-layer-records) · [7. The life of a file](#7-the-life-of-a-file) · [8. Reading](#8-reading) · [9. Verification](#9-verification) · [10. Crash and recovery](#10-crash-and-recovery) ·
@@ -59,6 +65,7 @@ build.lbl
 ├── build/lasers/laser_1/layer_00002.parquet         ┐
 ├── ...                                              ┘ layer 2, and so on
 │
+├── build/sensors/by_sensor.parquet                  every sensor record again, by sensor then time, written at a clean end from the chunks (section 5)
 ├── build/end.json                                   how the build ended (section 7)
 ├── build/index.parquet                              every data member, its place, hashes, digests and statistics (section 8)
 ├── images/<camera>/layer_<NNNNN>/<phase>.png        as before; may arrive at any time, including after the end (F4)
@@ -84,6 +91,7 @@ build.lbl
 | `build/lasers/laser_<N>/layer_<LLLLL>.parquet` | as each layer ends | Parquet | One laser's samples in one layer (section 4). |
 | `build/sensors/chunk_<CCCCCC>.parquet` | as records arrive | Parquet | Sensor records in arrival order (section 5). |
 | `build/layers/layer_<LLLLL>.json` | after the layer's members | JSON | The layer record (section 6). |
+| `build/sensors/by_sensor.parquet` | at a clean end | Parquet | Every sensor record, sorted by sensor and time (section 5). Derived from the chunks. |
 | `build/end.json` | at a clean end | JSON | `Layer_Quantity`, `Build_Complete` (1), the end time, and the build's content root (section 9). **Absent** after a crash. |
 | `build/index.parquet` | at the end (or at recovery) | Parquet | One row per data member (section 8). |
 | `lbl-manifest.json` | last, and again on every append | JSON | As in F41: `lbl_container_version` 2, `machine_config`, `index`, `final`, `expected`, `created_by`, `created_utc`. The `primary` key is gone (there is no single primary member). |
@@ -106,7 +114,10 @@ for it (as it had no window in `v18.md` 5.3).
 
 - **One row group** per member; **data pages of at most 10,000 rows** (0.1 s at 100 kHz), the random-access unit, as V18's HDF5 chunks were. **zstd level 3.** The page **offset index** is written, so a
   reader can read a range of samples without the rest of the layer.
-- Statistics: min and max per column for the member; **page-level statistics** (the column index) and **page checksums** are **phase 1** (their cost in size and read speed is to be measured).
+- Statistics: min and max per column for the member, and **page-level statistics** (the column index), so a reader can skip pages by value (power, state, a region). They cost 0.4% of size and no
+  measurable write or read time. **measured**
+- **No Parquet page checksums**: the Rust writer (`parquet` 60) cannot write them. Instead the writer records a **CRC-32 of every column chunk** (its byte range in the member and the CRC) in the layer
+  record and the index (sections 6 and 9). **measured**
 - The footer's key-value metadata carries `lbl.file_version` (18), `lbl.build_id`, `lbl.layer`, `lbl.laser`, so a member extracted from the archive still says what it is.
 - **Our delta coding (F33) is not used**: Parquet's own delta encoding is as small on real data and faster (benchmark, 600-layer variants), and an extracted member then holds plain positions any Parquet
   tool reads. F33's attributes do not exist in this format.
@@ -116,8 +127,9 @@ for it (as it had no window in `v18.md` 5.3).
 
 ## 5. Sensor chunks
 
-`build/sensors/chunk_<CCCCCC>.parquet` holds sensor records **in the order they arrived**, across all sensors. A chunk is closed when the layer that is being captured ends, or when it reaches a size or
-age limit during a long layer (**phase 1**: proposed 65,536 records or 10 s), and is never changed. A record that arrives late simply lands in a later chunk.
+`build/sensors/chunk_<CCCCCC>.parquet` holds sensor records **in the order they arrived**, across all sensors. A chunk is closed when the layer that is being captured ends, or when it reaches
+**65,536 records or 10 s** of arrivals during a long layer (**measured**: with 35 sensors and a 30 s recoat, about four chunks a layer of about 830 records each), and is never changed. A record that
+arrives late simply lands in a later chunk.
 
 | Column | Parquet type | Meaning (as `v18.md` 7.2) |
 |---|---|---|
@@ -128,7 +140,19 @@ age limit during a long layer (**phase 1**: proposed 65,536 records or 10 s), an
 
 - Within a chunk the rows are sorted by `Sensor`, then `Source_Ts`, then arrival, so a sensor's records are contiguous and its pages compress and prune well. **proposed**
 - Each chunk's min and max of `Source_Ts` and `Layer_Id` are in its footer and in the index, so a time window or a layer's records are found by skipping chunks that cannot hold them.
-- `Ts_Index` and `Layer_Index` (`v18.md` 8) are replaced by these statistics and the index; the **layer-from-timestamps query** that F29 made its condition is re-measured on this layout in phase 1.
+- `Ts_Index` and `Layer_Index` (`v18.md` 8) are replaced by these statistics and the index. Measured at 3,000 layers (10 million records): a time window over all sensors of 1 s, 1 min and 1 h
+  reads in 0.2, 2 and about 150 ms (V18: 9–13, 11–15 and 121–141 ms); the records labelled with one layer in about 1 ms (V18: 13–18 ms). **measured**
+- `Value` stays text: float64 would be 10% smaller (84 against 93 MB of chunks at 3,000 layers), but OPC UA values need not be numbers. **measured**
+
+**The consolidated member.** One sensor over the whole build is the query chunks answer worst: every chunk holds every sensor, so it reads all of them (7.6 s at 3,000 layers; V18 3 to 331 ms).
+So at a **clean end** the writer appends `build/sensors/by_sensor.parquet`: every record of every chunk, sorted by `Sensor`, then `Source_Ts`, then arrival, in row groups of at most 16,384 rows that
+never span two sensors, with the same columns and encodings as the chunks. Its row groups' statistics (sensor, time, layer) let any Parquet reader go to one sensor; the library uses it for a query that
+names a sensor and the chunks for a time window or a layer label. Measured: 66 MB (0.8% of an 8 GB build, smaller than the chunks), 9 s at the end of the build, and one sensor over the build in
+1.6 and 178 ms (a 0.1 Hz and a 10 Hz sensor; V18 2.9 and 331 ms). **measured**
+
+- It is **derived**: the chunks stay (they are what was shipped live, and the content digest covers them); its records must equal theirs, which the deep pass checks (section 9).
+- An interrupted build has no consolidated member (recovery does not write it; section 10); the library then reads the chunks.
+- The writer builds it by merging the chunks in bounded memory (the benchmark sorted 10 million records in memory, about 0.4 GB). **proposed**
 
 ---
 
@@ -140,19 +164,23 @@ that is still being written.
 ```json
 {
   "layer": 125,
+  "ended_utc": 1795000004250112,
   "lasers": [
     { "laser": 1, "member": "build/lasers/laser_1/layer_00125.parquet", "offset": 1844674, "size": 2716532, "sha256": "…",
+      "crcs": [ { "col": 0, "start": 4, "len": 401233, "crc": 2864512230 }, … ],
       "rows": 412233, "start_laser_time": 1795000000123456, "end_laser_time": 1795000004245786,
       "leaves": { "Actual_X": "…", "Actual_Y": "…", "Commanded_X": "…", "Commanded_Y": "…", "Power": "…", "State": "…" },
       "on_rows": 301877, "bbox": { "Actual_X": [-64688, -21852], "Actual_Y": [ … ] } }
   ],
-  "sensor_chunks": [ { "member": "build/sensors/chunk_000431.parquet", "offset": 9921133, "size": 18321, "sha256": "…",
+  "sensor_chunks": [ { "member": "build/sensors/chunk_000431.parquet", "offset": 9921133, "size": 18321, "sha256": "…", "crcs": [ … ],
                        "rows": 1204, "leaf": "…", "source_ts": [ … ], "layer_id": [124, 125] } ],
   "attachments": [ ]
 }
 ```
 
 - `offset` is where the member's **data** starts, so a reader goes straight to it without reading the local header.
+- `crcs` is the CRC-32 of each column chunk of the member (its column, where it starts in the member and how long it is), so a reader checks every column chunk it reads (section 9). **measured**
+- `ended_utc` is when the layer ended (microseconds since the epoch), for a live reader's latency and for the central service. **proposed**
 - `leaves` are the content digest's leaves (section 9) for that member, computed by the writer as it wrote.
 - `on_rows` and `bbox` are a summary for filtering whole layers without opening them (which layers a laser fired in, which layers touch a region). **proposed**
 - `attachments` lists members of other kinds that were completed in the same interval (a log segment, later images), with their hashes.
@@ -163,10 +191,11 @@ that is still being written.
 
 1. **Start.** The writer creates the file exclusively, writes `mimetype`, `lbl-header.json`, the machine configuration, `build/build.json` and the corrections, and flushes.
 2. **Each layer.** Each laser's samples are written into its open Parquet member chunk by chunk as they arrive (in memory, compressed); sensor records are buffered for the current chunk. When the layer
-   ends, the writer closes and appends each laser's member, closes and appends the sensor chunk, appends the layer record, and **flushes**. Whether that flush is also an `fsync`, and at what cadence, is
-   **phase 1** (the kill tests decide what an interruption may lose; the target is at most the layer in progress).
+   ends, the writer closes and appends each laser's member, closes and appends the sensor chunk, appends the layer record, and **flushes with an `fsync`**. Measured: the fsync costs 1.5 to 3 ms (p50)
+   and at most 13 ms a layer, about 5% of the writer's 36× headroom; it is what makes a layer survive a power cut (a process kill loses nothing the operating system was handed). **measured**
 3. **Live.** At any moment the file is a valid prefix: complete members, each layer either complete (its record exists) or in progress (no record yet).
-4. **End.** The writer appends `build/end.json` (`Build_Complete` 1, `Layer_Quantity`, the content root), `build/index.parquet` and `lbl-manifest.json` (not `final` while images or logs are expected),
+4. **End.** The writer appends `build/sensors/by_sensor.parquet` (section 5), `build/end.json` (`Build_Complete` 1, `Layer_Quantity`, the content root), `build/index.parquet` and
+   `lbl-manifest.json` (not `final` while images or logs are expected),
    then the central directory and end records. From here a ZIP tool lists and extracts the file. There is **no seal pass**: nothing is read back or rewritten (V18's seal read the whole HDF5 data for its
    CRC).
 5. **After the end.** Images and logs are appended with `append_members`; the last append sets `final` (F41).
@@ -180,26 +209,34 @@ that is still being written.
   layers; `refresh` continues from where it stopped. A live source and a finished source return the same model types, so a consumer's code does not change when the build ends.
 - **Filters.** A request names layers, lasers, channels and a range of samples or a time window (the library's existing `ColumnRequest` shape). Lasers and layers select members (nothing else is read);
   channels select column chunks; a sample range or time window selects pages through the offset index; statistics skip members, chunks or pages that cannot match.
-- **Sharing.** A reader opens the file for shared read while the writer appends. The library's file guard (which today excludes writers on Windows) gains a live mode for this; the measurement of
-  concurrent readers on Windows and Linux is **phase 1**.
+- **Column chunks are read whole and checked.** For each member it reads, the library reads every column chunk it needs in one request, checks its CRC-32 (section 6) and decodes it from memory.
+  Measured: twice the speed of Parquet's own page-by-page reads (1,347 against 612 MB/s across the build; V18 366 MB/s), and the check costs nothing measurable. A sample range reads only its pages and
+  is not checked, unless the caller asks for the check (which reads its whole column chunks). **measured**
+- **Sensor queries.** A query that names a sensor (or wants every record) reads the consolidated member when there is one; a time window or a layer label reads the chunks, skipping them by the
+  index's statistics. A finished file without its index (or a growing one) has the chunks' statistics in the layer records. **measured**
+- **Sharing.** A reader opens the file for shared read while the writer appends. The library's file guard (which today excludes writers on Windows) gains a live mode for this. Measured on Windows:
+  16 readers, each reading and checking every layer as its record appeared, had the layer 0.26 s (p50; 0.66 s p99) after it ended and saw its record within 25 ms; the writer kept real time (worst lag
+  53 ms). **measured** (Linux: the benchmark README.)
 
 ---
 
 ## 9. Verification
 
-Two independent checks, both computed by the writer as it writes and recorded in the file:
+Three checks, all computed by the writer as it writes and recorded in the file:
 
 | Check | Covers | Recorded in | Proves |
 |---|---|---|---|
 | **Member hash** | every member's bytes: SHA-256 (and the ZIP's CRC-32) | layer records, `index.parquet` | the bytes of a member are the bytes that were written; on the wire, the central copy's member equals the capture's |
+| **Column-chunk CRC** | every column chunk of every Parquet member: CRC-32 of its bytes | layer records, `index.parquet` | what a reader decodes is what was written, checked on every read at no measurable cost (in place of Parquet page checksums, which the Rust writer cannot write) |
 | **Content digest** | every value: the digest of the live-feed contract (v0), with OPC UA leaves per **chunk** instead of per layer (below) | layer records (`leaves`), `end.json` (root) | the values are the values that were captured, whatever the bytes |
 
 - **OPC UA leaves per chunk.** A chunk never changes, so its leaf never changes; a late record lands in a later chunk instead of re-sealing a layer (F23's re-seal is not needed). The leaf is the set
   digest of the contract (order-insensitive). This amends digest v0 in place (nothing has shipped). **proposed**
 - **Attachments** (the machine configuration, logs, images) get the leaf reserved for them: the SHA-256 of the member's bytes, keyed by its name (F13, F24).
 - **Done** (F41, unchanged in principle): `Build_Complete` is 1 in `end.json`, the manifest is `final`, and a deep pass re-reads every member, matches every hash, **recomputes every content leaf from the
-  decoded values**, recomputes the root and matches `end.json`'s, and finds every expected member present or recorded as skipped. Only then is a local copy deleted.
-- Parquet page checksums (phase 1) would add a per-page check on every read, as HDF5's Fletcher-32 did.
+  decoded values**, recomputes the root and matches `end.json`'s, finds every expected member present or recorded as skipped, and finds the consolidated sensor member's records equal to the
+  chunks'. Only then is a local copy deleted.
+- The SHA-256 of every member costs about 7 s over an 8 GB build (p99 2 ms a member), inside the writer's layer end. **measured**
 
 ---
 
@@ -208,7 +245,8 @@ Two independent checks, both computed by the writer as it writes and recorded in
 - A file with no end records was **interrupted or is still being written**; the library does not distinguish them (as before).
 - **Recovery** (`recover_build`, by the writer when it restarts, or by a tool): walk the members; keep everything up to the **last complete layer record**; cut what follows (a member of the layer in
   progress, or a torn member); then write `index.parquet`, a manifest and the central directory, with **no `end.json`**, so the file reads as a build that did not end. What a crash loses is at most
-  the layer in progress and its sensor records (**phase 1** kill tests confirm it).
+  the layer in progress and its sensor records. **measured**: 30 random kills of the writer (0.1 to 14.6 s in, 2 to 248 layers) each recovered exactly the layers whose record had been flushed, and
+  every recovered file equalled what the writer was given; recovery took 15 ms to 2.6 s.
 - The central service recovers its copy the same way and asks the producer for the members after its last complete layer; the producer resends them from its local file, byte for byte.
 
 ---
@@ -222,13 +260,14 @@ file's content root, so the derived file says what it is and can still be verifi
 
 ## 12. Open items
 
-**Phase 1 measurements** (before this spec is final): the Linux container re-run; page statistics and page checksums (size, read speed); range reads through the offset index; sensor chunks
-(size against V18's build-wide sensors, time-window and layer-from-timestamps queries, string values, late records, the chunk limits); kill tests of the growing archive (what a crash loses, the flush
-and `fsync` cadence); concurrent readers on Windows and Linux.
+**Phase 1 measurements: done** (2026-12-04; [`tooling/member-bench`](../../tooling/member-bench/README.md), section "Phase 1"). They settled: page statistics on and page checksums replaced by
+column-chunk CRCs (section 4); the sensor chunk limits, text values and the consolidated member (section 5); fsync at every layer end (section 7); whole column chunk reads, sensor query routing and
+concurrent readers (section 8); recovery (section 10). The Linux re-run is in the same README.
 
-**To decide:** the JSON schema of `build.json`, `lbl-header.json` and the layer record (field by field from `v18.md` sections 4 and 5); whether the index carries each member's Parquet footer (the
-benchmark decoded every footer at open: 122 ms and 146 MB for 12,000 members; decoding on first use avoids it); the Parquet writer settings pinned per library version (so two writers of one version
-write the same bytes); what replaces `Sensor_Layout` and F29's swappable writer strategy.
+**To decide:** the JSON schema of `build.json`, `lbl-header.json` and the layer record (field by field from `v18.md` sections 4 and 5); whether the index carries each member's Parquet footer (measured:
+with every footer the index is 37 MB at 3,000 layers and a finished file opens in 70 to 120 ms; footers decoded on first use; without them each member's footer is one more small read); the Parquet
+writer settings pinned per library version (so two writers of one version write the same bytes); what replaces `Sensor_Layout` and F29's swappable writer strategy; whether recovery also writes the
+consolidated sensor member; the bounded-memory merge that builds it.
 
 **Superseded when this is accepted:** in `v18.md`, the HDF5 file (section 3), the delta coding (5.4, F33 as a file feature), `Ts_Index` and `Layer_Index` (8), the working file and seal (2, 10); in
 `archive.md`, container version 1 for V18 builds; decisions F30 to F33 (HDF5 filters, chunk cache, flush) as V18 file rules; F16's spool (the local file's immutable members are the resend source).
