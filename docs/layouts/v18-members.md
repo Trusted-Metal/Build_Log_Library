@@ -206,6 +206,14 @@ that is still being written.
 ## 8. Reading
 
 - **A finished file** is opened from its central directory and `build/index.parquet`, which gives every data member's offset, size, hashes, digests and statistics; no member is touched until it is read.
+- **The index.** One row per data member (laser member, sensor chunk, consolidated sensor member): kind, layer, laser, chunk, name, offset, size, rows, SHA-256, column-chunk CRCs, the chunk's time and
+  layer range, and **the member's Parquet footer**, so a member's first read is one request for its column chunks. **decided** (2026-12-04). It holds nothing that is not also in the layer records,
+  the members and the central directory; it gathers them into one read. Measured at 3,000 layers: 37 MB (0.45% of the file, about 3 KB a member, of which the footers are about 30 MB); a finished file
+  opens in 70 to 120 ms (Windows) or 22 to 25 ms (Linux); footers are decoded on a member's first use, not at open. Without it, sensor queries cannot skip chunks (2.7 s against 0.2 to 1 ms for a 1 s
+  window). It is derived, so the deep pass checks it against the layer records and the members (section 9); if they disagree, the file is damaged and the members are the truth.
+- **Offsets are hints.** An offset in the index or a layer record is where the member was in the file that wrote it. A copy with members removed (section 11), or one whose members were appended in
+  another order, has other offsets. Before using an offset the reader checks that the local header just before it names the expected member (one small read); if not, it finds the member by name in
+  the central directory, or by walking a growing file. **proposed**
 - **A growing file** has no central directory yet. The library walks the local headers from the start (or from the last place it knew), reads each layer record it meets, and exposes the complete
   layers; `refresh` continues from where it stopped. A live source and a finished source return the same model types, so a consumer's code does not change when the build ends.
 - **Filters.** A request names layers, lasers, channels and a range of samples or a time window (the library's existing `ColumnRequest` shape). Lasers and layers select members (nothing else is read);
@@ -266,8 +274,7 @@ file's content root, so the derived file says what it is and can still be verifi
 column-chunk CRCs (section 4); the sensor chunk limits, text values and the consolidated member (section 5); fsync at every layer end (section 7); whole column chunk reads, sensor query routing and
 concurrent readers (section 8); recovery (section 10). The Linux re-run is in the same README.
 
-**To decide:** the JSON schema of `build.json`, `lbl-header.json` and the layer record (field by field from `v18.md` sections 4 and 5); whether the index carries each member's Parquet footer (measured:
-with every footer the index is 37 MB at 3,000 layers and a finished file opens in 70 to 120 ms; footers decoded on first use; without them each member's footer is one more small read); the Parquet
+**To decide:** the JSON schema of `build.json`, `lbl-header.json` and the layer record (field by field from `v18.md` sections 4 and 5); the Parquet
 writer settings pinned per library version (so two writers of one version write the same bytes); what replaces `Sensor_Layout` and F29's swappable writer strategy; the bounded-memory merge that
 builds the consolidated sensor member.
 
