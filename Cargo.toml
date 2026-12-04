@@ -1,9 +1,13 @@
 [workspace]
-resolver = "2"
+# "3" picks, for each dependency, the newest version that builds on the `rust-version` below, so adding a dependency (the corrector, IP-28 L1) or running `cargo update` cannot lift the lock above the minimum compiler. It changed no version in `Cargo.lock` when it was set (measured 2026-11-24).
+resolver = "3"
 members = ["rust/*"]
+# The vendored corrector (IP-29 D29-22) is a dependency, not a member: its code is the corrector's, held to the hashes beside it, and the workspace's checks (the tests, the lints, the
+# version sync) are about the library's own crates. A path dependency inside the workspace directory would become a member unless it is excluded here.
+exclude = ["vendor/tmscanfieldcorrector"]
 
 [workspace.package]
-version = "0.1.0-rc.10"
+version = "0.1.0-rc.11"
 edition = "2021"
 # The oldest compiler that builds and tests the workspace (measured 2026-10-20 with Rust 1.85.1). The HDF5 binding declares the same number, so it is the floor.
 rust-version = "1.85.1"
@@ -14,12 +18,12 @@ unsafe_code = "deny"
 # The crates of this workspace, by name, so each crate says `build-log-model = { workspace = true }`. The version is there because `cargo package --workspace`
 # (a step of the CI) refuses a path dependency without one; it must equal [workspace.package] version.
 [workspace.dependencies]
-build-log-model = { path = "rust/model", version = "0.1.0-rc.10" }
-build-log-archive = { path = "rust/archive", version = "0.1.0-rc.10" }
-build-log-io = { path = "rust/io", version = "0.1.0-rc.10" }
-build-log-processing = { path = "rust/processing", version = "0.1.0-rc.10" }
-build-log-testkit = { path = "rust/testkit", version = "0.1.0-rc.10" }
-build-log-conformance = { path = "rust/conformance", version = "0.1.0-rc.10" }
+build-log-model = { path = "rust/model", version = "0.1.0-rc.11" }
+build-log-archive = { path = "rust/archive", version = "0.1.0-rc.11" }
+build-log-io = { path = "rust/io", version = "0.1.0-rc.11" }
+build-log-processing = { path = "rust/processing", version = "0.1.0-rc.11" }
+build-log-testkit = { path = "rust/testkit", version = "0.1.0-rc.11" }
+build-log-conformance = { path = "rust/conformance", version = "0.1.0-rc.11" }
 
 # The HDF5 binding, pinned once. `hdf5-metno` 0.12 is the version the consumer apps pin; renamed so the code says `hdf5::`. Its `-sys` crate (0.12.x) comes with it.
 hdf5 = { package = "hdf5-metno", version = "0.12" }

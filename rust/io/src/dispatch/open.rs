@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Opening a file through the registry (IP-04 phase 4D, tasks T04.7 and T04.8, decisions D04-7 to D04-9).
 //!
 //! * **The mount is the primitive** (BL-AR-09). [`open_at`] takes the group that holds the library's data, wherever it is and whatever it is called; it reads

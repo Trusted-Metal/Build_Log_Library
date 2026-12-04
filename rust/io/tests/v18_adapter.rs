@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The V18 adapter, written and read back: a build written by the V18 writer into a working file, sealed into an `.lbl` archive and opened through the registry, with every
 //! value compared to what was written. **The writer and the reader are both ours**, so this checks that they agree and that the laser data survives the delta coding, the sensors
 //! survive the sort, and a record's label (not its time) decides which layer it belongs to. What the file holds is checked with a stock HDF5 open, so that the layout is the one

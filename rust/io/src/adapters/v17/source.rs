@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The source of a V17 build: its metadata, and its samples (IP-13 decision D13-8, and phase 13L).
 //!
 //! **The metadata and the samples are the toolkit's source** ([`crate::toolkit::source::SampleSource`], IP-12 phase 12A), which holds the metadata that the reader built, the locator that

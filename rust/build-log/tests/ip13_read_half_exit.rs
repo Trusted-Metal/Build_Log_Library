@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The exit checklist of IP-13, the V17 adapter's read half (phase 13M, task T13.15; the criteria of section 7 of the plan).
 //!
 //! * **What can be read off the code is read off it**: each criterion lists the tests that hold it, by name and by file, and the checklist fails if one is not there (a test that was renamed or

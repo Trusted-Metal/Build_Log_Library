@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Reading a V17 build into the Model (IP-13). Phase 13B reads the **build level**: the identity, the declared layer count and the build's layer thickness.
 //! Phase 13C adds the **layers** ([`super::layers`]) and phase 13D the **lasers** ([`super::lasers`], read with each layer). Everything else on the mount, and
 //! the groups beside it, is kept in `extra`, never dropped (decisions D13-3 and D13-19).

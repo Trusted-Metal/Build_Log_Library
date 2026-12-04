@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The two reports of a source, held to the expectation of a miniature (IP-07 phases 7C and 7D, tasks T07.3 and T07.4; decisions D07-4 and D07-5).
 //!
 //! An expectation file carries, besides what the CDM must show, the **findings** that the metadata of the miniature must give (`validation`: the code, the severity and the layer, laser and

@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The fingerprints of frames and the check of a column source against them (IP-06 phase 6G, task T06.7, decision D06-13).
 //!
 //! The expectation file of the one miniature that holds camera images carries a fingerprint for every frame. The check is proved here on a source made of synthetic frames (not square, and not

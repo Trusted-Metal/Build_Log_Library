@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The isolation guards of the adapters (IP-04 phase 4E, task T04.9, decision D04-11; requirements BL-VA-05, BL-VA-06 and BL-TV-02).
 //!
 //! * `adapter_does_not_reference_other_versions`: each folder of `src/adapters/` is one version, and none of its code (comments and strings stripped) names another

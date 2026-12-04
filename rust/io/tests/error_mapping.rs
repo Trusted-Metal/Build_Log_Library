@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The mapping of the binding's errors into the library's (IP-03 phase 3G, task T03.9, decision D03-8, Appendix A of the plan), on real failures of libhdf5.
 //!
 //! Each test makes the failure itself: a file that is missing, one that is not HDF5, truncated copies of a miniature (made in the system's temporary folder

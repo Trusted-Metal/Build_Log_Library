@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! What Vision does with the library's beam, written once for the tests that run Vision's `spot_size_resolver` vectors (IP-27 phase 27H; decisions D27-18 and D27-23).
 //!
 //! **Everything in this module is Vision's and not the library's**, and it is made here as the adapter of phase 27K will make it: the seven answers where the file is silent, the text of each note

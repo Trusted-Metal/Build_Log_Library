@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! HDF5 primitives (IP-03): layout-free helpers that read, and later write, every kind of attribute and dataset that the V16, V17 and V18 files hold.
 //!
 //! * **Layer:** the IO layer, below the adapters. An adapter knows *which* name to read and what the value *means*; a primitive reads or writes a value

@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The policy guards of the Model crate (IP-02 task T02.16, phase 2A; requirements BL-CD-03, BL-CD-08, BL-CD-09; decision D02-2).
 //!
 //! Six rules keep the Common Data Model the same shape however many types are added to it, and every later task keeps them green:

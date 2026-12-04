@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The lazy open (IP-26 phase 26K, decision D26-19): a file is opened by its build's own level and the list of its layers, and **a layer is read when it is asked for.**
 //!
 //! * `a_lazy_build_is_the_eager_build`: the whole build that a lazy source gives is, on every miniature that opens, equal to the one the whole walk reads (`read_build`, which is

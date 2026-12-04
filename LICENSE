@@ -1,0 +1,96 @@
+CONSORTIUM SHARED-SOURCE AND DERIVATIVE WORKS LICENSE AGREEMENT
+
+IMPORTANT: PLEASE READ THIS AGREEMENT CAREFULLY. BY DOWNLOADING, INSTALLING,
+COPYING, SAVING, MODIFYING, OR USING THIS SOFTWARE, YOU AGREE TO BE BOUND BY
+ALL THE TERMS AND CONDITIONS OF THIS AGREEMENT.
+
+This License Agreement (the "Agreement") is entered into by and between the
+copyright holder ("Licensor") and any authorized corporate member organization
+("Licensee") of the America Makes consortium (the National Additive
+Manufacturing Innovation Institute).
+
+1. DEFINITIONS
+
+    a. "Software" means the source code, object code, documentation, and any
+        associated materials provided by Licensor under this Agreement.
+
+    b. "Consortium" means America Makes, including its parent organization, the
+        National Center for Defense Manufacturing and Machining (NCDMM).
+
+    c. "Member in Good Standing" means an organization or entity that maintains
+        an active, fully paid, and unexpired membership with America Makes, in
+        accordance with the Consortium's bylaws and membership rules.
+
+    d. "Derivative Works" means any modification, enhancement, translation,
+        adaptation, or expansion of the Software created by Licensee.
+
+    e. "Generated Artifacts" means any physical or digital outputs, files,
+        models, 3D printing toolpaths, build packages, data sheets, or objects
+        created, simulated, or rendered as a result of running or executing the
+        Software.
+
+2. INTELLECTUAL PROPERTY AND OWNERSHIP
+
+Licensor retains all right, title, and interest in and to the Software,
+including all copyrights, patents, trade secrets, and other intellectual
+property rights. Except for the limited licenses explicitly granted herein, no
+other rights are transferred to Licensee. Title to Derivative Works created by
+Licensee shall belong to Licensee, subject to Licensor's underlying ownership
+of the Software.
+
+3. LICENSE GRANT AND PERMITTED USES
+
+Subject to Licensee's continuous compliance with this Agreement, Licensor
+hereby grants Licensee a non-exclusive, worldwide, royalty-free,
+non-transferable license to:
+
+    a. Internal Use. Download, install, and execute the Software internally
+        within Licensee's organization.
+
+    b. Modification. Modify the Software and create Derivative Works for
+        internal research, development, or production purposes.
+
+4. RESTRICTIONS ON REDISTRIBUTION
+
+    a. Consortium-Only Redistribution. Licensee may redistribute the original
+        Software or Licensee's custom Derivative Works, provided that the
+        recipient is explicitly verified as an active Member in Good Standing of
+        America Makes at the time of redistribution.
+
+    b. Public Redistribution Prohibited. Licensee shall not distribute, publish,
+        sublicense, leak, or otherwise transfer the Software or any Derivative
+        Works to the general public, non-members, or any third party outside the
+        Consortium perimeter.
+
+    c. Downstream Licensing. Any permitted redistribution to another Consortium
+        member must include a copy of this exact License Agreement, and the
+        recipient must agree to be bound by it.
+
+5. STRICT RESTRICTION ON GENERATED ARTIFACTS
+
+Notwithstanding any permissions in Sections 3 and 4, Licensee is strictly
+prohibited from redistributing, selling, licensing, leasing, or transferring
+any Generated Artifacts produced by the Software to any external third party.
+Generated Artifacts are strictly for the internal use of the Licensee
+organization.
+
+6. MEMBERSHIP TERMINATION AND REVOCATION
+
+    a. Loss of Standing. If Licensee's membership with America Makes expires,
+        terminates, or is revoked for any reason, all licenses granted under this
+        Agreement shall immediately and automatically terminate.
+
+    b. Effect of Termination. Upon termination of the license, Licensee must
+        immediately cease all use of the Software and Derivative Works, and
+        securely destroy or delete all copies in its possession.
+
+7. DISCLAIMER OF WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+

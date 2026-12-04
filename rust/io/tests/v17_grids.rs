@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The correction grids of V17 (IP-24 phase 24B, task T24.2; decision D24-11): the descriptors that the metadata lists for each laser, and the values that the source returns for them.
 //!
 //! * `the_v17_grid_reads_equal_h5py`: each grid of each laser of each of the six miniatures, read through the facade's source in full as stored, equals the fingerprint that the independent script wrote
