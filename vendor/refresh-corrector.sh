@@ -63,8 +63,19 @@ check_tree() {
   done
   # a release carries the licence it is under (a provisional copy, taken before the corrector had one, may not)
   if [ "$status" = released ]; then [ -f "$dir/LICENSE" ] || fail "the release has no LICENSE: the licence it is under must travel with it"; fi
-  if grep -q '^\[workspace' "$dir/Cargo.toml"; then fail "the snapshot's Cargo.toml still has a [workspace] section"; fi
+  if grep -Eq '^[[:blank:]]*\[[[:blank:]]*workspace' "$dir/Cargo.toml"; then fail "the snapshot's Cargo.toml still has a [workspace] section"; fi
   if grep -Eq '^source = "git\+|^name = "correction_builder"' "$dir/Cargo.lock"; then fail "the snapshot's Cargo.lock names a git source or the GUI"; fi
+  # The C interface is not part of a release (corrector decision D29-32, from 0.1.0-rc.2): it holds all of the crate's `unsafe` code, the library never calls it, and a code scanner reads the
+  # vendored copy. The corrector's own check refuses it too, and this repeats that check on purpose (the library must not depend on the corrector's scripts). TOML allows blanks and tabs before
+  # a key or a table header, around `=` and inside `[[ ]]`, and a key may be quoted or dotted, so the patterns allow all of them; a comment (it starts with `#`) is not matched.
+  if [ -e "$dir/src/ffi.rs" ] || [ -e "$dir/tests/ffi.rs" ]; then fail "the snapshot still holds the C interface (src/ffi.rs or tests/ffi.rs): a corrector release leaves it out"; fi
+  c_interface_in_manifest="^[[:blank:]]*(features[[:blank:]]*\.[[:blank:]]*)?(ffi|\"ffi\"|'ffi')[[:blank:]]*=|cdylib|^[[:blank:]]*\[\[[[:blank:]]*test[[:blank:]]*\]\]"
+  if grep -Eq "$c_interface_in_manifest" "$dir/Cargo.toml"; then
+    fail "the snapshot's Cargo.toml still names the C interface (an ffi feature, a cdylib crate type or a [[test]] table): a corrector release leaves it out"
+  fi
+  if grep -rqE 'feature[[:blank:]]*=[[:blank:]]*"ffi"|mod[[:blank:]]+ffi\b' "$dir/src" "$dir/tests" 2>/dev/null; then
+    fail "a source file of the snapshot still names the C interface (feature = \"ffi\" or mod ffi): a corrector release leaves it out"
+  fi
 }
 
 work="$(mktemp -d)"

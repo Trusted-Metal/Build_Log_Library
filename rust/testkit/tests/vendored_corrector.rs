@@ -15,7 +15,9 @@
 //! beside it, `vendor/tmscanfieldcorrector.SHA256SUMS` (the SHA-256 of every file in the copy) and `vendor/tmscanfieldcorrector.vendored` (where it came from).
 //!
 //! * `the_vendored_corrector_matches_its_record` fails if a file of the copy is changed, missing or not listed; if the record disagrees with the crate's own version or is malformed; or if the
-//!   library's dependency on it does not say `default-features = false` (the defaults would add the C interface, which holds all of the crate's `unsafe` code, and the ZIP loader).
+//!   library's dependency on it does not say `default-features = false` (the defaults would add the C interface, which holds all of the crate's `unsafe` code, and the ZIP loader); or if
+//!   the copy holds the C interface at all (`src/ffi.rs`, `tests/ffi.rs`, an `ffi` feature, a `cdylib` crate type, a `[[test]]` table, a source line that names it), which a corrector
+//!   release has left out since `0.1.0-rc.2` (corrector decision D29-32): a code scanner reads this copy, and the library never calls it.
 //! * `the_vendored_copy_is_a_release` fails while the copy is **provisional**, that is, taken from a snapshot that is not a released tag yet. It is red on purpose: a provisional copy can be
 //!   built on locally, and can never be merged, because the required check cannot pass.
 //!
@@ -166,6 +168,48 @@ fn manifest_version(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether a line of a manifest names the C interface (corrector decision D29-32): an `ffi` key, a `cdylib` crate type, or a `[[test]]` table. TOML allows blanks and tabs before a key
+/// or a table header, around `=` and inside `[[ ]]`, and a key may be quoted (`"ffi"`) or dotted (`features.ffi`); each of them is read. A comment (it starts with `#`) names nothing.
+fn manifest_line_names_c_interface(line: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return false;
+    }
+    if line.contains("cdylib") {
+        return true;
+    }
+    if let Some(inner) = line.strip_prefix("[[") {
+        if inner.split("]]").next().unwrap_or("").trim() == "test" {
+            return true;
+        }
+    }
+    if let Some((key, _)) = line.split_once('=') {
+        let key = key.trim();
+        let key = key
+            .strip_prefix("features")
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .unwrap_or(key)
+            .trim_start();
+        return key.trim_matches(|c| c == '"' || c == '\'').trim() == "ffi";
+    }
+    false
+}
+
+/// Whether a line of a Rust source names the C interface: `feature = "ffi"` (blanks around the `=` do not matter) or a `mod ffi`. A comment is read like any other line, as the corrector's
+/// own check reads it.
+fn source_line_names_c_interface(line: &str) -> bool {
+    let squeezed: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if squeezed.contains("feature=\"ffi\"") {
+        return true;
+    }
+    let words: Vec<&str> = line
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.windows(2).any(|pair| pair == ["mod", "ffi"])
+}
+
 /// What is wrong with the vendored copy under `root`, as lines that say what; empty when it is right.
 fn verify(root: &Path) -> Vec<String> {
     let mut problems = Vec::new();
@@ -210,6 +254,43 @@ fn verify(root: &Path) -> Vec<String> {
                 }
             }
         },
+    }
+
+    // the copy holds no C interface (corrector decision D29-32, from 0.1.0-rc.2): it holds all of the crate's `unsafe` code, the library never calls it, and a code scanner reads this copy
+    for file in ["src/ffi.rs", "tests/ffi.rs"] {
+        if copy.join(file).exists() {
+            problems.push(format!(
+                "{COPY}/{file} is the C interface, which a corrector release leaves out: this copy is not such a release"
+            ));
+        }
+    }
+    if let Ok(text) = fs::read_to_string(copy.join("Cargo.toml")) {
+        for (index, line) in text.lines().enumerate() {
+            if manifest_line_names_c_interface(line) {
+                problems.push(format!(
+                    "{COPY}/Cargo.toml line {} names the C interface: {}",
+                    index + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    for folder in ["src", "tests"] {
+        if let Ok((names, _)) = files_below(&copy.join(folder)) {
+            for name in names.iter().filter(|n| n.ends_with(".rs")) {
+                if let Ok(text) = fs::read_to_string(copy.join(folder).join(name)) {
+                    for (index, line) in text.lines().enumerate() {
+                        if source_line_names_c_interface(line) {
+                            problems.push(format!(
+                                "{COPY}/{folder}/{name} line {} names the C interface: {}",
+                                index + 1,
+                                line.trim()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // the record against the crate
@@ -453,4 +534,130 @@ fn a_dependency_on_something_else_than_the_vendored_copy_is_caught() {
     let root = good_fixture();
     write(&root, DEPENDENT, "[dependencies]\ntmscanfieldcorrector = { git = \"https://example.invalid/x\", default-features = false }\n");
     assert_caught(&root, "another source", "is not the vendored copy");
+}
+
+// ---------------------------------------------------------------- the C interface is not part of a release
+
+#[test]
+fn the_c_interface_is_recognised_in_every_form_a_manifest_can_write_it() {
+    for line in [
+        "ffi = []",
+        "  ffi = []",
+        "\tffi = []",
+        "ffi=[]",
+        "\"ffi\" = []",
+        "'ffi' = []",
+        "features.ffi = []",
+        "features . ffi = []",
+        "crate-type = [\"cdylib\", \"rlib\"]",
+        "[[test]]",
+        "  [[test]]",
+        "[[ test ]]",
+        "[[test]] # the tests of the C interface",
+    ] {
+        assert!(
+            manifest_line_names_c_interface(line),
+            "not recognised: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_line_that_does_not_name_the_c_interface_is_left_alone() {
+    for line in [
+        "# ffi = []",
+        "  # features.ffi = []",
+        "affine = []",
+        "ffi_helper = []",
+        "default = [\"zip\"]",
+        "zip = [\"dep:zip\", \"dep:serde\"]",
+        "[features]",
+        "[[bench]]",
+        "crate-type = [\"rlib\"]",
+        "required-features = [\"zip\"]",
+        "",
+    ] {
+        assert!(
+            !manifest_line_names_c_interface(line),
+            "wrongly recognised: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn the_c_interface_is_recognised_in_a_source_line() {
+    for line in [
+        "#[cfg(feature = \"ffi\")]",
+        "#[cfg(feature=\"ffi\")]",
+        "#[cfg(feature\t=\t\"ffi\")]",
+        "#![cfg_attr(not(feature = \"ffi\"), forbid(unsafe_code))]",
+        "pub mod ffi;",
+        "mod ffi {",
+        "pub(crate) mod\tffi;",
+        "// mod ffi was here",
+    ] {
+        assert!(
+            source_line_names_c_interface(line),
+            "not recognised: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_source_line_that_does_not_name_the_c_interface_is_left_alone() {
+    for line in [
+        "pub mod ffi_helpers;",
+        "mod affine;",
+        "#[cfg(feature = \"zip\")]",
+        "pub mod grid;",
+        "let ffi_count = 3;",
+        "fn f() {}",
+        "",
+    ] {
+        assert!(
+            !source_line_names_c_interface(line),
+            "wrongly recognised: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_copy_that_holds_the_c_interface_files_is_caught() {
+    let root = good_fixture();
+    write(&root, &format!("{COPY}/src/ffi.rs"), "pub fn x() {}\n");
+    assert_caught(&root, "src/ffi.rs", "src/ffi.rs is the C interface");
+    let root = good_fixture();
+    write(&root, &format!("{COPY}/tests/ffi.rs"), "fn x() {}\n");
+    assert_caught(&root, "tests/ffi.rs", "tests/ffi.rs is the C interface");
+}
+
+#[test]
+fn a_copy_whose_manifest_names_the_c_interface_is_caught() {
+    let root = good_fixture();
+    let manifest = fs::read_to_string(root.join(COPY).join("Cargo.toml")).expect("a manifest");
+    write(
+        &root,
+        &format!("{COPY}/Cargo.toml"),
+        &format!("{manifest}[features]\n  ffi = []\n"),
+    );
+    assert_caught(
+        &root,
+        "an indented ffi feature",
+        "Cargo.toml line 5 names the C interface",
+    );
+}
+
+#[test]
+fn a_copy_with_a_source_that_names_the_c_interface_is_caught() {
+    let root = good_fixture();
+    write(
+        &root,
+        &format!("{COPY}/src/lib.rs"),
+        "#[cfg(feature\t=\t\"ffi\")]\npub fn f() {}\n",
+    );
+    assert_caught(
+        &root,
+        "a tab around the = of feature = \"ffi\"",
+        "src/lib.rs line 1 names the C interface",
+    );
 }

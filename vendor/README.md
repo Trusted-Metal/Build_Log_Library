@@ -10,7 +10,9 @@ The corrector's **apply-only release**: the code that applies corrections (the b
 | `tmscanfieldcorrector.SHA256SUMS` | The SHA-256 of every file in the copy, in the format `sha256sum -c` reads. |
 | `tmscanfieldcorrector.vendored` | Where the copy came from: the version, the tag, the snapshot commit, the source tag and the source commit, and whether it is `released` or `provisional`. |
 
-**Never edit anything here by hand.** `vendor/refresh-corrector.sh` replaces the copy whole and writes the two files beside it. The guard test `rust/testkit/tests/vendored_corrector.rs` fails if a file is changed, missing or not listed, if the record disagrees with the crate, or if the library's dependency on it does not say `default-features = false`.
+**Never edit anything here by hand.** `vendor/refresh-corrector.sh` replaces the copy whole and writes the two files beside it. The guard test `rust/testkit/tests/vendored_corrector.rs` fails if a file is changed, missing or not listed, if the record disagrees with the crate, or if the library's dependency on it does not say `default-features = false`, or if the copy holds the C interface.
+
+**The copy has no C interface** (from `0.1.0-rc.2`: the corrector's release leaves out `src/ffi.rs`, `tests/ffi.rs`, the `ffi` feature, the `cdylib` crate type and the lines that name them; the full crate keeps it for its Python package). It holds all of the crate's `unsafe` code, the library never calls it, and a code scanner reads this copy (18 alerts on `ffi.rs`, 2026-12-03, in a check that gates merges). `refresh-corrector.sh` refuses a snapshot that holds it, and so does the guard test, in every form TOML writes it (indented, tabbed, quoted or dotted keys, `[[ test ]]`). A refresh to a release before `rc.2` is therefore refused: that is intended.
 
 To check the copy yourself: `cd vendor/tmscanfieldcorrector && sha256sum -c ../tmscanfieldcorrector.SHA256SUMS`. To compare it with the release, with read access to the corrector's repository: `git rev-parse corrector-v<version>^{tree}` there is the `tree` in the record.
 
