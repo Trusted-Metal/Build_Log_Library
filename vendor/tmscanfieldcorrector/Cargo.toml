@@ -1,11 +1,18 @@
+# The apply-only snapshot of tmscanfieldcorrector (IP-29, D29-32): only the code that applies corrections. The C interface (the `ffi` feature, `src/ffi.rs` and the C DLL it is
+# built into) is left out of it; it is in the full crate on `master`.
 [package]
 name = "tmscanfieldcorrector"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 edition = "2021"
 description = "Scanfield correction library for galvo-based laser systems"
+# The crate is never published to a registry: it is used as a git dependency or as the copy of a release that the Build Log Library takes (doc/release-process.md).
+# `publish = false` also marks it as private for a licence check that reads the manifest, such as cargo-deny's.
+publish = false
+# The licence the code is under: the file next to this manifest.
+license-file = "LICENSE"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [lints.clippy]
 # Vision's lint policy (its `[workspace.lints.clippy]`) for the one lint that this crate triggers. Vision also allows `too_many_arguments`, `type_complexity` and
@@ -16,16 +23,9 @@ needless_range_loop = "allow"
 [features]
 # The default is everything on: the Python package build and the Correction Builder use it, so they build as before. A consumer that wants only the correction
 # (the Build Log Library) turns the defaults off: `default-features = false`.
-default = ["ffi", "zip"]
-# The C interface (`src/ffi.rs`). It holds all of the crate's `unsafe` code; without it `lib.rs` forbids `unsafe`.
-ffi = []
+default = ["zip"]
 # The loader of correction archives (`correction_zip_parser`), the only user of `zip`, `serde` and `serde_json`.
 zip = ["dep:zip", "dep:serde", "dep:serde_json"]
-
-# The tests of the C interface call `src/ffi.rs`, which is compiled only with the `ffi` feature: without this line `cargo test --no-default-features` would not compile them.
-[[test]]
-name = "ffi"
-required-features = ["ffi"]
 
 [dependencies]
 num-traits = "0.2"

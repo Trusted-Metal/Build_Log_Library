@@ -9,9 +9,8 @@
 //
 // See the accompanying LICENSE file for the full terms of this agreement.
 
-// All of the crate's `unsafe` code is in `ffi.rs`. Without the `ffi` feature the compiler forbids `unsafe` anywhere, so a build with default features off (the
-// Build Log Library's) cannot contain any.
-#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]
+// This release holds no `unsafe` code: the compiler forbids it anywhere in the crate. (The C interface, where all of the full crate's `unsafe` code is, is not part of it.)
+#![forbid(unsafe_code)]
 
 pub mod bits;
 pub mod error;
@@ -25,8 +24,6 @@ pub mod sfcorr;
 pub mod gsfcorr;
 #[cfg(feature = "zip")]
 pub mod correction_zip_parser;
-#[cfg(feature = "ffi")]
-pub mod ffi;
 
 pub use bits::StreamDepth;
 pub use error::CorrectionError;
