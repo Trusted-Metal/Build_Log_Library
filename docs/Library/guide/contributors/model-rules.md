@@ -192,7 +192,7 @@ So a type that is added to a module but not to its `pub use` line is invisible t
 
 ## The frozen read surface
 
-The read surface is frozen. It is everything a consumer uses to read V16 and V17: the names, types, errors and request shapes, including the `BuildSource` trait in [`column.rs`](../../../../rust/model/src/column.rs).
+The read surface is frozen. It is everything a consumer uses to read V16 and V17: the names, types, errors and request shapes, including the `BuildSource` trait in [`column.rs`](../../../../rust/model/src/column.rs). It was frozen on 2026-11-05. The provisional V18 adapter reads through the same surface.
 
 | Kind of change | What it needs |
 |---|---|

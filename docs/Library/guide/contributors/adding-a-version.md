@@ -90,13 +90,13 @@ pub const MOUNT: &str = "...";
 pub const MARKER: &str = "...";
 ```
 
-Two versions may share a marker place: V16 and V17 both use the mount `Built_Part` and the attribute `File_Version`, and the value of the marker picks the adapter.
+Two versions may share a marker place: V16 and V17 both use the mount `Built_Part` and the attribute `File_Version`, and the value of the marker picks the adapter. V18 uses its own mount, `Build`.
 
 ## Step 5: read the metadata
 
 Build the model's types from the file. Read every path relative to the mount you are given.
 
-1. **Decide what to reuse.** The [toolkit](../../../../rust/io/src/toolkit) holds what V16 and V17 share: value reading in every stored form (`values`), the build context from a table (`context`), the laser reader from a `LaserLayout` (`lasers`), the locators (`columns`, `grids`), lazy metadata (`meta`) and the source (`source`). Pass it your names as data. If a part does not fit the new version, write your own in the folder; the toolkit is not bent to fit one version. Note that the laser reader's front door assumes layers above lasers; a version laid out the other way round needs its own front door over the same body.
+1. **Decide what to reuse.** The [toolkit](../../../../rust/io/src/toolkit) holds what V16, V17 and V18 share: value reading in every stored form (`values`), the build context from a table (`context`), the laser reader from a `LaserLayout` (`lasers`), the locators (`columns`, `grids`), lazy metadata (`meta`) and the source (`source`). Pass it your names as data. If a part does not fit the new version, write your own in the folder; the toolkit is not bent to fit one version. The laser reader takes either layout: `LaserLayout::lasers_group` is `None` when the layers hold the lasers (V16, V17, read with `LaserCollector::read_layer`) and `Some(group)` when the lasers hold the layers (V18, read with `LaserCollector::read_layer_across`). A `ChannelSpec` with an empty `group` is a dataset of the laser's group itself.
 2. **Write `read.rs`, `layers.rs` and `lasers.rs`.** Produce `BuildMeta` and `LayerDetail`. Keep everything you do not type in `extra` with the `hdf5::keep_*` helpers, so nothing the file holds is dropped. Record a read that failed as `Origin::not_read(&error)`, never as a sentence.
 3. **Write `walk.rs`.** Implement the toolkit's `Walk` trait so the source can open lazily:
 
@@ -131,7 +131,9 @@ impl Locator for VnnLocator {
 }
 ```
 
-This is V17's locator. Ask the shared `Meta` for the **one layer** the request names; calling `build()` here would read every layer. If the version has events or images, wrap `SampleSource` in a source of your own and answer `read_events` and `read_image` there, as `V17Source` does.
+This is V17's locator. Ask the shared `Meta` for the **one layer** the request names; calling `build()` here would read every layer. If the version has events or images, wrap `SampleSource` in a source of your own and answer `read_events` and `read_image` there, as `V17Source` and `V18Source` do. A version without grids leaves `locate_grid` to its default, as V18 does.
+
+A column stored in the delta + zigzag coding needs nothing from the locator: the engine sees the dataset's attributes and decodes it.
 
 ## Step 7: the adapter set
 
@@ -163,6 +165,30 @@ fn reader(mount: &Group) -> Result<Box<dyn BuildSource>, Error> {
 - **Capabilities:** declare only what the reader actually returns. Add a feature when the phase that returns it lands.
 - **Container:** the default is `ContainerKind::BareHdf5`. A version that lives in an archive says `ContainerKind::Archive`; a file of the other kind is then refused with `WrongContainer`.
 - **Writer and patcher:** declare them unsupported with a reason. `build()` refuses an undeclared surface or a blank reason.
+
+### The registered writer and a writer implementation
+
+These are two different things:
+
+| | Registered writer surface | A writer implementation in the folder |
+|---|---|---|
+| Where | `AdapterSet::writer()`, a `Surface<Infallible>` | A module of the version's folder, such as [`v18/write.rs`](../../../../rust/io/src/adapters/v18/write.rs) |
+| Today | Always `Unsupported { reason }`; `resolve_for_create` answers `UnsupportedInVersion` | V18 has one, `BuildWriter`. It is not registered and not reachable from the facade |
+| Contract | Will be the stable way to write a version | Provisional; can change in any release |
+
+V18 declares `.without_writer("the V18 writer arrives with IP-08")` even though its writer module exists. Registering a writer needs the surface to take a provided value, which is IP-08's work. See [IO: the V18 adapter](../../reference/io-v18.md#module-write-provisional).
+
+### A worked example: V18
+
+V18 is the first version that lives in an `.lbl` archive, and the one to copy for another. Its folder shows:
+
+- `.container(ContainerKind::Archive)` in the set, so a bare HDF5 file of that version is refused with `WrongContainer`.
+- A `LaserLayout` with `lasers_group`, for lasers that hold their layers.
+- A sample period read from the mount (`PeriodFn` ignores the laser number).
+- A source of its own (`V18Source`) that answers `read_events` from build-wide sensor columns, by layer label or by time.
+- Everything it does not type kept in `extra`, and archive members (images, logs) left to the archive.
+
+Read [IO: the V18 adapter](../../reference/io-v18.md) beside [`rust/io/src/adapters/v18`](../../../../rust/io/src/adapters/v18) and its tests in [`v18_adapter.rs`](../../../../rust/io/tests/v18_adapter.rs).
 
 ## Step 8: register it
 
@@ -214,7 +240,7 @@ cargo test -p build-log-io
 The mock version (`9001`, in [`adapters/mock`](../../../../rust/io/src/adapters/mock)) and the range 9000 to 9999 are reserved for test-only versions. They are registered only by injection and never reach `production()`.
 
 - `mock::adapter_set_for(key)` makes a mock version with any key in the range.
-- `mock::adapter_set_in(key, ContainerKind::Archive)` makes one that lives in an archive, which is how the container rules are tested before an archive-dwelling adapter exists.
+- `mock::adapter_set_in(key, ContainerKind::Archive)` makes one that lives in an archive, which is how the container rules are tested without a real archive version.
 - The facade's `build_log::testing` module offers the same to a consumer (`mock_registry`, `write_mock_file`).
 
 ## Pitfalls
@@ -232,6 +258,7 @@ The mock version (`9001`, in [`adapters/mock`](../../../../rust/io/src/adapters/
 ## See also
 
 - [IO reference](../../reference/io.md): the registry, `VersionKey` and the facade's open functions.
+- [IO: the V18 adapter](../../reference/io-v18.md): a worked example of an archive-based version.
 - [Capabilities and errors](../../reference/model/capabilities-errors.md): `Capabilities`, `Feature`, `ContainerKind` and the error kinds dispatch returns.
 - [Facade reference](../../reference/facade.md): `open_with`, `supported_versions` and the `testing` module.
 - [IO internals](io-internals.md): dispatch, the toolkit and the column engine.

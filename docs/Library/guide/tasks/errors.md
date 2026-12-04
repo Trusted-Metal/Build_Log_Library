@@ -55,8 +55,8 @@ The enum is `#[non_exhaustive]`: a `match` on it needs a `_` arm.
 | `BudgetExceeded { limit_bytes, needed_bytes }` | The memory or in-flight budget the application set was exceeded. | Io | Yes |
 | `Corrupt { detail }` | The file is damaged or breaks the rules of its own version: not HDF5, truncated, a marker that cannot be a version, markers on two mounts, a dataset of the wrong shape, data the metadata promised and the file lacks. | LibraryOrFile | No |
 | `WrongContainer { found, expected, detail }` | The file is a build log in the wrong kind of file: a V18 build as a bare `.h5`, a V17 build inside an `.lbl`, or an extension that names one kind and content that is the other. | Validation | No |
-| `Unsealed { detail }` | The `.lbl` has not been sealed: it is the working file of a build being captured, or one whose sealing was interrupted. | Validation | Yes, once sealed |
-| `FileChanged { detail }` | The file was modified in place after it was opened. Close the source and open the file again. | Io | Yes, by opening again |
+| `Unsealed { detail }` | The `.lbl` has not been sealed: it is the working file of a build being captured, or one whose sealing was interrupted. It is also the answer while an append to the archive was interrupted (an append note `<path>.append` is next to it); then the detail names `recover_append`. | Validation | Yes, once sealed, or after `recover_append` |
+| `FileChanged { detail }` | The file was modified in place after it was opened, or while `check_done` read it (the done check gives no verdict on mixed bytes). Close the source and open the file again. | Io | Yes, by opening again |
 
 `ErrorKind::class()` and `ErrorKind::default_retryable()` give the class and the default for a kind without an `Error`.
 
@@ -89,6 +89,21 @@ When the HDF5 binding fails, the library maps the failure to a kind in one place
 
 So a missing file is `IoError` with `os_code` `Some(2)` and not retryable, and a truncated file is `Corrupt`, never a panic: the HDF5 primitives do not panic on the content of a file.
 
+## Errors from writing and checking archives
+
+The archive functions use the same kinds. The ones a writer or a capture meets most:
+
+| Call | Kind | When |
+|---|---|---|
+| `open`, `FileArchive::open_path`, `unseal` | `Unsealed` | An append note `<path>.append` exists: an append was interrupted. Call `archive::recover_append(path)`, then try again. `recover_append` is safe on any archive (with no note it answers `NothingToRecover`), so a writer can call it on every `Unsealed` from an `.lbl` instead of reading the detail. |
+| `Opened::check_done`, `Archive::check_done` | `FileChanged` | The archive was modified in place before or while it was read. Open it again and check again. A damaged member is not an error: it is listed in `DoneReport::damaged`. |
+| `append_members` | `ValidationError` | The options are invalid (a bad member name; a name used twice in the options; `mimetype` or `lbl-manifest.json`; a bad expected name; a skip with an empty or blank reason); an append note exists; the file is not a sealed archive; the archive has no manifest; the archive is **final**; a member name is already in the archive (a member is never replaced). |
+| `seal` | `ValidationError` | Invalid options (the same name rules, and the expectations), the file is already sealed, or an append note exists. |
+| `recover_append` | `Corrupt` | The note does not say how long the archive was, the file is shorter than it was, or it is not an archive once cut back. |
+| `Manifest::from_json` (and so every open) | `Corrupt` | A skipped entry of `expected` has no reason, or an empty or blank one. |
+
+The full lists are in [Archives: Errors](archives.md#errors) and the [Archive reference](../../reference/archive.md#appending-and-recovery).
+
 ## Handling patterns
 
 ### Match on the kind
@@ -103,7 +118,7 @@ match open(path) {
             eprintln!("version {found} is not supported; this build reads {}", supported.join(", "));
         }
         ErrorKind::Unversioned { .. } => eprintln!("this is not a build file"),
-        ErrorKind::Unsealed { .. } => eprintln!("the build is still being captured"),
+        ErrorKind::Unsealed { .. } => eprintln!("the build is still being captured, or an append to it was interrupted"),
         ErrorKind::WrongContainer { found, expected, .. } => eprintln!("{found}, but {expected} is expected"),
         _ => eprintln!("cannot open: {e}"),
     },
@@ -183,5 +198,6 @@ fn report(e: &Error) {
 ## See also
 
 - [Capabilities and errors](../../reference/model/capabilities-errors.md): `Error`, `ErrorKind`, `ErrorClass`, `Location`, `Violation`.
+- [Archives](archives.md): the errors of sealing, appending, recovering and the done check.
 - [IO reference](../../reference/io.md): the libhdf5 version check.
 - Source: [error.rs](../../../../rust/model/src/error.rs), [hdf5/error.rs](../../../../rust/io/src/hdf5/error.rs), [error_mapping.rs](../../../../rust/io/tests/error_mapping.rs).

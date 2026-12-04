@@ -177,9 +177,9 @@ The miniatures are eight small HDF5 files cut from real build files. Each keeps 
 | `V17_TRIGGERED_2026_10_19` | `v17_triggered_2026_10_19.h5` | V17 of 2026-10-19 with the OPC UA join output: one layer, both lasers recorded, no `Synchronous_*` samples. |
 | `V17_2026_08_18_IMAGES` | `v17_2026_08_18_images.h5` | V17 of 2026-08-18, the fullest: three layers, each with camera images and OPC UA events. |
 | `V17_SPECIAL_LAYERS` | `special_layers_v17.h5` | Layers 1964 to 1967 and 2006 to 2008 of the 2,110-layer V17 build: gaps in the layer ids, a long pause and a laser that did not fire. It still declares 2110 layers. |
-| `V18` | `v18.h5` | V18, which is provisional. **The library does not open it yet.** |
+| `V18` | `v18.h5` | V18 from an earlier draft, as a bare HDF5 file. V18 is provisional. **`open` refuses this file by its path**, because a V18 build lives in an `.lbl` archive (see below). |
 
-`miniature::ALL` lists all eight in a stable order. The library opens every one of them except `V18`.
+`miniature::ALL` lists all eight in a stable order. `open` opens every one of them by its path except `V18`.
 
 ```rust
 use build_log::testing::{miniature, miniature_path};
@@ -197,6 +197,21 @@ fn my_app_reads_every_miniature() {
 }
 ```
 
+### The V18 miniature
+
+The V18 adapter is registered, and it is provisional. It reads the samples, the outcomes, the events and the event columns of a V18 `.lbl` archive. A V18 build as a bare `.h5` is refused with `WrongContainer`, so `v18.h5` must be packed into an archive before it opens. The library's own test does this in [`rust/io/tests/v18_adapter.rs`](../../../../rust/io/tests/v18_adapter.rs):
+
+```rust
+use build_log::archive::{pack, SealOptions};
+use build_log::testing::{miniature, miniature_path};
+
+let archive = std::env::temp_dir().join(format!("my-app-{}-v18.lbl", std::process::id()));
+pack(&miniature_path(miniature::V18), &archive, &SealOptions::new().with_schema_version(18))?;
+let opened = build_log::open(&archive)?;
+```
+
+The miniature comes from an earlier draft of V18. Its lasers read through the adapter, but its sensors are per-layer groups, which the reader does not read, so it lists no sensor.
+
 ### Where the files are
 
 `miniature_dir()` is the `testdata` folder of the library's repository. It is found from the facade's own source location (two folders above `rust/build-log`), so it does not depend on the test's working directory.
@@ -212,6 +227,7 @@ The folder is described in [`testdata/README.md`](../../../../testdata/README.md
 - **Sidecars.** Each file has a `.sidecar.json` that records what it was cut from, which layers were kept, and which values were redacted.
 - **Redaction.** Identifying values such as `Build_ID`, serial numbers and `Username` were replaced with `X` characters of the same length (`0` for a numeric serial). Do not assert on their content.
 - **Expectations.** `testdata/expectations/<name>.json` lists the facts the model must show for each file: layers, lasers, channels and times. An independent script writes them from the file alone.
+- **Vectors.** `testdata/vectors/` holds the processing vectors: cases with the outputs that Vision's own code returned, checked by `testdata/vectors/SHA256SUMS`. Among them, `xy_correction.json` covers the XY correction's Identity pipeline and `xy_bitsgrid.json` covers BitsGrid (`CorrectionMode::Grid` with a bits-domain grid). They are the library's tests, not a consumer's; see [Testing and conformance](../contributors/testing-and-conformance.md#the-vectors).
 
 ## Pitfalls
 
@@ -219,7 +235,7 @@ The folder is described in [`testdata/README.md`](../../../../testdata/README.md
 - **The mock is not in `open`.** Opening a mock file with `open` gives `Unversioned`. Always go through `open_with` or `open_at_with` with a registry from `mock_registry`.
 - **The mock has no samples.** It has a build id and layers, nothing else. Test column reading, events and processing on the miniatures.
 - **Never write to a miniature.** HDF5 does not write the same bytes twice, so a changed file no longer matches its checksum. Copy it to a temporary folder if a test must change it.
-- **Do not test against `V18` yet.** Its structure is still being decided, and opening it is expected to fail.
+- **Do not open `v18.h5` by its path.** It is refused with `WrongContainer`. Pack it into an `.lbl` archive first, and remember that V18 is provisional: its structure can still change.
 
 ## Next
 

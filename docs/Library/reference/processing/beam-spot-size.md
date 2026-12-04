@@ -692,6 +692,8 @@ Both return `Result<Result<T, Unavailable>, Error>`:
 
 Everything the file does not say is answered by the caller's [`SpotSizeAssumptions`](#spotsizeassumptions). A value filled in from it has origin `Origin::CallerSupplied`.
 
+**The laser's parameters come from the build's overview.** The accessor reads the one layer it is asked about (`layer_meta`) and takes a recorded laser's parameter snapshot from `overview()`; it walks no other layer. The same rule, and the same internal routine, serve the [position accessors](position-accessors.md#laser-facts-from-the-overview) (`correct_xy`, `convert_z`, `laser_position`). `spot_size` and [`convert_z`](position-accessors.md#convert_z) also resolve the Z calibration with one shared routine, so the two cannot differ.
+
 How this path differs from the reference behaviour:
 
 | Topic | This library | Reference |
@@ -713,7 +715,7 @@ pub struct ZAssumptions {
 }
 ```
 
-What the caller decides about Z where the file is silent. Every field is required. `PartialEq`, `Eq` and `Hash` compare the bits of the numbers.
+What the caller decides about Z where the file is silent. Every field is required. `PartialEq`, `Eq` and `Hash` compare the bits of the numbers. It is also the Z part of a [`ZRequest`](position-accessors.md#zrequest) and of a [`PositionRequest`](position-accessors.md#positionrequest).
 
 | Field | Used when | Reference answer |
 |---|---|---|
@@ -877,7 +879,7 @@ impl ZUsed {
 }
 ```
 
-The Z calibration that was actually used, each value with its origin: the user's override, the file's value, or the caller's answer. Derives `Debug`, `Clone`, `PartialEq`.
+The Z calibration that was actually used, each value with its origin: the user's override, the file's value, or the caller's answer. Derives `Debug`, `Clone`, `PartialEq`. Returned by `LaserSpotSize::z()` and by [`ConvertedZ::used()`](position-accessors.md#convertedz).
 
 | Accessor | Returns |
 |---|---|
@@ -966,13 +968,13 @@ flowchart TD
 Steps:
 
 1. Read the requested layer's metadata (`layer_meta`) and the build's `overview`. Find the laser in the layer.
-2. Find the parameters of the laser and of the beam laser (`beam_from`, or the laser itself). For a laser the layer records, they come from the overview without walking the layers. `source.build()` is called only when the laser is not recorded in this layer, or when the overview names it under a different name of the same number (for example `Laser_01` against `Laser_1`).
+2. Find the parameters of the laser and of the beam laser (`beam_from`, or the laser itself). For a laser the layer records, they come from the overview without walking the layers. `source.build()` is called only when the laser is not recorded in this layer, or when the overview names it under a different name of the same number (for example `Laser_01` against `Laser_1`). The [position accessors](position-accessors.md#laser-facts-from-the-overview) follow the same rule.
 3. If the layer does not record the laser: `LaserNotInLayer`.
 4. Resolve the beam with `resolve_beam_of` from the beam laser's parameters; failure is `Beam(reason)`.
 5. Find the commanded Z channel, then the actual Z channel; a missing one is `NoZChannel`.
-6. Resolve the Z calibration (`resolve_z_calibration` with the request's Z override), fill absent values from `ZAssumptions`, apply the narrower-dataset rule with `StoredWidths::of_channels`, and build a `ZConverter` for the commanded series, then the actual series; a refusal is `ZRefused`.
+6. Resolve the Z calibration (`resolve_z_calibration` with the request's Z override), fill absent values from `ZAssumptions`, apply the narrower-dataset rule with `StoredWidths::of_channels`, and build a `ZConverter` for the commanded series, then the actual series; a refusal is `ZRefused`. This is the same routine as [`convert_z`](position-accessors.md#convert_z) uses.
 7. Choose the laser's rows once with `source.laser_rows` and the request's selection. A `NotPresent` error here (a state filter with no state channel) is `FilterNeedsState`.
-8. Read both Z channels through those rows at `Precision::F64`. If either is empty: `NoRows`. Convert each code to mm.
+8. Read both Z channels through those rows at `Precision::F64`. If either is empty: `NoRows`. Convert each code to mm. The read column's own buffer is converted when nothing else holds it (`ColumnData::into_f64_vec`); it is copied only when a cache or a slice holds it.
 9. Read the sample period: the snapshot's `scanner_card.sample_period`, else the channel's time-axis period. Apply its unit if the Model recognises it, else the `UnitlessPeriod` rule. Declare the native period to the timing as `(period x stride) / stride`, and resolve the timing with the request's timing override and `assumptions.timing`.
 10. Compute timestamps as `time_origin_s + native index x period` (the period as recorded, not under a stride) and shift each series with its own offset. A series of fewer than two samples is left unshifted with `NotShifted`. Different lengths add `ZLengthsDiffer`.
 11. Compute the spot with `spot_size_from_z`.
@@ -1006,6 +1008,8 @@ match spot_size(&source, &request, &ReadContext::new())? {
 - [Processing: beam and spot size](../../guide/tasks/processing-beam-spot.md): how to use these functions together.
 - [Processing internals](../../guide/contributors/processing-internals.md): how the stages are designed and verified.
 - [Calibration, Z conversion and stages](calibration-z-stage.md): `Resolved`, `ZConverter`, `ZRefusal`, `ZSeries` and `Stage`.
+- [Position accessors](position-accessors.md): `correct_xy`, `convert_z` and `laser_position`, the other accessors that read a laser through any `BuildSource`.
+- [XY correction](xy-correction.md): the correction of X and Y.
 - [Timing offsets and time shift](timing-time-shift.md): `TimingFallbacks`, `TimingResolution` and `shift_series`.
 - [Parameters and overrides](../model/params-overrides.md): `LaserParameters`, `SpotSizeOverride`, `TimingOverride` and `ZCalibrationOverride`.
 - [Columns and selection](../model/columns-selection.md): `BuildSource`, `ReadSelection`, `ReadContext` and `NativeIndex`.

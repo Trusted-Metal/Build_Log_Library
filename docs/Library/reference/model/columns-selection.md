@@ -42,18 +42,21 @@ sequenceDiagram
 
 ```rust
 #[non_exhaustive]
-pub struct Shared<T> { /* private: Arc<[T]>, start, len */ }
+pub struct Shared<T> { /* private: Arc<Vec<T>>, start, len */ }
 ```
 
-A run of values in a buffer that many readers share. Immutable, cheap to clone, and `Send + Sync` when the values are. Equality compares the values.
+A run of values in a buffer that many readers share. Immutable, cheap to clone, and `Send + Sync` when the values are. Equality compares the values. It keeps the `Vec` it was made from, so the only holder can take it back without a copy (`try_into_vec`).
 
 | Method | Signature | Purpose |
 |---|---|---|
-| `new` | `fn new(values: Vec<T>) -> Self` | A buffer that owns these values. |
+| `new` | `fn new(values: Vec<T>) -> Self` | A buffer that owns these values. Moves the `Vec` in and copies nothing. |
 | `as_slice` | `fn as_slice(&self) -> &[T]` | The values. |
 | `len`, `is_empty` | `fn len(&self) -> usize` | How many values. |
 | `slice` | `fn slice(&self, range: Range<usize>) -> Option<Shared<T>>` | The values `range`, in the same allocation (no copy). `None` if the range is outside. |
 | `holders` | `fn holders(&self) -> usize` | How many `Shared` values hold this allocation, this one included. |
+| `try_into_vec` | `fn try_into_vec(self) -> Result<Vec<T>, Shared<T>>` | The values as a `Vec`, taken back without a copy. `Ok` only when this is the only holder and covers the whole buffer. Otherwise `Err` gives the `Shared` back unchanged, for the caller to copy from. |
+
+**`try_into_vec`:** a column that a read has just made, with no cache and no slice of it alive, comes back as `Ok`. A column that a cache keeps, a clone that is still alive, or a slice of a larger buffer comes back as `Err`. A buffer that something else holds is never changed.
 
 **Constructed by:** library. `non_exhaustive`. A bulk container.
 
@@ -78,6 +81,7 @@ The values of a column, typed. The variant follows the stored type, unless a pre
 | `len`, `is_empty` | `fn len(&self) -> usize` | How many values. |
 | `slice` | `fn slice(&self, range: Range<usize>) -> Option<ColumnData>` | The values `range`, sharing the allocation. `None` if outside. |
 | `as_i32`, `as_f32`, `as_f64` | `fn as_f32(&self) -> Option<&[f32]>` | The values, if the column is of that type. |
+| `into_f64_vec` | `fn into_f64_vec(self) -> Option<Vec<f64>>` | The `f64` values as a `Vec` the caller may change: the column's own buffer without a copy when no one else holds it (`Shared::try_into_vec`), and a copy when something else does (a cached column, a slice). `None` if the column is not `F64`; it does not convert. |
 | `as_segments` | `fn as_segments(&self) -> Option<&[Segment]>` | The segments, if the column is a segment table. |
 | `with_precision` | `fn with_precision(self, precision: Precision) -> Result<ColumnData, Error>` | The column at the precision asked for. |
 

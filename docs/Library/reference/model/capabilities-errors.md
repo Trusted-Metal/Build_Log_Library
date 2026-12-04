@@ -25,7 +25,7 @@ Versioning as a consumer sees it. The rules:
 pub const CDM_VERSION: &str = env!("CARGO_PKG_VERSION");
 ```
 
-The version of the Common Data Model: the version of the `build-log-model` crate (semver of the public model). The crate takes its version from the workspace, so for the version these pages describe its value is **`"0.1.0-rc.9"`**.
+The version of the Common Data Model: the version of the `build-log-model` crate (semver of the public model). The crate takes its version from the workspace, so for the version these pages describe its value is **`"0.1.0-rc.11"`**.
 
 ### `Capabilities`
 
@@ -117,7 +117,7 @@ The three version numbers and the adapter in use.
 | `package_version` | The version of the package the application depends on, supplied by the facade. |
 | `adapter` | The adapter in use, by name. |
 
-Note the parameter order of `new`: schema version, adapter, package version. `Display` prints `schema 17, CDM 0.1.0-rc.9, package <version>, adapter <name>`. **Constructed by:** library. `non_exhaustive`.
+Note the parameter order of `new`: schema version, adapter, package version. `Display` prints `schema 17, CDM 0.1.0-rc.11, package <version>, adapter <name>`. **Constructed by:** library. `non_exhaustive`.
 
 ---
 

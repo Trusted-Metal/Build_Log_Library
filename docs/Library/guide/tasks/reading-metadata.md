@@ -212,6 +212,8 @@ if let Some(params) = &laser.parameters {
 
 `ParameterValue` is one of `Quantity`, `Plain(f64)`, `Whole(i64)`, `Flag(bool)`, `Text(String)` or `Protocol(GalvoProtocol)`.
 
+The snapshot is never changed by processing. To use another value for one request, pass an **override** with the request: `TimingOverride`, `ZCalibrationOverride`, `SpotSizeOverride`, or `CorrectionOverride` for the scanner's X and Y field sizes, offsets, rotation, bit resolutions and flips (the files carry no flip). See [Parameters and overrides](../../reference/model/params-overrides.md#module-overrides) and [Processing: XY correction](processing-xy-correction.md#step-3-overrides-and-flips).
+
 ## Origins: where a value came from
 
 Every node (build, layer, laser, laser in a layer, parameters) has `origins: Origins`, a side table keyed by field name. It is empty for a node read exactly as the file has it. `get(field)` returns `None` for a value that is plainly from the file; `iter()` lists the rest in name order.
@@ -261,6 +263,6 @@ An attribute larger than `MAX_ATTRIBUTE_BYTES` (64 KiB) is not kept as metadata.
 
 - [Identity, metadata and context](../../reference/model/identity-meta-context.md): `BuildMeta`, `BuildIdentity`, `BuildContext`, `BuildPlate`, `LayerMeta`, `LaserMeta`, `LaserLayerMeta`, `BuildOverview`, `LayerDetail`, `Presence`, `Availability`, `ByLayer`.
 - [Channels, units and time](../../reference/model/channels-units-time.md): `ChannelDescriptor`, `Quantity`, `TimeValue`, `TimeAxis`.
-- [Parameters and overrides](../../reference/model/params-overrides.md): `LaserParameters`, `Equation`, `ParameterValue`.
+- [Parameters and overrides](../../reference/model/params-overrides.md): `LaserParameters`, `Equation`, `ParameterValue`, and the overrides (`CorrectionOverride` among them).
 - [Provenance, quality and extras](../../reference/model/provenance-quality-extra.md): `Origin`, `Origins`, `Provenance`, `QualityRecord`, `Extra`.
 - Source: [meta.rs](../../../../rust/model/src/meta.rs), [identity.rs](../../../../rust/model/src/identity.rs), [overview.rs](../../../../rust/model/src/overview.rs), [context.rs](../../../../rust/model/src/context.rs), [params.rs](../../../../rust/model/src/params.rs), [provenance.rs](../../../../rust/model/src/provenance.rs), [extra.rs](../../../../rust/model/src/extra.rs).

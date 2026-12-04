@@ -4,11 +4,11 @@ This page takes you from an empty Rust project to a program that opens a build f
 
 ## 1. Add the dependency
 
-Nothing is published to a registry. A consumer depends on the facade crate `build-log` by **git tag**, and pins a tag, never a branch or a commit. Tags have the form `v<version>`, and the tag always equals the version in the workspace [Cargo.toml](../../../Cargo.toml). These pages describe `0.1.0-rc.9`, so the tag is `v0.1.0-rc.9`:
+Nothing is published to a registry. A consumer depends on the facade crate `build-log` by **git tag**, and pins a tag, never a branch or a commit. Tags have the form `v<version>`, and the tag always equals the version in the workspace [Cargo.toml](../../../Cargo.toml). These pages describe `0.1.0-rc.11`, so the tag is `v0.1.0-rc.11`:
 
 ```toml
 [dependencies]
-build-log = { git = "https://github.com/Trusted-Metal/Build_Log_Library", tag = "v0.1.0-rc.9" }
+build-log = { git = "https://github.com/Trusted-Metal/Build_Log_Library", tag = "v0.1.0-rc.11" }
 ```
 
 Cargo records the tag and its commit in `Cargo.lock`. To move to another release, change `tag`, run `cargo update -p build-log`, and run your own tests.
@@ -31,7 +31,7 @@ For example:
 
 ```toml
 [dependencies]
-build-log = { git = "https://github.com/Trusted-Metal/Build_Log_Library", tag = "v0.1.0-rc.9", features = ["processing"] }
+build-log = { git = "https://github.com/Trusted-Metal/Build_Log_Library", tag = "v0.1.0-rc.11", features = ["processing"] }
 ```
 
 ## 3. Get a Rust toolchain and libhdf5
@@ -165,7 +165,7 @@ The library also ships small real files of each version (the **miniatures**). `t
 - **A missing or too old libhdf5 fails at build or link time, or at `open`.** Install libhdf5 1.10.8 or newer, or use `static-hdf5`.
 - **On Windows, the DLLs must be on `PATH`** when the program runs, not only when it builds.
 - **`source.channels(laser)` and `source.build()` read every layer the first time.** In a first program on a large file, prefer `layer_meta`.
-- **V18 files are not opened yet.** See [Status and roadmap](contributors/status-and-roadmap.md).
+- **V18 is provisional.** Its adapter is registered and opens a V18 `.lbl` archive. It reads the samples, the outcomes, the events and the event columns. It does not read the correction grids, the power calibration or a sensor's calibration data yet, and it has no writer. A V18 build as a bare `.h5` is refused with `WrongContainer`. See [Status and roadmap](contributors/status-and-roadmap.md).
 
 ## Next
 

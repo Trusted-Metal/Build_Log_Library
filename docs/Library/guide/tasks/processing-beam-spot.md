@@ -214,7 +214,7 @@ for laser in &detail.lasers {
 1. Reads the requested layer's metadata (that one layer only) to find the laser and its channels.
 2. Takes the laser's parameters from the build's overview, without walking the layers (see [Lazy sources](#lazy-sources)).
 3. Resolves the beam from the parameters of the laser, or of the `beam_from` laser. This is metadata only, so it is settled before any sample is read.
-4. Resolves the Z calibration: your override, then the file, then your `ZAssumptions`, narrowed to the stored width if your rule says so. It builds a `ZConverter` for each series, commanded first.
+4. Resolves the Z calibration: your override, then the file, then your `ZAssumptions`, narrowed to the stored width if your rule says so. It builds a `ZConverter` for each series, commanded first. `convert_z` resolves the Z with the same routine, so the two cannot differ.
 5. Chooses the laser's rows once with the selection and reads the commanded and the actual Z through them.
 6. Converts both series to millimetres.
 7. Reads the sample period: a unit the file states (`s`, `ms`, `us`, `ns`) is applied; a number with no unit is read by your `UnitlessPeriod`; with no period, your `TimingFallbacks::sample_period_s` is used.
@@ -277,6 +277,7 @@ On a lazy source, `BuildSource::build()` reads every layer the first time it is 
 - `spot_size` takes a laser's parameters from the build's **overview** when the requested layer records the laser. It calls `build()` only for a laser the layer does not record, or for a laser that the overview names under another name with the same number (a group `Laser_01` for a calibration of `Laser_1`).
 - `spot_size_beam` has no layer to prove that the laser exists, so it always calls `build()`.
 - **A name in the overview is not proof that the build holds the laser.** The overview lists the lasers that the calibration names; the build holds the lasers that a layer records. A laser that only the calibration names is an error from both accessors.
+- **The other accessors follow the same rule.** `correct_xy`, `convert_z` and `laser_position` read the one layer they are asked about and take the parameters from the overview, with the same internal routine (see [Position accessors](../../reference/processing/position-accessors.md#laser-facts-from-the-overview)).
 
 To list the beams of the calibration's lasers without reading any layer, call `resolve_beam_of` with the parameters from the overview (`source.overview()?.lasers`).
 
@@ -462,6 +463,7 @@ The kernel is built from three functions that you can also call directly:
 
 - [Beam and spot size](../../reference/processing/beam-spot-size.md): reference for `beam_units`, `beam`, `spot_size` and `spot_size_access`.
 - [Timing offsets and time shift](../../reference/processing/timing-time-shift.md) and [Calibration, Z conversion and stages](../../reference/processing/calibration-z-stage.md): the stages that `spot_size` runs before the kernel.
+- Other accessors that read a laser through any `BuildSource`: [`correct_xy`](../../reference/processing/position-accessors.md#correct_xy) (corrected X and Y), [`convert_z`](../../reference/processing/position-accessors.md#convert_z) (Z in millimetres, without the spot) and [`laser_position`](../../reference/processing/position-accessors.md#laser_position) (both, on the same rows). The guide is [Processing: XY correction](processing-xy-correction.md).
 - [Parameters and overrides](../../reference/model/params-overrides.md): `SpotSizeOverride` and the parameter snapshot.
 - [Processing internals](../contributors/processing-internals.md): how the stages are designed and verified against the reference vectors.
 - Source: [beam_units.rs](../../../../rust/processing/src/beam_units.rs), [beam.rs](../../../../rust/processing/src/beam.rs), [spot_size.rs](../../../../rust/processing/src/spot_size.rs), [spot_size_access.rs](../../../../rust/processing/src/spot_size_access.rs), [overrides.rs](../../../../rust/model/src/overrides.rs), and the facade test [spot_size_accessor.rs](../../../../rust/build-log/tests/spot_size_accessor.rs).

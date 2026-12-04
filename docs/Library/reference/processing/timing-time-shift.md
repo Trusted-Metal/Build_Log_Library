@@ -54,6 +54,15 @@ flowchart LR
 3. Compute the time of each kept row with `timestamps`.
 4. Shift each position series with `shift_series`. A commanded position takes the commanded offset; an actual position takes the actual offset.
 
+**The shift is the last stage.** It moves values that are already in millimetres:
+
+| Axis | Before the shift | Produced by |
+|---|---|---|
+| X and Y | `Stage::Corrected`: **the correction comes before the shift**, as in the reference implementation, which corrects the codes at load and shifts the corrected millimetres | [`correct_xy`](position-accessors.md#correct_xy) or [`XyCorrection`](xy-correction.md#xycorrection) |
+| Z | `Stage::Physical`: Z has no correction | [`convert_z`](position-accessors.md#convert_z) or [`ZConverter`](calibration-z-stage.md#zconverter) |
+
+The accessors `correct_xy`, `convert_z` and `laser_position` do not shift. Shift their results with `shift_series`. A converted Z series carries its native index (`ZSamples::rows()`); the X and Y result does not, so take the native index of its rows from the same selection ([`LaserRows`](../model/columns-selection.md#laserrows)), cut to `CorrectedLaser::n()`.
+
 ---
 
 ## Module timing_offsets
@@ -423,6 +432,7 @@ flowchart TD
 Rules:
 
 - **The shift is applied after the selection**, on the kept rows, using their timestamps (`origin + native index x native period`). A state filter leaves gaps in the axis; a position whose shifted time falls in a gap is interpolated across it.
+- **For X and Y, the shift is applied after the correction**, to the corrected millimetres (`Stage::Corrected` then `Stage::Shifted`).
 - **Only positions are shifted.** A commanded position takes the commanded offset, an actual position the actual offset. Power and state are the true laser-on signal and are never shifted.
 - The units of the offsets and the period are decided in [`timing_offsets`](#module-timing_offsets), not here.
 
@@ -574,8 +584,10 @@ assert_eq!(shifted.values().len(), z_mm.len());
 ## See also
 
 - [Processing: Z and time](../../guide/tasks/processing-z-time.md): how to use these functions together.
+- [Processing: XY correction](../../guide/tasks/processing-xy-correction.md): the correction of X and Y, which comes before the shift.
 - [Processing internals](../../guide/contributors/processing-internals.md): how the stages are designed and verified.
 - [Calibration, Z conversion and stages](calibration-z-stage.md): `Resolved` and `Stage`.
+- [XY correction](xy-correction.md) and [Position accessors](position-accessors.md): the stages before the shift.
 - [Beam and spot size](beam-spot-size.md): `spot_size`, which uses both modules.
 - [Parameters and overrides](../model/params-overrides.md): `LaserParameters`, `GalvoProtocol` and `TimingOverride`.
 - [Columns and selection](../model/columns-selection.md): `NativeIndex` and the read selection.

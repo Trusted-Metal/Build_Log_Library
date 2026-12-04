@@ -34,6 +34,8 @@ A **guard** is a test that protects a rule nobody should be able to break silent
 | A failed read is a typed origin, not a sentence | `no_free_text_not_read_origin_remains` | `the_guard_rejects_a_source_made_to_break_it` | [`typed_origins_guard.rs`](../../../../rust/io/tests/typed_origins_guard.rs) |
 | Every relative link and `#anchor` in every Markdown file resolves | `documentation_links_resolve` | `a_broken_link_of_each_kind_is_found`, `heading_anchors_follow_githubs_rules` | [`documentation.rs`](../../../../rust/build-log/tests/documentation.rs) |
 | The miniatures and the vectors match their hashes and budgets | `testdata_matches_checksums`, `the_vectors_match_their_checksums` | `each_way_a_folder_can_be_wrong_is_found`, `a_correct_folder_has_no_problems` | [`testdata_checksums.rs`](../../../../rust/testkit/tests/testdata_checksums.rs) |
+| Every Rust file below `rust/` starts with the licence header; `LICENSE` is the Consortium licence | `every_rust_file_of_the_library_has_the_licence_header`, `the_licence_file_is_there_and_is_the_consortium_licence` | `the_check_names_a_file_without_the_header_and_accepts_every_platforms_line_endings` | [`licence_header.rs`](../../../../rust/testkit/tests/licence_header.rs) |
+| The vendored corrector matches its hashes and its record, has no C interface, and `processing` depends on it with `default-features = false`; the copy is a release | `the_vendored_corrector_matches_its_record`, `the_vendored_copy_is_a_release` | `a_changed_file_is_caught`, `a_missing_file_is_caught`, `a_dependency_that_turns_the_defaults_on_is_caught`, `a_copy_that_holds_the_c_interface_files_is_caught` and others | [`vendored_corrector.rs`](../../../../rust/testkit/tests/vendored_corrector.rs) |
 | Each feature combination of the facade builds | `every_feature_combination_in_the_matrix_builds`, `no_default_features_leaves_the_model_only` | none (it is a build check) | [`feature_matrix.rs`](../../../../rust/build-log/tests/feature_matrix.rs) |
 
 ### The architecture guards in detail
@@ -53,6 +55,15 @@ A **guard** is a test that protects a rule nobody should be able to break silent
 ### Links in documentation
 
 `documentation_links_resolve` checks every relative link in every Markdown file of the repository. A link must point to a file or folder in the repository (tracked, or new and not ignored), and a `#fragment` must name a heading of the target. Its anchor rule follows GitHub: lower case; letters, digits, `-` and `_` kept; spaces become `-`; everything else dropped; a repeated heading gets `-1`, `-2`. Links inside fenced code blocks are ignored.
+
+### The licence and the vendored corrector
+
+Two guards in the test kit hold files that are not the library's code:
+
+- `licence_header.rs` fails and names every Rust file below `rust/` that does not start with the licence header. The vendored corrector is not checked there. Fix a failure by copying the header from the top of any other file.
+- `vendored_corrector.rs` holds `vendor/tmscanfieldcorrector/` to its hashes and its record. The copy is never edited by hand: fix a failure by refreshing it with `vendor/refresh-corrector.sh`.
+
+Both are described in [Licensing and vendoring](licensing-and-vendoring.md).
 
 ## Test data
 
@@ -87,6 +98,22 @@ Rules for the miniatures:
 - `testdata_matches_checksums` runs on every operating system in CI, which also proves a checkout did not change a byte (`*.h5` is marked binary in [`.gitattributes`](../../../../.gitattributes)).
 
 [`testdata/`](../../../../testdata) also holds the expectation files (`expectations/`, see below), the processing vectors (`vectors/`, with their own `SHA256SUMS`; see [Processing internals](processing-internals.md)), and `primitives.json`, the oracle of the HDF5 primitives' tests.
+
+### The vectors
+
+The vectors are JSON files of cases in [`testdata/vectors`](../../../../testdata/vectors). Each case holds its inputs and the outputs that Vision's own code returned for them. They are generated in Vision, never written by hand, and each has a line in [`testdata/vectors/SHA256SUMS`](../../../../testdata/vectors/SHA256SUMS). The library's tests compare their results with them bit for bit.
+
+| File | What it covers | Cases (pure, on miniatures) | Run by |
+|---|---|---|---|
+| `read_selection.json` | The read selection: a stride and the laser-state filter | 15, 20 | `rust/io/tests/read_selection_vectors.rs` |
+| `z_conversion.json` | Z calibration and conversion to millimetres | 24, 12 | `z_conversion_vectors.rs` in `rust/processing/tests` and `rust/build-log/tests` |
+| `time_shift.json` | Timing offsets and time shift | 67, 15 | `time_shift_vectors.rs`, in both folders |
+| `spot_size_resolver.json` | Resolving the beam model | 50, 11 | `spot_size_resolver_vectors.rs`, in both folders |
+| `spot_size_kernel.json` | The spot size kernel | 29, 11 | `spot_size_kernel_vectors.rs`, in both folders |
+| `xy_correction.json` | The XY correction, Identity pipeline only | 23, 25 | `xy_correction_vectors.rs`, in both folders (the processing test runs 22 of the pure cases) |
+| `xy_bitsgrid.json` | The XY correction with BitsGrid: `CorrectionMode::Grid` with a bits-domain grid | 24, 25 | `xy_bitsgrid_vectors.rs`, in both folders (the processing test runs all 24 pure cases) |
+
+Four of the miniature cases of each XY file are recorded sample by sample. An XY case also records which pipeline converted and, for a case on a file, Vision's warnings about a correction that was not applied; the library compares those too. **Do not edit a vector.** A change is a new file generated in Vision, a reviewed diff and a new line in `SHA256SUMS`. See [`testdata/README.md`](../../../../testdata/README.md) for where each file was made.
 
 ### The test kit
 
@@ -197,7 +224,7 @@ Print every line on failure, not just the first: one run then shows everything t
 | `cargo test -p build-log-io` | The primitives, dispatch, the adapters, the engine and the IO guards. |
 | `cargo test -p build-log-processing` | The pure vector cases. No libhdf5 needed. |
 | `cargo test -p build-log` | The architecture and documentation guards, the feature matrix, and the vector cases on miniatures. |
-| `cargo test -p build-log-testkit` | The test kit, and the checksums of the miniatures and the vectors. |
+| `cargo test -p build-log-testkit` | The test kit, the checksums of the miniatures and the vectors, the licence header and the vendored corrector. |
 | `cargo test -p build-log --test documentation` | Only the link check, after editing documentation. |
 
 On a machine without libhdf5, add `--features build-log/static-hdf5` to each command that builds the IO crate (see [Repository and build](repository-and-build.md)).
@@ -210,6 +237,7 @@ On a machine without libhdf5, add `--features build-log/static-hdf5` to each com
 - **Editing an expectation file by hand** defeats its purpose. Regenerate it from the miniature.
 - **Comparing samples by value in an expectation** is not possible: they are fingerprinted. Add or change the fingerprint through the generating script.
 - **A broken link or anchor anywhere in the repository** fails `documentation_links_resolve`, including in these pages.
+- **A new Rust file without the licence header** fails `every_rust_file_of_the_library_has_the_licence_header`. Copy the header from the top of any other file.
 
 ## Next
 
@@ -219,5 +247,6 @@ On a machine without libhdf5, add `--features build-log/static-hdf5` to each com
 
 - [Facade reference](../../reference/facade.md): the `testing` module for a consumer's own tests.
 - [Testing a consumer](../tasks/testing-a-consumer.md)
+- [Licensing and vendoring](licensing-and-vendoring.md): the licence header and the vendored corrector.
 - [Columns and selection](../../reference/model/columns-selection.md): `ColumnSource` and `InMemorySource`, which tests use to serve columns without a file.
 - [Availability and validation](../../reference/model/availability-validation.md): the reports that `check_validation` and `check_availability` compare.

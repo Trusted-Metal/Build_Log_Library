@@ -1,6 +1,6 @@
 # Parameters and overrides
 
-This page covers the parameter snapshot of a laser (the calibration of its optical train as the file holds it) and the override objects a caller passes with a processing request to replace some of those values. All items are in `build-log-model` and re-exported at the root of `build_log`. See [Identity, metadata and context](identity-meta-context.md) for the meaning of the "constructed by" markers.
+This page covers the parameter snapshot of a laser (the calibration of its optical train as the file holds it) and the override objects a caller passes with a processing request to replace some of those values: the timing, the Z calibration, the beam and the correction of X and Y. All items are in `build-log-model` and re-exported at the root of `build_log`. See [Identity, metadata and context](identity-meta-context.md) for the meaning of the "constructed by" markers.
 
 ## Contents
 
@@ -9,7 +9,7 @@ This page covers the parameter snapshot of a laser (the calibration of its optic
   - Values and equations: [`ParameterValue`](#parametervalue), [`GalvoProtocol`](#galvoprotocol), [`Equation`](#equation), [`EquationKind`](#equationkind), [`NamedConstant`](#namedconstant)
   - Origin texts: [`SCAN_HEAD_OFFSET_SIGN_OPPOSITE` and `BIT_RESOLUTION_GLOBAL`](#scan_head_offset_sign_opposite-and-bit_resolution_global)
   - [Parameter names](#parameter-names)
-- [Module `overrides`](#module-overrides): [`TimingOverride`](#timingoverride), [`ZCalibrationOverride`](#zcalibrationoverride), [`SpotSizeOverride`](#spotsizeoverride)
+- [Module `overrides`](#module-overrides): [`TimingOverride`](#timingoverride), [`ZCalibrationOverride`](#zcalibrationoverride), [`SpotSizeOverride`](#spotsizeoverride), [`CorrectionOverride`](#correctionoverride)
 
 ---
 
@@ -278,18 +278,25 @@ The kind of each value follows its field type: `Option<Quantity>` is `Quantity`,
 
 Source: [overrides.rs](../../../../rust/model/src/overrides.rs)
 
-The user's settings that a processing request carries: the timing offsets, the Z calibration and the spot-size beam.
+The user's settings that a processing request carries: the timing offsets, the Z calibration, the spot-size beam and the correction of X and Y.
 
-**What an override is.** A value the caller sets **replaces the file's value for this request**; a value it does not set leaves the file's value (and the library's resolution of it) as it is. Every field is an `Option`: `None` means "not overridden", which is not zero. The objects carry what a consumer application's machine settings carry today, and no more; in particular there is **no Z-offset override**.
+| Type | Carries | Passed to processing with |
+|---|---|---|
+| [`TimingOverride`](#timingoverride) | the offsets of the commanded and actual positions, in sample-period steps | `resolve_timing`, `SpotSizeRequest::with_timing_override` |
+| [`ZCalibrationOverride`](#zcalibrationoverride) | the Z field size and the Z bit resolutions | `resolve_z_calibration`, `SpotSizeRequest::with_z_override`, `ZRequest::with_z_override`, `PositionRequest::with_z_override` |
+| [`SpotSizeOverride`](#spotsizeoverride) | the beam | `resolve_beam`, `resolve_beam_of`, `spot_size_beam`, `SpotSizeRequest::with_beam_override` |
+| [`CorrectionOverride`](#correctionoverride) | the X and Y field sizes and offsets, the rotation, the X and Y bit resolutions, the flips | `resolve_xy_calibration`, `resolve_correction_inputs`, `CorrectionRequest::with_override`, `PositionRequest::with_override` |
+
+**What an override is.** A value the caller sets **replaces the file's value for this request**; a value it does not set leaves the file's value (and the library's resolution of it) as it is. Every field is an `Option`: `None` means "not overridden", which is not zero. The objects carry what a consumer application's machine settings carry today, and no more; in particular there is **no Z-offset override**. A request carries the override **as the user set it**: the library puts it over the file's values.
 
 The rules:
 
 - **Immutable.** Built once with the `with_*` methods, read through the fields.
 - **Hashable, with equal meaning equal bits.** Two overrides are equal when every value has the same bit pattern: a `NaN` equals the same `NaN`, and `0.0` is not `-0.0`. A request used as a key never finds two settings equal that would give different results. A `NaN` override is representable, because a consumer's settings can hold one.
-- **Listable by name.** `values()` gives every value that is set, by name, sorted by name, as `ParameterValue::Plain` (for `f64`) or `ParameterValue::Whole` (for `i64`). Nothing here serializes.
-- **Never validated here.** An override is what the user typed; whether it is usable is for the resolver to say, with a reason (see [Calibration, Z conversion and stages](../processing/calibration-z-stage.md)).
+- **Listable by name.** `values()` gives every value that is set, by name, sorted by name, as `ParameterValue::Plain` (for `f64`), `ParameterValue::Whole` (for `i64`) or `ParameterValue::Flag` (for `bool`). Nothing here serializes.
+- **Never validated here.** An override is what the user typed; whether it is usable is for the resolver to say, with a reason (see [Calibration, Z conversion and stages](../processing/calibration-z-stage.md) and [XY correction](../processing/xy-correction.md)).
 
-All three types share these methods:
+All four types share these methods:
 
 | Method | Signature | Purpose |
 |---|---|---|
@@ -298,7 +305,7 @@ All three types share these methods:
 | `values` | `fn values(&self) -> Vec<(&'static str, ParameterValue)>` | Every value set, by field name, sorted. |
 | `with_<field>` | `fn with_<field>(self, value) -> Self` | Builder: sets one field. One per field. |
 
-All three are **constructed by:** caller-options, `non_exhaustive`, and implement `Eq` and `Hash` by bit pattern.
+All four are **constructed by:** caller-options, `non_exhaustive`, and implement `Eq` and `Hash` by bit pattern.
 
 ### `TimingOverride`
 
@@ -373,9 +380,90 @@ assert!(!timing.is_empty());
 assert_eq!(beam.values().len(), 2);
 ```
 
+### `CorrectionOverride`
+
+```rust
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct CorrectionOverride {
+    pub field_size_x_mm: Option<f64>,
+    pub field_size_y_mm: Option<f64>,
+    pub offset_x_mm: Option<f64>,
+    pub offset_y_mm: Option<f64>,
+    pub rotation_deg: Option<f64>,
+    pub commanded_bit_resolution_x: Option<i64>,
+    pub commanded_bit_resolution_y: Option<i64>,
+    pub actual_bit_resolution_x: Option<i64>,
+    pub actual_bit_resolution_y: Option<i64>,
+    pub flip_x: Option<bool>,
+    pub flip_y: Option<bool>,
+}
+
+impl CorrectionOverride {
+    pub fn new() -> Self;
+    pub fn with_field_size_x_mm(self, millimetres: f64) -> Self;
+    pub fn with_field_size_y_mm(self, millimetres: f64) -> Self;
+    pub fn with_offset_x_mm(self, millimetres: f64) -> Self;
+    pub fn with_offset_y_mm(self, millimetres: f64) -> Self;
+    pub fn with_rotation_deg(self, degrees: f64) -> Self;
+    pub fn with_commanded_bit_resolution_x(self, bits: i64) -> Self;
+    pub fn with_commanded_bit_resolution_y(self, bits: i64) -> Self;
+    pub fn with_actual_bit_resolution_x(self, bits: i64) -> Self;
+    pub fn with_actual_bit_resolution_y(self, bits: i64) -> Self;
+    pub fn with_flip_x(self, flip: bool) -> Self;
+    pub fn with_flip_y(self, flip: bool) -> Self;
+    pub fn is_empty(&self) -> bool;
+    pub fn values(&self) -> Vec<(&'static str, ParameterValue)>;
+}
+```
+
+The correction of X and Y that the user set. A value that is not set is the file's. **The files carry no flip attribute, so a flip that is not set is off.**
+
+| Field | Builder | Meaning | Snapshot value it replaces |
+|---|---|---|---|
+| `field_size_x_mm`, `field_size_y_mm` | `with_field_size_x_mm(millimetres)`, `with_field_size_y_mm(millimetres)` | The field size of X and of Y, in millimetres. | `scanner.field_size_x`, `scanner.field_size_y` |
+| `offset_x_mm`, `offset_y_mm` | `with_offset_x_mm(millimetres)`, `with_offset_y_mm(millimetres)` | The scanner offset of X and of Y, in millimetres. | `scanner.offset_x`, `scanner.offset_y` |
+| `rotation_deg` | `with_rotation_deg(degrees)` | The rotation of the scanner, in degrees. | `scanner.rotation` |
+| `commanded_bit_resolution_x`, `commanded_bit_resolution_y` | `with_commanded_bit_resolution_x(bits)`, `with_commanded_bit_resolution_y(bits)` | The bit resolution of the commanded X and Y. | `galvo_x.commanded_bit_resolution`, `galvo_y.commanded_bit_resolution` |
+| `actual_bit_resolution_x`, `actual_bit_resolution_y` | `with_actual_bit_resolution_x(bits)`, `with_actual_bit_resolution_y(bits)` | The bit resolution of the actual X and Y. | `galvo_x.actual_bit_resolution`, `galvo_y.actual_bit_resolution` |
+| `flip_x`, `flip_y` | `with_flip_x(flip)`, `with_flip_y(flip)` | Whether X or Y is mirrored in the result. | none: the files have no flip |
+
+| Method | Behaviour |
+|---|---|
+| `new()` | No override: every value is the file's, and no flip is set. Same as `Default`. |
+| `is_empty()` | Whether nothing is set. **A flip set to `false` is set**, so `CorrectionOverride::new().with_flip_x(false)` is not empty, and is not equal to `CorrectionOverride::new()`. |
+| `values()` | Every value that is set, by field name, sorted by name. The `f64` fields are `ParameterValue::Plain`, the `i64` fields `ParameterValue::Whole`, the flips `ParameterValue::Flag`. |
+
+Equality and hashing compare the bits of each value, as for the other overrides: `with_rotation_deg(0.0)` is not `with_rotation_deg(-0.0)`, and a commanded resolution is not the same setting as an actual one of the same value.
+
+**How it reaches processing.** Pass it with [`CorrectionRequest::with_override`](../processing/xy-correction.md#correctionrequest) or [`PositionRequest::with_override`](../processing/position-accessors.md#positionrequest), or directly to `resolve_xy_calibration` and `resolve_correction_inputs`. A value from it has the origin `Origin::Overridden`; an unset flip has `Origin::Defaulted`. A BitsGrid does not use the field sizes or the rotation: `Applied::ignored_overrides()` lists the ones that were set, by the names `values()` gives.
+
+```rust
+use build_log::{CorrectionOverride, ParameterValue};
+
+let ovr = CorrectionOverride::new()
+    .with_field_size_x_mm(600.0)
+    .with_flip_x(true)
+    .with_flip_y(false)
+    .with_actual_bit_resolution_y(18)
+    .with_rotation_deg(0.0);
+assert!(!ovr.is_empty());
+assert_eq!(
+    ovr.values(),
+    vec![
+        ("actual_bit_resolution_y", ParameterValue::Whole(18)),
+        ("field_size_x_mm", ParameterValue::Plain(600.0)),
+        ("flip_x", ParameterValue::Flag(true)),
+        ("flip_y", ParameterValue::Flag(false)),
+        ("rotation_deg", ParameterValue::Plain(0.0)),
+    ]
+);
+```
+
 ## See also
 
 - [Events, images and grids](events-images-grids.md)
 - [Calibration, Z conversion and stages](../processing/calibration-z-stage.md)
+- [XY correction](../processing/xy-correction.md) and [Position accessors](../processing/position-accessors.md): where `CorrectionOverride` is used
 - [Beam and spot size](../processing/beam-spot-size.md)
 - [Reading metadata](../../guide/tasks/reading-metadata.md)

@@ -22,6 +22,9 @@ The three read methods are on `ColumnSource`, so you call them on the source fro
 |---|---|---|---|
 | `16` | no | no | yes |
 | `17` | yes | yes | yes |
+| `18` | yes | no | no |
+
+V18 declares `Events` and `EventColumns`, and not `Images`, `ImageRegions` or `CorrectionGrids`. Its camera images are members of the `.lbl` archive, not data of the HDF5 file, so they are reached through `Opened::archive()` (see [Archives](archives.md)). Its correction grids are kept in `extra` and not read yet.
 
 ```mermaid
 flowchart LR
@@ -78,7 +81,38 @@ fn print_series(source: &dyn BuildSource) -> Result<(), Error> {
 }
 ```
 
-`with_range(ColumnRange::Indices(a..b))` reads only records `a..b`. A time range is not supported for events.
+`with_range(ColumnRange::Indices(a..b))` reads only records `a..b`. V17 does not support a time range for events; V18 does (see below).
+
+### V18 sensor records
+
+In V18 every sensor is an OPC UA event log, and each sensor's records are **one set of columns for the whole build**, sorted by source time, with a layer label on each record. The library hides that layout behind the same request, with these differences:
+
+| | V17 | V18 |
+|---|---|---|
+| Series | Kinds `Sensor`, `Task`, `Run`, … | Always `EventKind::Sensor`; the path is the sensor's one name |
+| `data_type` | Declared by the file | `None`: no type is declared, so `typed` is always `None` |
+| Places | Where the series was recorded | One `Layer(id)` for each layer label, and `NoLayer` for label 0 (before the build) |
+| `records` of a place | As the file describes the place | The sensor's layer index's `Count`; no record is read |
+| `ColumnRange::Time { from, to }` | `UnsupportedInVersion` | **Supported**: the records whose source time is in `from..=to`. Both bounds must be in nanoseconds and `to` not before `from`, else `InvalidIndex` |
+| A place the file does not have | `NotPresent` from the metadata | `NotPresent` from the file |
+
+- **The place is the records that carry the layer's label.** A record that arrived late can sit among another layer's rows; the library keeps only the rows whose label matches.
+- **Records come back in time order**, then by row. An index range counts in that order.
+- **Values are text, as stored.** A record that had no value is the empty text; `values` is always present.
+- **Layer index or labels.** A sensor of a build that ended has a layer index that says where each label's rows are. A capture that was interrupted leaves records and no index; the library then derives the places from the records' labels, and the records read the same way.
+- **A label that is not a layer of the build** (no laser recorded that layer) is still a place of the series. Layer 0 is never a layer.
+- **A sensor that cannot be read** (a column missing, or stored as a type that would have to be converted) is reported on the build and left out; the build still opens.
+
+```rust
+use build_log::{ColumnRange, EventKind, EventPlace, EventRequest, ReadContext, TimeValue};
+
+let request = EventRequest::new(EventKind::Sensor, vec!["Chamber_Oxygen_Sensor_OPCUA".into()], EventPlace::Layer(layer))
+    .with_range(ColumnRange::Time {
+        from: TimeValue::from_file(from_ns, Some("ns")),
+        to: TimeValue::from_file(to_ns, Some("ns")),
+    });
+let columns = source.read_events(&request, &ReadContext::new())?;
+```
 
 ### The result: `EventColumns`
 
@@ -115,10 +149,10 @@ Every error carries the layer (for a layer place), the series as a channel (its 
 
 | `ErrorKind` | When |
 |---|---|
-| `NotPresent` | The metadata has no such series, or not in that place. The file is not touched. |
-| `Corrupt` | The metadata says the series is recorded there and the file does not hold it. |
-| `InvalidIndex` | The index range is outside the records. |
-| `UnsupportedInVersion` | A time range; or a source with no event columns. |
+| `NotPresent` | The metadata has no such series, or not in that place. The file is not touched. In V18 the file answers: the sensor, or the place's label, is not in it. |
+| `Corrupt` | The metadata says the series is recorded there and the file does not hold it; in V18, a layer index that names rows the sensor does not have. |
+| `InvalidIndex` | The index range is outside the records; in V18, a time range not in nanoseconds or that ends before it starts. |
+| `UnsupportedInVersion` | A time range on V17; or a source with no event columns. |
 | `Cancelled` | The token fired. |
 
 ## Camera images
@@ -164,7 +198,7 @@ Every error carries the layer, the phase as a channel and the operation `read_im
 | `NotPresent` | The build has no such channel, it is not an image, or the layer has no frame of it. |
 | `Corrupt` | The metadata says a frame is recorded and the file does not hold it. |
 | `InvalidIndex` | The region is outside the frame; the message gives the frame's dimensions. |
-| `UnsupportedInVersion` | A source with no image regions (V16). |
+| `UnsupportedInVersion` | A source with no image regions (V16, V18). |
 | `Cancelled` | The token fired. |
 
 ## Correction grids
@@ -212,7 +246,7 @@ Every error carries the laser, the grid name as a channel and the operation `rea
 | `ErrorKind` | When |
 |---|---|
 | `NotPresent` | The source has no such laser or grid. |
-| `UnsupportedInVersion` | A source with no grids. |
+| `UnsupportedInVersion` | A source with no grids (V18). |
 | `Cancelled` | The token fired. |
 
 ## Your own sources
@@ -223,7 +257,9 @@ Every error carries the laser, the grid name as a channel and the operation `rea
 
 - **Reading a typed value without its `valid` flag.** An invalid number is `NaN` and an invalid flag is `false`; neither is a reading.
 - **Padding event columns yourself.** Use `values_missing()` and `is_aligned()`, and treat the missing records as having no value.
-- **Asking for events by time.** Use index ranges.
+- **Asking for V17 events by time.** Use index ranges. V18 events accept a time range in nanoseconds.
+- **Expecting a typed view of V18 values.** V18 declares no type; parse the text yourself, and treat the empty text as no value.
+- **Looking for V18 images in the HDF5 file.** They are archive members.
 - **Swapping rows and columns.** Rows are the first stored dimension.
 - **Assuming grid axes or units.** The library states none; `interpretation` is `Unrecorded`.
 - **Replacing `NaN` in a grid.** It is what the file holds; the corrector decides.
@@ -237,4 +273,5 @@ Every error carries the laser, the grid name as a channel and the operation `rea
 - [Events, images and grids reference](../../reference/model/events-images-grids.md): `EventSeries`, `EventKind`, `EventRequest`, `EventPlace`, `EventColumns`, `TypedValues`, `ImageRequest`, `ImageRegion`, `ImageData`, `CorrectionGrid`, `GridRole`, `GridInterpretation`, `GridRequest`, `GridData`.
 - [Parameters and overrides](../../reference/model/params-overrides.md): `LaserParameters::grids`.
 - [Channels, units and time](../../reference/model/channels-units-time.md): `ChannelDescriptor`, `ImageFormat`, `NumericType`.
+- [IO: the V18 adapter](../../reference/io-v18.md#sensors): how V18 sensors are stored and read.
 - Source: [events.rs](../../../../rust/model/src/events.rs), [event_columns.rs](../../../../rust/model/src/event_columns.rs), [image_regions.rs](../../../../rust/model/src/image_regions.rs), [grids.rs](../../../../rust/model/src/grids.rs).

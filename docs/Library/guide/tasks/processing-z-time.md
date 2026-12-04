@@ -1,6 +1,6 @@
 # Processing: Z and time
 
-This page shows how to bring a laser's raw Z codes to millimetres and how to shift its position series in time by the scanner card's timing offsets. Both steps live in the Processing layer and work on values that you have already read through the model.
+This page shows how to bring a laser's raw Z codes to millimetres and how to shift its position series in time by the scanner card's timing offsets. Both steps live in the Processing layer. You can convert the Z of a laser from a file in one call with `convert_z`, or run each step yourself on values that you have already read through the model.
 
 ## Before you start
 
@@ -37,16 +37,72 @@ The table lists what you decide in this part of the pipeline.
 
 ## Stages
 
-A laser's data goes through named stages, in this order. A result names the last stage that was applied to it, so you can tell a raw value from a converted or shifted one.
+A laser's data goes through named stages, in this order. A result names the last stage that was applied to it, so you can tell a raw value from a converted, corrected or shifted one.
 
 | `Stage` | `Stage::name()` | Meaning | Produced by |
 |---|---|---|---|
 | `Stage::Raw` | `"raw"` | As stored in the file, after the read selection | the read functions of the model |
-| `Stage::Physical` | `"physical"` | In physical units: Z codes converted to millimetres | `ZConverter` (only Z is built) |
+| `Stage::Physical` | `"physical"` | In physical units: Z codes converted to millimetres | `ZConverter`, `convert_z` (Z only) |
+| `Stage::Corrected` | `"corrected"` | X and Y corrected and converted to millimetres | `XyCorrection`, `correct_xy` (X and Y only) |
 | `Stage::Shifted` | `"shifted"` | Moved in time by the scanner card's timing offsets | `shift_series` |
-| `Stage::Corrected` | `"corrected"` | Corrected with the correction grids | not built yet |
 
-`Stage` derives `Ord`, so `Stage::Raw < Stage::Physical < Stage::Shifted < Stage::Corrected`. The enum is `#[non_exhaustive]`: match it with a wildcard arm. The corrected stage is listed in [Status and roadmap](../contributors/status-and-roadmap.md).
+`Stage` derives `Ord`, so `Stage::Raw < Stage::Physical < Stage::Corrected < Stage::Shifted`. The enum is `#[non_exhaustive]`: match it with a wildcard arm.
+
+The two kinds of axis take different paths. **Z goes from physical to shifted**: it has no correction grid. **X and Y go from raw to corrected, then to shifted**: the correction comes before the shift. The correction of X and Y is in [Processing: XY correction](processing-xy-correction.md).
+
+```mermaid
+flowchart LR
+    R["Raw"] -->|"Z: this page"| P["Physical"]
+    R -->|"X, Y: XY correction"| C["Corrected"]
+    P --> S["Shifted"]
+    C --> S
+```
+
+## Two paths for Z
+
+| Path | Use it when | How |
+|---|---|---|
+| **The accessor** | You want a laser's Z in millimetres from a file, in one call. | [`convert_z`](#the-accessor-convert_z), below. |
+| **The pieces** | You hold the codes already, or need to control each step. | Steps 1 to 3 of this page. |
+
+Both paths give the same numbers. The time shift (steps 4 to 6) is the same for both.
+
+### The accessor: `convert_z`
+
+`convert_z(source, &ZRequest, context)` chooses the laser's rows once, resolves the Z calibration with your `ZAssumptions`, builds a converter per series and converts the codes in place. It returns `Result<Result<ConvertedZ, ZUnavailable>, Error>`.
+
+```rust
+use build_log::processing::{convert_z, ZAssumptions, ZRequest, ZSeriesOutcome};
+use build_log::{ReadContext, ReadSelection, StateRows, ZCalibrationOverride};
+
+let z = ZAssumptions {
+    field_size_mm: 400.0,
+    offset_mm: 0.0,
+    bit_resolution: 20,
+    narrow_to_stored_width: true,
+};
+let request = ZRequest::new(layer, laser.key.clone(), z)
+    .with_selection(ReadSelection::new().with_stride(1).with_rows(StateRows::All))
+    .with_z_override(ZCalibrationOverride::new().with_field_size_z_mm(100.0));
+
+match convert_z(source, &request, &ReadContext::new())? {
+    Ok(converted) => {
+        // converted.stage() is Stage::Physical; converted.used() is the calibration with origins
+        if let ZSeriesOutcome::Converted(samples) = converted.commanded() {
+            let times = build_log::processing::timestamps(samples.rows(), 0.0, 1e-5);
+            // shift samples.values() with shift_series (step 6)
+        }
+    }
+    Err(reason) => println!("no Z: {reason}"), // ZUnavailable
+}
+```
+
+- **Both series are checked**, even when you ask for one with `with_streams`. The first refusal (commanded first) is `ZUnavailable::ZRefused`.
+- **Each series has its own outcome:** `Converted(ZSamples)`, `Absent(ZSeriesAbsent)` (no channel, or a dataset that cannot be read) or `NotAsked`. An absent series does not lose the other.
+- **Each series keeps its own length** and its own `NativeIndex` (`ZSamples::rows()`).
+- **It does not shift.** Shift the values yourself with steps 4 to 6.
+
+To get the corrected X and Y and the converted Z of a laser on the same rows in one call, use [`laser_position`](../../reference/processing/position-accessors.md#laser_position). The full reference is [Position accessors](../../reference/processing/position-accessors.md).
 
 ## The flow
 
@@ -207,7 +263,7 @@ A field size of zero or less is **not** refused: zero gives 0 mm for every code,
 
 ### Converting one code: `bits_to_mm`
 
-`bits_to_mm(axis, code, field_size_mm, resolution, offset_mm)` applies the same formula to one code. It takes the axis so that X and Y can be added later without changing its shape; today `Axis::X` and `Axis::Y` return `ZRefusal::AxisNotBuilt`. It refuses only a resolution outside `1..=32`; use a `ZConverter` if you also want non-finite numbers refused.
+`bits_to_mm(axis, code, field_size_mm, resolution, offset_mm)` applies the same formula to one code. It takes the axis so that X and Y can be added without changing its shape; today `Axis::X` and `Axis::Y` return `ZRefusal::AxisNotBuilt`. X and Y are converted inside the correction instead: see [Processing: XY correction](processing-xy-correction.md). It refuses only a resolution outside `1..=32`; use a `ZConverter` if you also want non-finite numbers refused.
 
 ## Step 4: make the timestamps
 
@@ -316,7 +372,7 @@ If you already have an offset in seconds and in the shifter's convention, `apply
 
 ## Step 6: shift the position series
 
-`shift_series(&timing, &kind, &times, &values)` shifts one position series by the offset that belongs to it: a commanded position by the commanded offset and an actual position by the actual offset. The values keep their unit.
+`shift_series(&timing, &kind, &times, &values)` shifts one position series by the offset that belongs to it: a commanded position by the commanded offset and an actual position by the actual offset. The values keep their unit. **Shift X and Y after you correct them**: the corrected millimetres from [`correct_xy`](processing-xy-correction.md) are what the shift moves.
 
 ```rust
 use build_log::processing::{shift_series, ShiftRefusal};
@@ -363,6 +419,7 @@ The results are the same as the reference implementation's, bit for bit.
 ## Pitfalls
 
 - **Do not treat "absent" as zero.** `None` from `ZCalibration` means the file does not have the value. Choose your answer explicitly.
+- **Z is converted, not corrected.** It has no correction grid, whatever correction kind X and Y use, and goes from `Physical` straight to `Shifted`.
 - **The offset of Z has no override.** `ZCalibrationOverride` has a field size and two resolutions only.
 - **A resolution is not checked by the resolver.** `resolve_z_calibration` returns `0` or `-4` as given; `ZConverter::new` refuses it. If you narrow to the stored width first, an override of 33 bits on a channel stored as `int32` becomes 32 and converts.
 - **The sample period's unit is your reading.** A V17 file writes `10.0` with no unit. The reference implementation reads a unit-less value above 0.001 as microseconds and a smaller one as seconds. Pass the result in seconds to `with_native_period_s` and mark it with `Origin::CallerSupplied`.
@@ -373,12 +430,14 @@ The results are the same as the reference implementation's, bit for bit.
 
 ## Next
 
-[Processing: beam and spot size](processing-beam-spot.md): resolve a laser's beam and compute its spot size, which uses the converted and shifted Z from this page.
+[Processing: XY correction](processing-xy-correction.md): correct a laser's X and Y, and get its whole position (X, Y and Z) in one call with `laser_position`.
 
 ## See also
 
 - [Calibration, Z conversion and stages](../../reference/processing/calibration-z-stage.md): reference for `resolve_z_calibration`, `ZCalibration`, `Resolved`, `StoredWidths`, `ZConverter`, `bits_to_mm`, `ZRefusal` and `Stage`.
+- [Position accessors](../../reference/processing/position-accessors.md): reference for `convert_z`, `ZRequest`, `ConvertedZ`, `correct_xy` and `laser_position`.
+- [Processing: beam and spot size](processing-beam-spot.md): the spot size, which uses the converted and shifted Z from this page.
 - [Timing offsets and time shift](../../reference/processing/timing-time-shift.md): reference for `resolve_timing`, `RecordedTiming`, `TimingFallbacks`, `parse_offset_text`, `card_convention`, `apply_override`, `timestamps`, `shift_series` and `shift_channel`.
 - [Parameters and overrides](../../reference/model/params-overrides.md): `ZCalibrationOverride`, `TimingOverride` and the parameter snapshot.
 - [Processing internals](../contributors/processing-internals.md): how the stages are designed and verified against the reference vectors.
-- Source: [calibration.rs](../../../../rust/processing/src/calibration.rs), [z_conversion.rs](../../../../rust/processing/src/z_conversion.rs), [stage.rs](../../../../rust/processing/src/stage.rs), [timing_offsets.rs](../../../../rust/processing/src/timing_offsets.rs), [time_shift.rs](../../../../rust/processing/src/time_shift.rs), [overrides.rs](../../../../rust/model/src/overrides.rs).
+- Source: [calibration.rs](../../../../rust/processing/src/calibration.rs), [z_conversion.rs](../../../../rust/processing/src/z_conversion.rs), [z_access.rs](../../../../rust/processing/src/z_access.rs), [stage.rs](../../../../rust/processing/src/stage.rs), [timing_offsets.rs](../../../../rust/processing/src/timing_offsets.rs), [time_shift.rs](../../../../rust/processing/src/time_shift.rs), [overrides.rs](../../../../rust/model/src/overrides.rs).

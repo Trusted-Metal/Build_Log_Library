@@ -31,7 +31,7 @@ With `--no-default-features` the crate is the model only.
 pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 ```
 
-The version of this package, which is the version an application depends on (`0.1.0-rc.9` for this workspace). It is the third number of a `VersionReport`, next to the file's version and `CDM_VERSION`.
+The version of this package, which is the version an application depends on (`0.1.0-rc.11` for this workspace). It is the third number of a `VersionReport`, next to the file's version and `CDM_VERSION`.
 
 ### `hdf5` (re-export)
 
@@ -51,7 +51,7 @@ The HDF5 binding the library is built on (the crate `hdf5-metno` 0.12). A consum
 pub use build_log_archive as archive;
 ```
 
-The `.lbl` archive crate: reading the members of an archive by range, checking their CRC-32, sealing a working file, unsealing an archive and packing a bare HDF5 file. It contains no HDF5. Every item is listed in [Archive](archive.md). The file-system part (`FileArchive`, `seal`, `pack`, `unseal` and the sealing types) is not available on `wasm32`.
+The `.lbl` archive crate: reading the members of an archive by range, checking their CRC-32, sealing a working file, appending members to a sealed archive and marking it final, recovering an interrupted append, the done check (`Archive::check_done`, `DoneReport`), unsealing an archive and packing a bare HDF5 file. It contains no HDF5. Every item is listed in [Archive](archive.md); appending is in [Appending and recovery](archive.md#appending-and-recovery). The file-system part (`FileArchive`, `seal`, `pack`, `unseal`, `append_members`, `recover_append` and their types) is not available on `wasm32`.
 
 ### `processing` (re-export)
 
@@ -61,7 +61,7 @@ The `.lbl` archive crate: reading the members of an archive by range, checking t
 pub use build_log_processing as processing;
 ```
 
-The Processing layer: derived computation over model values (Z conversion, timing offsets and time shift, beam model and spot size). See [Calibration, Z conversion and stages](processing/calibration-z-stage.md), [Timing offsets and time shift](processing/timing-time-shift.md) and [Beam and spot size](processing/beam-spot-size.md).
+The Processing layer: derived computation over model values (Z conversion, timing offsets and time shift, beam model and spot size, XY correction, and the position accessors that read a laser's position from a build). See [Calibration, Z conversion and stages](processing/calibration-z-stage.md), [Timing offsets and time shift](processing/timing-time-shift.md), [Beam and spot size](processing/beam-spot-size.md), [XY correction](processing/xy-correction.md) and [Position accessors](processing/position-accessors.md).
 
 ## Opening a build
 
@@ -101,7 +101,7 @@ pub fn open_at(mount: &hdf5::Group) -> Result<Opened, Error>
 |---|---|
 | `UnsupportedInVersion` | The linked libhdf5 is older than `io::LIBHDF5_MINIMUM`; the HDF5 member of an archive does not start where a stock HDF5 library looks for it; the version has no reader. |
 | `WrongContainer` | The extension names one kind of file and the content is the other, or the file's kind is not the one its version lives in. |
-| `Unsealed` | The path is an archive's working file, or a seal that was interrupted. |
+| `Unsealed` | The path is an archive's working file, or a seal that was interrupted, or an archive whose append was interrupted (an append note `<path>.append` exists: call `archive::recover_append`). |
 | `Corrupt` | The file is damaged; a marker cannot be a version; two markers disagree; markers are on two mounts (use `open_at` on the one you want); the marker is not where its version keeps it. |
 | `Unversioned` | No marker that any registered version uses is present. |
 | `UnsupportedVersion` | The marker names a version that no adapter reads. It carries `found` and `supported`. |
@@ -150,6 +150,7 @@ A build that was opened: the source of its metadata and columns, the version of 
 | `container(&self)` | `ContainerKind` | `BareHdf5` or `Archive`. For `open_at` it is the kind the version declares, since the caller's file is not looked at. |
 | `archive(&self)` | `Option<&archive::FileArchive>` | The archive the build was read from, with its members and manifest (machine configuration, logs, images, which this library does not read). `None` for a bare HDF5 file. |
 | `check_file(&self)` | `Option<archive::FileState>` | Whether the archive is still the file that was opened. `None` for a bare HDF5 file, which is not watched. |
+| `check_done(&self)` | `Result<Done, Error>` | The **done** check: how the build ended, and whether the archive is final, intact and holds every expected member. **Reads the whole archive**, the HDF5 member too. See [`Done`](#done). |
 
 `check_file` answers one of:
 
@@ -160,6 +161,52 @@ A build that was opened: the source of its metadata and columns, the version of 
 | `Removed` | No file is at the path any more. The open handle still reads what it read. |
 | `Modified` | The file was changed in place. The source answers `FileChanged` from now on; open the file again. On Windows an open archive keeps writers out, so this cannot happen there. |
 
+### `Done`
+
+*(feature `hdf5`)*
+
+```rust
+pub use build_log_io::container::Done;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Done {
+    pub outcome: Outcome,
+    pub archive: Option<DoneReport>,
+    pub file: Option<FileState>,
+}
+
+impl Done {
+    pub fn is_done(&self) -> bool
+}
+```
+
+`Outcome` is `build_log::Outcome`; `DoneReport` and `FileState` are `build_log::archive::DoneReport` and `build_log::archive::FileState`.
+
+What [`Opened::check_done`](#opened) found (decision F41): the answer a capture needs before it deletes its local copy of a build. Constructed by the library only. Source: [`done.rs`](../../../rust/io/src/container/done.rs), [`open.rs`](../../../rust/build-log/src/open.rs).
+
+| Field | Meaning |
+|---|---|
+| `outcome` | How the build ended, from the build's own record (`Outcome::Complete`, `InProgress`, `NotRecorded` or `Other`) |
+| `archive` | The archive's part, from [`Archive::check_done`](archive.md#archivecheck_done). `None` for a bare HDF5 file |
+| `file` | What the path names now, compared with the file that was verified, asked **after** the reads. `None` for a bare HDF5 file. Only `Unchanged` means the file at the path is the one that was checked |
+
+`is_done` is `true` only when `outcome` is `Outcome::Complete`, `archive` is a `DoneReport` whose `is_done()` is true (final, nothing damaged, nothing missing), and `file` is `Some(FileState::Unchanged)`. A bare HDF5 file is therefore never done in this sense, and neither is an archive that was replaced or removed after it was opened.
+
+**`Opened::check_done` errors:** the errors of reading the whole build (`BuildSource::build`); `FileChanged` if the archive was modified in place before or while it was read; `UnsupportedInVersion` if a member is compressed; `IoError`. A damaged member is not an error: it is listed in `DoneReport::damaged`.
+
+**Cost.** It reads every byte of the archive to check the CRC-32 of each member. Call it once, as the final verification, never on every query.
+
+```rust
+let opened = build_log::open("build.lbl")?;
+let done = opened.check_done()?;
+if done.is_done() {
+    // safe to delete the capture's local copy
+} else if let Some(report) = &done.archive {
+    println!("final: {:?}, damaged: {:?}, missing: {:?}", report.final_state, report.damaged, report.missing);
+}
+```
+
 ### `supported_versions` and `library_versions`
 
 ```rust
@@ -169,7 +216,7 @@ pub fn library_versions() -> LibraryVersions
 
 | Function | Returns |
 |---|---|
-| `supported_versions` | The file versions the production registry can open, in version order (currently `["16", "17"]`). |
+| `supported_versions` | The file versions the production registry can open, in version order (currently `["16", "17", "18"]`). |
 | `library_versions` | The library's own versions and what it can open, without a file. |
 
 Neither needs a file or fails.
@@ -323,7 +370,7 @@ No feature changes the on-disk format: a feature adds or removes code, never wha
 
 | Feature | Default | Adds | Implies |
 |---|---|---|---|
-| `hdf5` | yes | `open`, `open_at`, `open_with`, `open_at_with`, `Opened`, `Registry`, `VersionKey`, `supported_versions`, `library_versions`, `LibraryVersions`, the `hdf5` binding, the `io` and `testing` modules | `archive` |
+| `hdf5` | yes | `open`, `open_at`, `open_with`, `open_at_with`, `Opened`, `Done`, `Registry`, `VersionKey`, `supported_versions`, `library_versions`, `LibraryVersions`, the `hdf5` binding, the `io` and `testing` modules | `archive` |
 | `archive` | through `hdf5` | The `archive` module. No HDF5; builds for `wasm32` without its file-system part | |
 | `processing` | no | The `processing` module | |
 | `static-hdf5` | no | Compiles libhdf5 from source instead of linking the system library (needs CMake and a C compiler) | `hdf5` |

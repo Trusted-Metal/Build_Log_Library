@@ -4,19 +4,19 @@ This page shows how the library is split into crates, which crate may depend on 
 
 ## The crates
 
-The workspace has six crates under [`rust/`](../../../rust). Four are the library's layers, one is the facade that consumers depend on, and two exist only for tests.
+The workspace has seven crates under [`rust/`](../../../rust). Four are the library's layers, one is the facade that consumers depend on, and two exist only for tests.
 
 | Crate | Folder | Layer | What it holds |
 |---|---|---|---|
 | `build-log-model` | [rust/model](../../../rust/model) | Model | The Common Data Model: plain data types, the `BuildSource` and `ColumnSource` traits, validation and availability. No I/O and no HDF5. |
 | `build-log-archive` | [rust/archive](../../../rust/archive) | Container | The `.lbl` archive: a ZIP file whose members are stored uncompressed, read by byte range, sealed, unsealed and packed. No HDF5: the HDF5 member is just bytes here. |
-| `build-log-io` | [rust/io](../../../rust/io) | IO | HDF5 files to the model: container detection, version dispatch, the V16 and V17 adapters, the column engine and its cache, the HDF5 primitives. Links libhdf5. |
-| `build-log-processing` | [rust/processing](../../../rust/processing) | Processing | Computation over model values: Z calibration and conversion, timing offsets and time shift, beam model and spot size. No HDF5. |
+| `build-log-io` | [rust/io](../../../rust/io) | IO | HDF5 files to the model: container detection, version dispatch, the V16, V17 and V18 adapters (V18 is provisional), the column engine and its cache, the HDF5 primitives. Links libhdf5. |
+| `build-log-processing` | [rust/processing](../../../rust/processing) | Processing | Computation over model values: Z calibration and conversion, the correction of X and Y, timing offsets and time shift, beam model and spot size. No HDF5. Calls the vendored corrector for its arithmetic. |
 | `build-log` | [rust/build-log](../../../rust/build-log) | Facade | The one crate a consumer depends on. Re-exports the model at its root and the other layers behind features, and provides `open`. |
 | `build-log-testkit` | [rust/testkit](../../../rust/testkit) | none (dev only) | Where tests find the committed miniatures and the large local fixtures. |
 | `build-log-conformance` | [rust/conformance](../../../rust/conformance) | none (dev only) | What the model must show for each committed miniature, checked against independent expectation files. |
 
-Every crate's `lib.rs` starts with a `//!` description that states its layer and what it may depend on; a test checks that it does.
+Every crate's `lib.rs` starts, after the licence header, with a `//!` description that states its layer and what it may depend on; a test checks that it does.
 
 ## Dependencies between crates
 
@@ -29,11 +29,13 @@ flowchart BT
     facade["build-log (facade)"]
     testkit["build-log-testkit (dev only)"]
     conformance["build-log-conformance (dev only)"]
+    corrector["tmscanfieldcorrector (vendored, outside the workspace)"]
 
     archive --> model
     io --> model
     io --> archive
     processing --> model
+    processing --> corrector
     facade --> model
     facade -- "feature archive" --> archive
     facade -- "feature hdf5" --> io
@@ -49,6 +51,16 @@ flowchart BT
 ```
 
 Solid arrows are normal dependencies; dotted arrows are dev-dependencies (tests only). The facade's arrows to the archive, IO and Processing crates are optional and switched on by features.
+
+### The vendored corrector
+
+`build-log-processing` depends on `tmscanfieldcorrector`, the corrector's apply-only release, by path: `path = "../../vendor/tmscanfieldcorrector", default-features = false`. It calls the corrector's functions directly for the arithmetic of the Z conversion and the XY correction.
+
+- **It is outside the workspace.** The root `Cargo.toml` excludes `vendor/tmscanfieldcorrector`, so it is a dependency, not a member. The allowed-edges list governs workspace crates only, so it has no rule for this edge.
+- **It is not part of the public API.** No corrector type appears in a public signature of `build-log-processing`, so a change in the corrector does not reach a consumer through the library.
+- **`default-features = false` is required.** The defaults would add the corrector's C interface and its ZIP loader.
+
+See [Licensing and vendoring](contributors/licensing-and-vendoring.md) for the rules of the copy.
 
 ### The allowed edges
 
@@ -98,7 +110,7 @@ The features are declared in [rust/build-log/Cargo.toml](../../../rust/build-log
 |---|---|---|---|
 | `hdf5` | yes | Opening a build: `open`, `open_at`, `open_with`, `open_at_with`, `supported_versions`, `library_versions`, `Opened`, `LibraryVersions`, `Registry`, `VersionKey`; the HDF5 binding as `build_log::hdf5`; the module `build_log::io`; the module `build_log::testing`. | `archive` |
 | `archive` | through `hdf5` | The `.lbl` archive as the module `build_log::archive`: reading members, sealing, unsealing and packing. No HDF5. | none |
-| `processing` | no | The Processing layer as the module `build_log::processing`. | none |
+| `processing` | no | The Processing layer as the module `build_log::processing`. It brings the vendored corrector into the build, as a private dependency of the Processing crate. | none |
 | `static-hdf5` | no | Compiles libhdf5 from source (with zlib) instead of linking the installed library. Needs CMake and a C compiler. | `hdf5` |
 | `jobs`, `specta` | no | Placeholders that add nothing yet. See [Status and roadmap](contributors/status-and-roadmap.md). | `jobs` implies `hdf5` |
 

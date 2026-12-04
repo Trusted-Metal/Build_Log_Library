@@ -1,6 +1,6 @@
 # Build Log Library documentation
 
-The Build Log Library reads the per-build records of laser powder bed fusion (LPBF) builds. Each record is an HDF5 file, or from V18 on an `.lbl` archive that holds one. The library reads every version of the format through one **Common Data Model** (CDM), and it computes derived values from that model, such as Z in millimetres, time-shifted positions and spot size. It is written in Rust.
+The Build Log Library reads the per-build records of laser powder bed fusion (LPBF) builds. Each record is an HDF5 file, or from V18 on an `.lbl` archive that holds one. The library reads every version of the format through one **Common Data Model** (CDM), and it computes derived values from that model, such as Z in millimetres, corrected X and Y, time-shifted positions and spot size. It is written in Rust.
 
 This documentation has two parts:
 
@@ -36,8 +36,9 @@ This documentation has two parts:
 | Read OPC UA events, camera images and correction grids | [Events, images and grids](guide/tasks/events-images-grids.md) |
 | Find out what is usable and what is wrong in a build | [Availability and validation](guide/tasks/availability-validation.md) |
 | Convert Z to millimetres and shift positions in time | [Processing: Z and time](guide/tasks/processing-z-time.md) |
+| Correct a laser's X and Y, or read its whole position in one call | [Processing: XY correction](guide/tasks/processing-xy-correction.md) |
 | Resolve a beam model and compute spot size | [Processing: beam and spot size](guide/tasks/processing-beam-spot.md) |
-| Work with `.lbl` archives (read, seal, unseal, pack) | [Archives](guide/tasks/archives.md) |
+| Work with `.lbl` archives (read, seal, unseal, pack, append, check that a file is done) | [Archives](guide/tasks/archives.md) |
 | Handle errors | [Errors](guide/tasks/errors.md) |
 | Test your own application against the library | [Testing a consumer](guide/tasks/testing-a-consumer.md) |
 
@@ -51,6 +52,7 @@ This documentation has two parts:
 | Adding support for a new file version | [Adding a version](guide/contributors/adding-a-version.md) |
 | How processing stages are designed and verified | [Processing internals](guide/contributors/processing-internals.md) |
 | Test conventions, guards, test data and conformance | [Testing and conformance](guide/contributors/testing-and-conformance.md) |
+| The licence header and the vendored corrector | [Licensing and vendoring](guide/contributors/licensing-and-vendoring.md) |
 | What exists and what is not built yet | [Status and roadmap](guide/contributors/status-and-roadmap.md) |
 
 ## Reference
@@ -62,8 +64,8 @@ See the [Reference index](reference/README.md) for how entries are laid out.
 | `build-log` (the facade) | [Facade](reference/facade.md) |
 | `build-log-model` | [Identity, metadata and context](reference/model/identity-meta-context.md) · [Channels, units and time](reference/model/channels-units-time.md) · [Columns and selection](reference/model/columns-selection.md) · [Events, images and grids](reference/model/events-images-grids.md) · [Parameters and overrides](reference/model/params-overrides.md) · [Provenance, quality and extras](reference/model/provenance-quality-extra.md) · [Availability and validation](reference/model/availability-validation.md) · [Capabilities and errors](reference/model/capabilities-errors.md) |
 | `build-log-archive` | [Archive](reference/archive.md) |
-| `build-log-io` | [IO](reference/io.md) |
-| `build-log-processing` | [Calibration, Z conversion and stages](reference/processing/calibration-z-stage.md) · [Timing offsets and time shift](reference/processing/timing-time-shift.md) · [Beam and spot size](reference/processing/beam-spot-size.md) |
+| `build-log-io` | [IO](reference/io.md) · [IO: V18](reference/io-v18.md) |
+| `build-log-processing` | [Calibration, Z conversion and stages](reference/processing/calibration-z-stage.md) · [XY correction](reference/processing/xy-correction.md) · [Position accessors](reference/processing/position-accessors.md) · [Timing offsets and time shift](reference/processing/timing-time-shift.md) · [Beam and spot size](reference/processing/beam-spot-size.md) |
 
 ## Conventions in these pages
 
@@ -71,4 +73,4 @@ See the [Reference index](reference/README.md) for how entries are laid out.
 - **Feature gates** are marked like this: *(feature `hdf5`)*. An item without a mark is always available.
 - **Source links** point at the file that defines an item. That file is authoritative if it ever disagrees with these pages.
 - **Diagrams** use Mermaid and render on GitHub.
-- These pages describe workspace version `0.1.0-rc.9`. Parts that are not built yet are listed only in [Status and roadmap](guide/contributors/status-and-roadmap.md).
+- These pages describe workspace version `0.1.0-rc.11`. Parts that are not built yet are listed only in [Status and roadmap](guide/contributors/status-and-roadmap.md).

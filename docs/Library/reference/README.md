@@ -10,11 +10,11 @@ Entries are grouped by **crate**, then by **module**, then by **item**.
 |---|---|---|
 | `build-log` (the facade) | The crate a consumer depends on: opening a build, the `io` and `testing` modules, the re-exports and the features | [Facade](facade.md) |
 | `build-log-model` | The Common Data Model: every type a build is read into | [Identity, metadata and context](model/identity-meta-context.md) · [Channels, units and time](model/channels-units-time.md) · [Columns and selection](model/columns-selection.md) · [Events, images and grids](model/events-images-grids.md) · [Parameters and overrides](model/params-overrides.md) · [Provenance, quality and extras](model/provenance-quality-extra.md) · [Availability and validation](model/availability-validation.md) · [Capabilities and errors](model/capabilities-errors.md) |
-| `build-log-archive` | The `.lbl` archive: reading members, sealing, unsealing, packing | [Archive](archive.md) |
-| `build-log-io` | The HDF5 side: libhdf5 checks, the container module, and a summary of the internal modules | [IO](io.md) |
-| `build-log-processing` | Derived values computed from model data | [Calibration, Z conversion and stages](processing/calibration-z-stage.md) · [Timing offsets and time shift](processing/timing-time-shift.md) · [Beam and spot size](processing/beam-spot-size.md) |
+| `build-log-archive` | The `.lbl` archive: reading members, sealing, unsealing, packing, appending, recovery and the done check | [Archive](archive.md) |
+| `build-log-io` | The HDF5 side: libhdf5 checks, the container module, the V18 adapter and its writer, and a summary of the internal modules | [IO](io.md) · [IO: V18](io-v18.md) |
+| `build-log-processing` | Derived values computed from model data | [Calibration, Z conversion and stages](processing/calibration-z-stage.md) · [XY correction](processing/xy-correction.md) · [Position accessors](processing/position-accessors.md) · [Timing offsets and time shift](processing/timing-time-shift.md) · [Beam and spot size](processing/beam-spot-size.md) |
 
-The dev-only crates `build-log-conformance` and `build-log-testkit` are not part of the public surface and have no reference page; see [Testing and conformance](../guide/contributors/testing-and-conformance.md).
+The dev-only crates `build-log-conformance` and `build-log-testkit` are not part of the public surface and have no reference page; see [Testing and conformance](../guide/contributors/testing-and-conformance.md). The vendored corrector `tmscanfieldcorrector` (in `vendor/`, outside the workspace) is a dependency of `build-log-processing` only and is not re-exported; see [Licensing and vendoring](../guide/contributors/licensing-and-vendoring.md).
 
 ## Where a name lives
 
@@ -74,7 +74,7 @@ This documents the facade with its default features (`hdf5`, and so `archive`). 
 | `cargo doc -p build-log --no-default-features --open` | The model only |
 | `cargo doc -p build-log --features static-hdf5 --open` | The default set, on a machine without libhdf5 installed (needs CMake and a C compiler; the first build takes a few minutes) |
 
-The IO layer's internal modules (`adapters`, `columns`, `dispatch`, `hdf5`, `toolkit`) are marked `#[doc(hidden)]` and do not appear in rustdoc. They are summarised in [IO: Internal modules](io.md#internal-modules).
+The IO layer's internal modules (`adapters`, `columns`, `dispatch`, `hdf5`, `toolkit`) are marked `#[doc(hidden)]` and do not appear in rustdoc. They are summarised in [IO: Internal modules](io.md#internal-modules), and the V18 adapter and its writer are described in [IO: V18](io-v18.md).
 
 ## See also
 

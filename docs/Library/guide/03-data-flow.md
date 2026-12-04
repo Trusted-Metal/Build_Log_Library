@@ -12,7 +12,7 @@ flowchart LR
     Adapter --> Discovery["4. Discovery: overview, layers, layer_meta, build"]
     Adapter --> Columns["5. Column reads: engine and cache"]
     Columns --> Selection["6. Selection: stride and state filter"]
-    Selection --> Processing["7. Processing: raw, physical, shifted"]
+    Selection --> Processing["7. Processing: raw, physical, corrected, shifted"]
 ```
 
 | Stage | Crate and module | Result |
@@ -23,7 +23,7 @@ flowchart LR
 | 4. Discovery | `build-log-model`, [column.rs](../../../rust/model/src/column.rs) | Metadata as model types |
 | 5. Column reads | `build-log-io`, [columns](../../../rust/io/src/columns) | `ColumnData` |
 | 6. Selection | `build-log-model`, [selection.rs](../../../rust/model/src/selection.rs) | `SelectedColumn` with native indices |
-| 7. Processing | `build-log-processing` | Converted and shifted series, spot size |
+| 7. Processing | `build-log-processing` | Converted, corrected and shifted series, spot size |
 
 Stages 1 to 3 happen inside `open`. Stages 4 to 7 happen when the caller asks.
 
@@ -65,7 +65,7 @@ sequenceDiagram
 
 1. `.lbl` is an archive; `.h5` and `.hdf5` (any case) are bare HDF5; any other extension, or none, lets the content decide.
 2. If the extension names one kind and the content is the other, the answer is `WrongContainer`.
-3. For an archive, the archive is opened and its central directory read. A working file that has not been sealed is `Unsealed`; a damaged archive is `Corrupt`. The archive stays open, so nothing can change under the source.
+3. For an archive, the archive is opened and its central directory read. A working file that has not been sealed is `Unsealed`, and so is an archive with an append note beside it (`<path>.append`, left by an interrupted append) until `recover_append` has run; a damaged archive is `Corrupt`. The archive stays open, so nothing can change under the source.
 4. If the content is neither HDF5 nor an archive, detection says nothing and the file is opened as HDF5, which reports what is wrong.
 
 An archive's HDF5 member starts at byte 4096, where a stock libhdf5 looks for a superblock, so the same HDF5 call opens both kinds of file.
@@ -77,13 +77,17 @@ An archive's HDF5 member starts at byte 4096, where a stock libhdf5 looks for a 
 3. The marker becomes a `VersionKey`. An integer of any width, an array of one integer, or a text all give the same key (`17` and `"17"` both give `"17"`). An empty text, a float or an array of several values is `Corrupt`.
 4. No marker anywhere is `Unversioned`. Markers on two mounts are `Corrupt`; the dispatcher does not choose (open the mount you want with `open_at`).
 5. The key is matched **exactly** in the registry ([registry.rs](../../../rust/io/src/dispatch/registry.rs)). An unknown key is `UnsupportedVersion { found, supported }`.
-6. The version's declared container must be the file's kind, otherwise `WrongContainer`. V16 and V17 declare `BareHdf5`, so an `.lbl` holding a V17 file is refused.
+6. The version's declared container must be the file's kind, otherwise `WrongContainer`. V16 and V17 declare `BareHdf5` and V18 declares `Archive`, so an `.lbl` holding a V17 file is refused, and so is a bare V18 HDF5 file.
 
 ### 3. The adapter builds a lazy source
 
 The adapter's reader receives the mount group and reads every path relative to it. That is why `open_at(&group)` gives the same build from a group nested anywhere in a caller's file.
 
 The reader reads **the build's own level and the list of layer ids, and no layer**. Faults at that level are reported by `open`; a fault inside a layer is reported when that layer is read. For a build from an archive, the source is wrapped in a [`GuardedSource`](../../../rust/io/src/container/guarded.rs), which checks before every call whether the file was modified in place and answers `FileChanged` from then on.
+
+### Checking that a file is done
+
+`Opened::check_done()` is not part of opening; a capture calls it before it deletes its local copy. It reads the build's outcome (through `build()`, so every layer the first time), then reads and checks the CRC-32 of every member of the archive (the HDF5 member too, so it costs a full read), and then asks whether the path still names the file that was checked. The result is a [`Done`](../../../rust/io/src/container/done.rs); `Done::is_done()` is true only when the build is `Complete`, the archive is final and whole, and the file is `Unchanged`. A bare HDF5 file is never done. If the archive changes during the check, the answer is `FileChanged`. See [Archives](tasks/archives.md).
 
 ## Discovery: what is read when
 
@@ -130,9 +134,9 @@ flowchart TD
 The rules, in order:
 
 1. **The token is checked first**, and again before every block. A cancelled read returns `Cancelled` and no partial column.
-2. **The result is typed by what is stored**, not by what the metadata says: `int16` gives `ColumnData::I16`, `float32` gives `ColumnData::F32`, and so on.
-3. **The range is the dataset's own.** `ColumnRange::All` is every value, `Indices(a..b)` the values `a..b`, and `a..a` an empty column. A range past the stored count is `InvalidIndex` and says the count. A `ColumnRange::Time` range is `UnsupportedInVersion` for files, because no current version stores a segment table.
-4. **Blocks are cached** per open file. The unit is a decoded, native block; a hit is served whatever the budget and a range inside one block is a slice of it, with no copy. A miss is kept only if it fits the read's budget. The budget comes from `ReadContext::with_cache_budget(bytes)` and **defaults to 0, which keeps nothing**. Several threads can read at once; a block is decoded once, and the others wait for it. `ColumnSource::cache_stats()` reports hits, misses, evictions and bytes held.
+2. **The result is typed by what is stored**, not by what the metadata says: `int16` gives `ColumnData::I16`, `float32` gives `ColumnData::F32`, and so on. One exception is a **coded** column: a dataset that names the `delta_zigzag` coding in its `h5path_encoding` attribute stores `uint32` changes that stand for `int32` values, and is read as `ColumnData::I32`. The engine decodes it losslessly from the start of the run (`h5path_delta_restart_points` values) that holds the first row asked for. A coding the engine does not know is refused, never read as its raw values ([hdf5/delta.rs](../../../rust/io/src/hdf5/delta.rs)). V18 may store its coordinates this way.
+3. **The range is the dataset's own.** `ColumnRange::All` is every value, `Indices(a..b)` the values `a..b`, and `a..a` an empty column. A range past the stored count is `InvalidIndex` and says the count. A `ColumnRange::Time` range of samples is `UnsupportedInVersion` for files, because no version stores a segment table. V18 records each laser's sample period and the window of each layer, but those are nominal times, not a table of segments. (V18's sensor records, read with `read_events`, do take a time range.)
+4. **Blocks are cached** per open file. The unit is a decoded, native block; a hit is served whatever the budget and a range inside one block is a slice of it, with no copy. A miss is kept only if it fits the read's budget; a block that does not fit is not decoded whole, only the rows asked for are. The budget comes from `ReadContext::with_cache_budget(bytes)` and **defaults to 0, which keeps nothing**. Several threads can read at once; a block is decoded once, and the others wait for it. `ColumnSource::cache_stats()` reports hits, misses, evictions and bytes held. A caller that wants to own the values can take the result's buffer back with `ColumnData::into_f64_vec` or `Shared::try_into_vec`, without a copy when nothing else holds it (see [Reading columns](tasks/reading-columns.md)).
 5. **Precision** is applied per block: `Precision::Native` returns the stored type; `F32` and `F64` convert, rounding to the nearest.
 6. **Every error carries the layer, laser, channel and operation** of the request.
 
@@ -154,25 +158,39 @@ The whole column is read and then cut. To read several channels of one laser, ch
 
 ```mermaid
 stateDiagram-v2
-    Raw --> Physical: Z bits to millimetres
-    Physical --> Shifted: time shift by the scanner card offsets
-    Shifted --> Corrected: correction grids (not built)
+    Raw --> Physical: bits to millimetres
+    Physical --> Corrected: X and Y, scan-field correction (Identity or BitsGrid)
+    Corrected --> Shifted: X and Y, time shift by the scanner card offsets
+    Physical --> Shifted: Z, time shift (Z has no correction)
 ```
 
 | Stage | Meaning | How to get there |
 |---|---|---|
 | `Raw` | As stored in the file, after any selection. | `ColumnSource::read`, `BuildSource::read_selected`, `BuildSource::read_rows` |
-| `Physical` | In physical units. Only Z is built: X and Y are refused with `ZRefusal::AxisNotBuilt`. | `resolve_z_calibration` gives the field size, offset and bit resolutions with their origins; `ZConverter::new` checks them; `ZConverter::to_mm` converts one code. `bits_to_mm` is the unchecked formula. See [z_conversion.rs](../../../rust/processing/src/z_conversion.rs). |
+| `Physical` | In physical units. For Z: `resolve_z_calibration` gives the field size, offset and bit resolutions with their origins; `ZConverter::new` checks them; `ZConverter::to_mm` converts one code. `bits_to_mm` is the unchecked formula and refuses X and Y with `ZRefusal::AxisNotBuilt`, because X and Y go through the correction. `convert_z` does all of it for a laser's Z series read from a file. | See [z_conversion.rs](../../../rust/processing/src/z_conversion.rs) and [z_access.rs](../../../rust/processing/src/z_access.rs). |
+| `Corrected` | X and Y in millimetres on the plate, corrected for the scan field. **It comes before the time shift**: the codes are corrected, then the millimetres are shifted. | `resolve_correction_inputs` gathers the field sizes, offsets, rotation, bit resolutions and flips with their origins; `XyCorrection` corrects codes with `Identity` or `BitsGrid`; `correct_xy` does all of it for a laser read from a file. See [XY correction](../reference/processing/xy-correction.md). |
 | `Shifted` | Position series moved in time by the scanner card's timing offsets. Power and state are never shifted. | `resolve_timing` gives the native period and the two offsets in seconds; `timestamps(native_index, origin_s, native_period_s)` gives the time of each kept row; `shift_series` shifts a commanded position by the commanded offset and an actual position by the actual one. See [time_shift.rs](../../../rust/processing/src/time_shift.rs). |
-| `Corrected` | Corrected with the correction grids. | Not built. See [Status and roadmap](contributors/status-and-roadmap.md). |
 
-`build_log::processing::spot_size` runs the whole chain for one laser in one layer: it chooses the rows once, reads the commanded and actual Z, converts them to millimetres, shifts them, resolves the beam and computes the spot size. Its `LaserSpotSize::stage()` is `Shifted`, or `Physical` where the Z could not be shifted. The time shift and the spot size reproduce a reference implementation bit for bit.
+### The accessors
 
-The Processing layer reads nothing by itself except through a `BuildSource`, and where the file is silent it uses the caller's explicit answers (`TimingFallbacks`, `BeamAssumptions`, `SpotSizeAssumptions`) and reports that it did.
+The accessors read from an opened build and return derived values in one call. Each one chooses the rows once, takes the laser's recorded parameters from `overview()` (it does not walk the other layers), reads only the layer it was asked for, and gives an outer `Error` for a failed read but a typed value for what is expected to be missing.
+
+| Accessor | Returns | Last stage |
+|---|---|---|
+| `correct_xy` | The laser's corrected commanded and actual X and Y, or why it cannot be corrected | `Corrected` |
+| `convert_z` | The laser's commanded and actual Z in millimetres, each converted, not asked or absent | `Physical` |
+| `laser_position` | X, Y and Z of one laser on the **same rows**, from one selection; it can reuse a `BitsGridLookup` across calls | `Corrected` for X and Y, `Physical` for Z |
+| `spot_size` | The spot size of the laser along its path | `Shifted`, or `Physical` where the Z could not be shifted |
+
+The values are converted in the buffers that were read: when the read's buffer has no other holder it is reused, and otherwise it is copied once. `into_parts` on a result moves its vectors out. See [Position accessors](../reference/processing/position-accessors.md).
+
+`build_log::processing::spot_size` runs the whole chain for one laser in one layer: it chooses the rows once, reads the commanded and actual Z, converts them to millimetres, shifts them, resolves the beam and computes the spot size. Its `LaserSpotSize::stage()` is `Shifted`, or `Physical` where the Z could not be shifted. The time shift, the XY correction and the spot size reproduce a reference implementation bit for bit; the arithmetic of the correction is the vendored corrector's (see [Architecture](02-architecture.md)).
+
+The Processing layer reads nothing by itself except through a `BuildSource`, and where the file is silent it uses the caller's explicit answers (`TimingFallbacks`, `BeamAssumptions`, `SpotSizeAssumptions`, `CorrectionAssumptions`) and reports that it did.
 
 ## Pitfalls
 
-- **Do not modify a build file while a source of it is open.** A bare HDF5 source does not check; what it has read stays as it was. An archive source answers `FileChanged`.
+- **Do not modify a build file while a source of it is open.** A bare HDF5 source does not check; what it has read stays as it was. An archive source answers `FileChanged`, and so does `check_done` if the archive changes while it is checked.
 - **`build()` is not free on a large file.** It reads every layer the first time. Use `overview()` and `layer_meta()` for quick views.
 - **A cache budget of 0 keeps nothing.** Readers that share a source should share one budget.
 - **Selection does not save decoding.** The whole column is decoded and then cut; a coarse stride saves memory in the result, not reading time.
@@ -188,6 +206,8 @@ Continue with [Getting started](04-getting-started.md): add the dependency and o
 - [Columns and selection](../reference/model/columns-selection.md)
 - [Availability and validation](../reference/model/availability-validation.md)
 - [Calibration, Z conversion and stages](../reference/processing/calibration-z-stage.md)
+- [XY correction](../reference/processing/xy-correction.md)
+- [Position accessors](../reference/processing/position-accessors.md)
 - [Timing offsets and time shift](../reference/processing/timing-time-shift.md)
 - [Beam and spot size](../reference/processing/beam-spot-size.md)
 - [IO internals](contributors/io-internals.md)

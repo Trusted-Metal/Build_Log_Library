@@ -4,11 +4,11 @@ This page is for contributors. It covers how the workspace is laid out, how to b
 
 ## The workspace
 
-The repository is one Cargo workspace. The root [`Cargo.toml`](../../../../Cargo.toml) lists `members = ["rust/*"]`, so every folder under `rust/` is a crate of the workspace. These settings are shared by every crate:
+The repository is one Cargo workspace. The root [`Cargo.toml`](../../../../Cargo.toml) lists `members = ["rust/*"]`, so every folder under `rust/` is a crate of the workspace. It also lists `exclude = ["vendor/tmscanfieldcorrector"]`: the vendored corrector is a path dependency of `build-log-processing`, not a member, so the workspace's tests, lints and version sync are about the library's own crates. These settings are shared by every crate:
 
 | Setting | Value | Where |
 |---|---|---|
-| Version | `0.1.0-rc.9` (one version for every crate) | `[workspace.package] version` |
+| Version | `0.1.0-rc.11` (one version for every crate) | `[workspace.package] version` |
 | Edition | 2021 | `[workspace.package] edition` |
 | Minimum supported Rust version (MSRV) | 1.85.1 | `[workspace.package] rust-version` |
 | Lint | `unsafe_code = "deny"` | `[workspace.lints.rust]`; every crate opts in with `[lints] workspace = true` |
@@ -22,7 +22,7 @@ The repository is one Cargo workspace. The root [`Cargo.toml`](../../../../Cargo
 | [`rust/model`](../../../../rust/model) | `build-log-model` | The Common Data Model: plain types, no I/O, no HDF5. Builds for `wasm32`. | none |
 | [`rust/archive`](../../../../rust/archive) | `build-log-archive` | The `.lbl` archive: reading members, sealing, unsealing, packing. No HDF5. | model |
 | [`rust/io`](../../../../rust/io) | `build-log-io` | The HDF5 primitives, the column engine, dispatch, the version adapters and the container. | model, archive |
-| [`rust/processing`](../../../../rust/processing) | `build-log-processing` | Derived computation over model values. No HDF5. | model |
+| [`rust/processing`](../../../../rust/processing) | `build-log-processing` | Derived computation over model values. No HDF5. | model (and the vendored corrector, outside the workspace) |
 | [`rust/build-log`](../../../../rust/build-log) | `build-log` | The facade that consumers depend on. Re-exports the model at its root and the other layers behind features. | model; archive, io, processing (all optional) |
 | [`rust/conformance`](../../../../rust/conformance) | `build-log-conformance` | Dev-only. Holds what the model must show for each committed miniature, and reads the processing vectors. | model |
 | [`rust/testkit`](../../../../rust/testkit) | `build-log-testkit` | Dev-only. Finds the test data and lets a test skip. | none |
@@ -56,6 +56,8 @@ Arrows point from a crate to what it depends on. Dashed arrows are optional and 
 | Folder | What it holds |
 |---|---|
 | [`testdata/`](../../../../testdata) | The committed miniatures, their expectation files, the primitives oracle and the processing vectors. See [Testing and conformance](testing-and-conformance.md). |
+| [`vendor/`](../../../../vendor) | A read-only copy of the corrector `tmscanfieldcorrector`, its hashes and its record, and the script that refreshes it. Excluded from the workspace. See [Licensing and vendoring](licensing-and-vendoring.md). |
+| [`LICENSE`](../../../../LICENSE) | The Consortium Shared-Source and Derivative Works License Agreement. |
 | [`schema/`](../../../../schema) | Reserved for the language-neutral specification. It holds no schema yet. A guard keeps it at the top level and out of `rust/`. |
 | [`.github/`](../../../../.github) | The CI workflow, its helper scripts and the pull request template. |
 | `docs/` | The documentation, including these pages. |
@@ -63,9 +65,11 @@ Arrows point from a crate to what it depends on. Dashed arrows are optional and 
 
 ## Toolchain and MSRV
 
-- CI builds with the latest stable Rust (`dtolnay/rust-toolchain@stable`).
+- CI builds with the latest stable Rust (`dtolnay/rust-toolchain@stable`), and the `Minimum Rust` job also tests the workspace on the MSRV.
 - The MSRV is **1.85.1**. It is the oldest compiler that builds and tests the workspace, and the HDF5 binding declares the same number.
 - The MSRV is recorded twice: in `rust-version` in the root `Cargo.toml`, and in the root README. The test `msrv_recorded_and_set` in [`architecture.rs`](../../../../rust/build-log/tests/architecture.rs) checks that the README states it and that every crate sets `rust-version.workspace = true`.
+- **The `Minimum Rust` CI job proves it.** It reads `rust-version` from the root `Cargo.toml`, installs that toolchain, and runs `cargo test --locked --workspace` on Ubuntu. Raising the MSRV is one edit in `Cargo.toml`.
+- The workspace uses `resolver = "3"`, which picks for each dependency the newest version that builds on `rust-version`. So adding a dependency or running `cargo update` does not lift `Cargo.lock` above the MSRV.
 - Unsafe code is denied in every crate. The model, processing, conformance and facade crates go further with `#![forbid(unsafe_code)]`. The IO crate stays at `deny` because the `hdf5-metno` wrapper means it needs no unsafe code of its own. The test `unsafe_code_is_forbidden_where_the_decision_says` checks this.
 
 ## Installing libhdf5
@@ -117,7 +121,7 @@ With a system libhdf5:
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
+cargo fmt -- --check
 ```
 
 Without a system libhdf5, add `--features build-log/static-hdf5` to each command that builds:
@@ -126,7 +130,7 @@ Without a system libhdf5, add `--features build-log/static-hdf5` to each command
 cargo build --workspace --features build-log/static-hdf5
 cargo test --workspace --features build-log/static-hdf5
 cargo clippy --workspace --all-targets --features build-log/static-hdf5 -- -D warnings
-cargo fmt --all -- --check
+cargo fmt -- --check
 ```
 
 Other useful commands:
@@ -158,15 +162,16 @@ The workflow is [`.github/workflows/rust.yml`](../../../../.github/workflows/rus
 
 | Job | Gates a merge | What it does |
 |---|---|---|
-| `Lint` | yes | `cargo fmt --all -- --check`, then `cargo clippy --locked --workspace --all-targets -- -D warnings`. Installs `libhdf5-dev`, because clippy compiles the IO crate. |
+| `Lint` | yes | `cargo fmt -- --check`, then `cargo clippy --locked --workspace --all-targets -- -D warnings`. Installs `libhdf5-dev`, because clippy compiles the IO crate. `cargo fmt` is run without `--all`, which would also format path dependencies such as the vendored corrector; that copy is never edited here. |
 | `Test (ubuntu-24.04)`, `Test (windows-latest)` | yes | The libhdf5 report, then `cargo test --locked --workspace`. Linux uses apt, Windows uses vcpkg. |
 | `Test (ubuntu-26.04)` | no (advisory leg of the same matrix) | The same, on the next Ubuntu image. `continue-on-error` means it cannot fail the required check. |
 | `Test (debian-bookworm)` | yes | The tests in a `rust:1-bookworm` container with apt's libhdf5. The libhdf5 report runs with `--exactly 1.10.8`, so this leg proves the minimum itself. |
 | `Feature matrix` | yes | `cargo test --locked -p build-log --test feature_matrix`. |
 | `Commit messages` | yes | commitlint over the commits of the change (see below). |
+| `Minimum Rust` | yes | Reads `rust-version` from the root `Cargo.toml`, installs that toolchain, then `cargo test --locked --workspace`. Ubuntu only: the Windows leg of `Test` runs the current compiler. |
 | `WebAssembly check (advisory)` | no | `cargo check --locked --target wasm32-unknown-unknown -p build-log-model`. |
 | `Static libhdf5 (advisory)` | no | `cargo test --locked -p build-log-io --features static-hdf5`. |
-| `Test` | **the required check** | Depends on `Lint`, the test matrix, `Test (debian-bookworm)`, `Feature matrix` and `Commit messages`. It passes only if each of them succeeded. A skipped or cancelled job counts as a failure. |
+| `Test` | **the required check** | Depends on `Lint`, the test matrix, `Test (debian-bookworm)`, `Feature matrix`, `Commit messages` and `Minimum Rust`. It passes only if each of them succeeded. A skipped or cancelled job counts as a failure. |
 | `Release` | runs after `Test` | Makes a release on a push to `main` or `release`. A manual run is a dry run. See [Releases](#releases). |
 
 Things to know when you change the workflow:
@@ -218,6 +223,7 @@ The scope is optional. An unknown scope is only a warning.
 | `io` | the IO layer |
 | `processing` | the processing layer |
 | `facade` | the `build-log` crate |
+| `archive` | the archive crate: the `.lbl` container, seal, append and the done check |
 | `adapter` | a version adapter |
 | `ci` | the workflows |
 | `docs` | standalone documentation (rustdoc belongs to its crate's scope) |
@@ -270,6 +276,10 @@ It pushes with a deploy key (loaded by [`configure-deploy-key-git.sh`](../../../
 1. Depend on the facade by git with `tag = "vX"`, never by commit. Cargo records the tag and the commit in `Cargo.lock`.
 2. To move: change the tag, run `cargo update -p build-log`, run the application's own tests, and read the release notes of the new candidate. Breaking changes are listed there under "BREAKING CHANGES".
 
+## The licence header
+
+The library is under the Consortium Shared-Source and Derivative Works License Agreement, in [`LICENSE`](../../../../LICENSE). **Every Rust file below `rust/` starts with the licence header.** A new file needs it: copy it from the top of any other file. The guard `every_rust_file_of_the_library_has_the_licence_header` fails and names each file without it. The header, the guard and the vendored corrector are described in [Licensing and vendoring](licensing-and-vendoring.md).
+
 ## Pitfalls
 
 - **A stale build cache after a libhdf5 upgrade** fails at link time (for example `undefined symbol: H5Literate`). Run `cargo clean -p hdf5-metno-sys` or remove `target/`.
@@ -277,6 +287,8 @@ It pushes with a deploy key (loaded by [`configure-deploy-key-git.sh`](../../../
 - **Forgetting `--locked` locally** can hide a `Cargo.lock` change that CI then rejects.
 - **A `docs:` or `test:` commit makes no release.** If a fix should reach consumers, give it a releasing type.
 - **Do not delete or move a release tag.** The tag ruleset forbids it. If a run failed after the tag was pushed, create the GitHub release from the existing tag by hand.
+- **`cargo fmt --all` changes the vendored corrector.** It formats path dependencies too, and the copy is not rustfmt-clean. Run `cargo fmt`, as CI does.
+- **A dependency that needs a newer Rust than the MSRV** fails the `Minimum Rust` job, even when every other job passes.
 
 ## Next
 
@@ -288,3 +300,4 @@ It pushes with a deploy key (loaded by [`configure-deploy-key-git.sh`](../../../
 - [IO reference](../../reference/io.md): `LIBHDF5_MINIMUM`, `libhdf5_version`, `check_libhdf5` and `check_linked_libhdf5`.
 - [Getting started](../04-getting-started.md): the same build options, as a consumer sees them.
 - [Architecture](../02-architecture.md): the layers and the dependency rules.
+- [Licensing and vendoring](licensing-and-vendoring.md): the licence, the header and the vendored corrector.
