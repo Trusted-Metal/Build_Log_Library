@@ -1,89 +1,111 @@
-//! The live reader: a second process that reads each layer as soon as its member is in the archive, while the writer is still
-//! appending. It learns of new members from the writer's sidecar (in production that would be the archive's own growing
-//! index), reads every channel of each from the growing file, and reports how long after the layer ended it had the data.
+//! The live reader: a second process that reads each layer as soon as it is complete, while the writer is still appending.
+//! It walks the growing archive member by member (local headers; there is no central directory yet), and when it reaches a
+//! layer record it reads every member the record lists: every channel of each laser and every record of each sensor chunk.
+//! It reports how long after the layer ended it saw the record and had the data decoded.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::layout::Res;
-use crate::members::{read_member, Known, Slice};
-use crate::{now_us, sidecar_path, Args, Lat};
+use crate::members::{read_member, read_sensor_chunk, Known, ReadOpts, SensorFilter, Slice};
+use crate::record::LayerRecord;
+use crate::source::{kind_from_header, END, HEADER, INDEX};
+use crate::zip64::{next_member, read_at};
+use crate::{now_us, Args, Lat};
+
+fn read_whole(file: &File, off: u64, len: u64) -> Res<Vec<u8>> {
+    let mut v = vec![0u8; len as usize];
+    read_at(file, off, &mut v)?;
+    Ok(v)
+}
 
 pub fn run(a: &Args) -> Res<()> {
     let path = std::path::PathBuf::from(a.text("path").ok_or("--path is required")?);
-    let side = sidecar_path(&path);
+    let verify = a.flag("verify-crc");
+    let idle_limit = Duration::from_secs(a.get("idle-s", 120));
     let started = Instant::now();
-    // wait for the writer to start
-    let side_file = loop {
-        if let Ok(f) = File::open(&side) {
-            break f;
+    let file = loop {
+        if let Ok(f) = File::open(&path) {
+            break Arc::new(f);
         }
-        if started.elapsed() > Duration::from_secs(120) {
-            return Err("the writer's sidecar never appeared".into());
+        if started.elapsed() > idle_limit {
+            return Err("the archive never appeared".into());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let mut lines = BufReader::new(side_file);
-    let mut header = String::new();
-    while header.is_empty() {
-        lines.read_line(&mut header)?;
-        if header.is_empty() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-    let h: Vec<&str> = header.split_whitespace().collect();
-    let kind = crate::source::kind_from(h[1], h[2], h[3].parse()?)?;
-    let chunk: usize = h[4].parse()?;
-    let archive = Arc::new(File::open(&path)?);
     let all: Vec<usize> = (0..8).collect();
-
-    let (mut to_readable, mut to_announced, mut decode) =
-        (Lat::default(), Lat::default(), Lat::default());
-    let (mut members, mut values) = (0u64, 0u64);
-    let mut pos = lines.stream_position()?;
+    let (mut seen, mut decoded, mut decode) = (Lat::default(), Lat::default(), Lat::default());
+    let (mut layers, mut values, mut records, mut bytes) = (0u64, 0u64, 0u64, 0u64);
+    let mut header = Value::Null;
+    let mut at = 0u64;
+    let mut idle = Instant::now();
     loop {
-        let mut line = String::new();
-        let n = lines.read_line(&mut line)?;
-        if n == 0 || !line.ends_with('\n') {
-            // nothing new yet (or a line half written): wait and read again from where the last whole line ended
-            lines.seek(SeekFrom::Start(pos))?;
-            std::thread::sleep(Duration::from_millis(10));
+        let len = file.metadata()?.len();
+        let Some(e) = next_member(&file, at, len)? else {
+            if idle.elapsed() > idle_limit {
+                return Err(
+                    format!("no new member for {}s at byte {at}", idle_limit.as_secs()).into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        idle = Instant::now();
+        at = e.data_offset + e.size;
+        if e.name == HEADER {
+            header = serde_json::from_slice(&read_whole(&file, e.data_offset, e.size)?)?;
             continue;
         }
-        pos += n as u64;
-        let line = line.trim();
-        if line == "END" {
+        if e.name == END || e.name == INDEX {
             break;
         }
-        let f: Vec<u64> = line
-            .split_whitespace()
-            .map(|x| x.parse())
-            .collect::<Result<_, _>>()?;
-        let (off, len, ended, announced) = (f[2], f[3], f[4], f[5]);
+        if !e.name.starts_with("build/layers/") {
+            continue;
+        }
+        let t_seen = now_us();
         let t = Instant::now();
-        let s = Slice {
-            file: archive.clone(),
-            base: off,
-            len,
-        };
-        let cols = read_member(kind, &s, &Known::Nothing, &all, chunk)?;
+        let kind = kind_from_header(&header)?;
+        let chunk = header["chunk"].as_u64().ok_or("chunk")? as usize;
+        let rec: LayerRecord = serde_json::from_slice(&read_whole(&file, e.data_offset, e.size)?)?;
+        for l in &rec.lasers {
+            let s = Slice {
+                file: file.clone(),
+                base: l.m.offset,
+                len: l.m.size,
+            };
+            let opts = ReadOpts {
+                crcs: (verify && !l.m.crcs.is_empty()).then_some(l.m.crcs.as_slice()),
+                rows: None,
+                prefetch: true,
+            };
+            values += read_member(kind, &s, &mut Known::Nothing, &all, chunk, &opts)?.rows();
+            bytes += l.m.size;
+        }
+        for c in &rec.sensor_chunks {
+            let s = Slice {
+                file: file.clone(),
+                base: c.m.offset,
+                len: c.m.size,
+            };
+            records +=
+                read_sensor_chunk(&s, &mut Known::Nothing, &SensorFilter::default())?.len() as u64;
+            bytes += c.m.size;
+        }
         decode.push(t.elapsed());
-        let done = now_us();
-        to_readable.0.push(done.saturating_sub(ended));
-        to_announced.0.push(announced.saturating_sub(ended));
-        members += 1;
-        values += cols.rows();
+        seen.0.push(t_seen.saturating_sub(rec.ended_us));
+        decoded.0.push(now_us().saturating_sub(rec.ended_us));
+        layers += 1;
     }
     println!(
         "{}",
-        json!({"what": "live", "path": path.display().to_string(), "members": members, "values": values,
-               "layer_end_to_member_appended": to_announced.summary(),
-               "layer_end_to_data_decoded_by_reader": to_readable.summary(),
-               "reader_decode_per_member": decode.summary()})
+        json!({"what": "live", "path": path.display().to_string(), "verify_crc": verify, "layers": layers, "values": values,
+               "sensor_records": records, "member_bytes": bytes,
+               "layer_end_to_record_seen": seen.summary(),
+               "layer_end_to_data_decoded_by_reader": decoded.summary(),
+               "reader_decode_per_layer": decode.summary()})
     );
     Ok(())
 }
