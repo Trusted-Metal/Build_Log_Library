@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The container of a build log, with real HDF5 files (V18 on): a build written into a working file, sealed into an `.lbl` archive and read back through the registry; the rule that a version lives in one kind of file; the extension rules; what an unsealed file
 //! is; changing the HDF5 member of a sealed archive; and what the open archive guards.
 //!
@@ -637,6 +648,25 @@ fn a_new_version_put_in_place_of_an_open_archive_is_reported_and_the_open_source
         "new",
         "and a new open reads the new version"
     );
+}
+
+#[test]
+fn a_done_check_says_whether_the_path_still_names_the_file_it_verified() {
+    let dir = Dir::new("done-file");
+    let path = sealed_build(&dir, "build.lbl", ARCHIVED, "old");
+    let opened = open(&registry(), &path).unwrap();
+    let next = sealed_build(&dir, "next.lbl", ARCHIVED, "new");
+    fs::rename(&next, &path).expect("a new version replaces the file, even while it is open");
+    let done = opened.check_done().unwrap();
+    assert!(done.archive.is_some(), "the opened file is verified");
+    assert_eq!(done.file, Some(FileState::Superseded));
+    assert!(!done.is_done());
+
+    let opened = open(&registry(), &path).unwrap();
+    fs::remove_file(&path).expect("a file can be deleted while it is open");
+    let done = opened.check_done().unwrap();
+    assert_eq!(done.file, Some(FileState::Removed));
+    assert!(!done.is_done());
 }
 
 #[test]

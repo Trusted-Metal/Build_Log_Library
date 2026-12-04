@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! A region of a two-dimensional frame (IP-06 phase 6G, task T06.7, decision D06-13): the rectangle of pixels that a request names, read as stored.
 //!
 //! * **A frame is a dataset of two dimensions, rows and then columns**, in the order the file stores them: a region's rows are the first dimension and its columns the second, and a frame that is not

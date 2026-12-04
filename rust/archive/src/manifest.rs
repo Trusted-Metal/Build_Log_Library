@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The manifest member of an archive, `lbl-manifest.json`: what the archive says about itself. A reader trusts the archive's own directory and the HDF5 file for what they say; the manifest only names which member is which.
 
 use build_log_model::{Error, ErrorKind};
@@ -28,6 +39,48 @@ pub struct Manifest {
     pub created_by: Option<String>,
     /// When it was written, as text (`created_utc`).
     pub created_utc: Option<String>,
+    /// Whether the archive is final (`final`): `Some(false)` while members may still be appended, `Some(true)` once the last append has said that nothing more will come. `None`: the archive does not say (one written before the done state existed).
+    pub final_state: Option<bool>,
+    /// The members the writer expects (`expected`): each is present, or skipped with a reason.
+    pub expected: Vec<ExpectedMember>,
+}
+
+/// A member, or a folder of members, that the writer expects the archive to hold, and what became of it.
+// constructed-by: library
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExpectedMember {
+    /// A member's name, or a folder's, which ends in `/` and stands for any member under it (`images/`).
+    pub name: String,
+    /// `None`: expected to be present. `Some(reason)`: it was skipped, and why (a build never fails because an attachment is missing, too large or unreadable).
+    pub skipped: Option<String>,
+}
+
+impl ExpectedMember {
+    /// A member that is expected to be in the archive.
+    pub fn present(name: impl Into<String>) -> Self {
+        ExpectedMember {
+            name: name.into(),
+            skipped: None,
+        }
+    }
+
+    /// A member that was expected and skipped, with the reason.
+    pub fn skipped(name: impl Into<String>, reason: impl Into<String>) -> Self {
+        ExpectedMember {
+            name: name.into(),
+            skipped: Some(reason.into()),
+        }
+    }
+
+    /// Whether `member` is this expectation: the same name, or under it when it names a folder.
+    pub fn covers(&self, member: &str) -> bool {
+        if self.name.ends_with('/') {
+            member.starts_with(&self.name)
+        } else {
+            member == self.name
+        }
+    }
 }
 
 impl Default for Manifest {
@@ -40,6 +93,8 @@ impl Default for Manifest {
             attachments: Vec::new(),
             created_by: None,
             created_utc: None,
+            final_state: None,
+            expected: Vec::new(),
         }
     }
 }
@@ -90,6 +145,41 @@ impl Manifest {
                 .collect::<Result<Vec<_>, _>>()?,
             Some(_) => return Err(corrupt("the manifest's `attachments` is not a list")),
         };
+        let final_state = match map.get("final") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err(corrupt("the manifest's `final` is not true or false")),
+        };
+        let expected = match map.get("expected") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    let object = item
+                        .as_object()
+                        .ok_or_else(|| corrupt("the manifest's `expected` holds something that is not an object"))?;
+                    let name = object
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| corrupt("an entry of the manifest's `expected` has no name"))?;
+                    match object.get("status").and_then(Value::as_str) {
+                        Some("present") => Ok(ExpectedMember::present(name)),
+                        Some("skipped") => match object.get("reason").and_then(Value::as_str) {
+                            Some(reason) if !reason.trim().is_empty() => {
+                                Ok(ExpectedMember::skipped(name, reason))
+                            }
+                            _ => Err(corrupt(format!(
+                                "`{name}` is skipped in the manifest's `expected` without a reason (text that says why)"
+                            ))),
+                        },
+                        _ => Err(corrupt(format!(
+                            "the status of `{name}` in the manifest's `expected` is not `present` or `skipped`"
+                        ))),
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err(corrupt("the manifest's `expected` is not a list")),
+        };
         Ok(Manifest {
             container_version,
             primary: text("primary")?,
@@ -98,6 +188,8 @@ impl Manifest {
             attachments,
             created_by: text("created_by")?,
             created_utc: text("created_utc")?,
+            final_state,
+            expected,
         })
     }
 
@@ -125,6 +217,22 @@ impl Manifest {
         if let Some(v) = &self.created_utc {
             map.insert("created_utc".into(), json!(v));
         }
+        if let Some(v) = self.final_state {
+            map.insert("final".into(), json!(v));
+        }
+        if !self.expected.is_empty() {
+            let items: Vec<Value> = self
+                .expected
+                .iter()
+                .map(|e| match &e.skipped {
+                    None => json!({"name": e.name, "status": "present"}),
+                    Some(reason) => {
+                        json!({"name": e.name, "status": "skipped", "reason": reason})
+                    }
+                })
+                .collect();
+            map.insert("expected".into(), Value::Array(items));
+        }
         serde_json::to_vec_pretty(&Value::Object(map)).expect("a JSON value always serializes")
     }
 }
@@ -142,9 +250,45 @@ mod tests {
             attachments: vec!["logs/capture.log".into()],
             created_by: Some("test".into()),
             created_utc: Some("2026-11-13T15:28:13Z".into()),
+            final_state: Some(true),
+            expected: vec![
+                ExpectedMember::present("images/"),
+                ExpectedMember::skipped("logs/fpga/1.log", "too large"),
+            ],
             ..Manifest::default()
         };
         assert_eq!(Manifest::from_json(&manifest.to_json()).unwrap(), manifest);
+    }
+
+    #[test]
+    fn a_skipped_expectation_without_a_reason_is_corrupt() {
+        for bad in [
+            &br#"{"expected":[{"name":"a.log","status":"skipped"}]}"#[..],
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":""}]}"#,
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":"  "}]}"#,
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":5}]}"#,
+        ] {
+            assert!(
+                matches!(
+                    Manifest::from_json(bad).unwrap_err().kind(),
+                    ErrorKind::Corrupt { .. }
+                ),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(Manifest::from_json(
+            br#"{"expected":[{"name":"a.log","status":"skipped","reason":"too large"}]}"#
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn an_expectation_covers_its_name_or_a_folder() {
+        assert!(ExpectedMember::present("a/b.log").covers("a/b.log"));
+        assert!(!ExpectedMember::present("a/b.log").covers("a/b.log.gz"));
+        assert!(ExpectedMember::present("images/").covers("images/camera_1/layer_00001/pre.png"));
+        assert!(!ExpectedMember::present("images/").covers("imagesx/a"));
     }
 
     #[test]
@@ -162,6 +306,9 @@ mod tests {
             br#"{"lbl_container_version": 0}"#,
             br#"{"attachments": "x"}"#,
             br#"{"attachments": [1]}"#,
+            br#"{"final": "yes"}"#,
+            br#"{"expected": {"name": "a"}}"#,
+            br#"{"expected": [{"name": "a", "status": "maybe"}]}"#,
             b"not json",
         ] {
             let error = Manifest::from_json(bad).unwrap_err();

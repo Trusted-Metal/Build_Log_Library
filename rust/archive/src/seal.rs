@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Sealing a working file into an archive, and unsealing a sealed one to change its HDF5 member.
 //!
 //! A **working file** is an HDF5 file created at its final path with a userblock of [`USERBLOCK`] bytes (the IO layer's `create_working_file`): the build is written into it, growing it, by HDF5 itself, with no copy. **Sealing** it makes it an
@@ -24,17 +35,20 @@ use crate::archive::{
     Archive, DEFAULT_PRIMARY, HDF5_SIGNATURE, MACHINE_CONFIG_MEMBER, MIMETYPE, MIMETYPE_MEMBER,
     USERBLOCK,
 };
-use crate::manifest::{Manifest, MANIFEST_MEMBER};
+use crate::manifest::{ExpectedMember, Manifest, CONTAINER_VERSION, MANIFEST_MEMBER};
 use crate::member::Member;
 use crate::read_at::ReadAt;
 use crate::time::{dos, iso8601, now_unix};
 use crate::zip::{
-    central_entry, corrupt, end_records, io_error, local_header, read_members, HeaderSpec,
+    central_entry, corrupt, end_records, io_error, local_header, read_members, read_raw_directory,
+    HeaderSpec,
 };
 
 /// Where the data of every member after the first starts, a multiple of: it makes reads of a member line up with the disk's blocks.
 const ALIGN: u64 = 4096;
 const COPY_BUFFER: usize = 8 << 20;
+/// The largest manifest that is believed.
+const MANIFEST_LIMIT: u64 = 1 << 20;
 
 /// Where the bytes of a member to be sealed in come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,10 +72,13 @@ pub struct SealMember {
 pub struct SealOptions {
     primary_name: String,
     machine_config: Option<MemberSource>,
+    machine_config_name: String,
     members: Vec<SealMember>,
     schema_version: Option<i64>,
     created_by: String,
     zip64: bool,
+    finalize: bool,
+    expected: Vec<ExpectedMember>,
     progress: Option<Arc<dyn Fn(u64, u64) + Send + Sync>>,
 }
 
@@ -84,10 +101,13 @@ impl Default for SealOptions {
         SealOptions {
             primary_name: DEFAULT_PRIMARY.to_string(),
             machine_config: None,
+            machine_config_name: MACHINE_CONFIG_MEMBER.to_string(),
             members: Vec::new(),
             schema_version: None,
             created_by: format!("build-log-archive/{}", env!("CARGO_PKG_VERSION")),
             zip64: false,
+            finalize: false,
+            expected: Vec::new(),
             progress: None,
         }
     }
@@ -108,6 +128,14 @@ impl SealOptions {
     /// The machine configuration file, sealed in as `machine_config.h5` and named in the manifest. It is copied as it is, and never read by this library.
     pub fn with_machine_config(mut self, source: MemberSource) -> Self {
         self.machine_config = Some(source);
+        self
+    }
+
+    /// The machine configuration file, sealed in under `name` (`machine_configuration/machine_config.h5`) and named in the manifest. Everything else is as for
+    /// [`SealOptions::with_machine_config`]; the name follows the rules of any member's.
+    pub fn with_machine_config_at(mut self, name: impl Into<String>, source: MemberSource) -> Self {
+        self.machine_config = Some(source);
+        self.machine_config_name = name.into();
         self
     }
 
@@ -138,6 +166,24 @@ impl SealOptions {
         self
     }
 
+    /// Marks the archive **final** in its manifest: nothing more will be appended ([`append_members`] refuses a final archive). The default is not final, because a seal is usually followed by images and logs that were not known yet.
+    pub fn with_final(mut self, finalize: bool) -> Self {
+        self.finalize = finalize;
+        self
+    }
+
+    /// Says that the archive is expected to hold `name`, a member or a folder (a name that ends in `/`). [`Archive::check_done`] reports it as missing until it is there.
+    pub fn expect_member(mut self, name: impl Into<String>) -> Self {
+        merge_expected(&mut self.expected, ExpectedMember::present(name));
+        self
+    }
+
+    /// Says that `name` was expected and is being skipped, with the reason: a build never fails because an attachment is missing, too large or unreadable, but the archive records it.
+    pub fn skip_member(mut self, name: impl Into<String>, reason: impl Into<String>) -> Self {
+        merge_expected(&mut self.expected, ExpectedMember::skipped(name, reason));
+        self
+    }
+
     /// Called with `(bytes done, bytes in all)` while the HDF5 data is read for its CRC and while members are copied in; a seal of a terabyte takes minutes, and an application shows it.
     pub fn with_progress(mut self, progress: impl Fn(u64, u64) + Send + Sync + 'static) -> Self {
         self.progress = Some(Arc::new(progress));
@@ -148,20 +194,21 @@ impl SealOptions {
         let mut violations = Vec::new();
         let mut seen: Vec<&str> = vec![MIMETYPE_MEMBER, MANIFEST_MEMBER, &self.primary_name];
         if self.machine_config.is_some() {
-            seen.push(MACHINE_CONFIG_MEMBER);
+            seen.push(&self.machine_config_name);
         }
         let names = std::iter::once(self.primary_name.as_str())
+            .chain(
+                self.machine_config
+                    .is_some()
+                    .then_some(self.machine_config_name.as_str()),
+            )
             .chain(self.members.iter().map(|m| m.name.as_str()));
         for name in names {
-            if name.is_empty()
-                || name.starts_with('/')
-                || name.contains('\\')
-                || name.contains("..")
-                || name.ends_with('/')
-            {
+            if bad_name(name) {
                 violations.push(Violation::new(format!("{name:?} is not a name for a member: it needs text, with no leading slash, no backslash, no `..` and no trailing slash")));
             }
         }
+        violations.extend(expected_violations(&self.expected));
         for member in &self.members {
             if seen.contains(&member.name.as_str()) {
                 violations.push(Violation::new(format!(
@@ -209,6 +256,75 @@ fn validation(message: String) -> Error {
     Error::new(ErrorKind::ValidationError {
         violations: vec![Violation::new(message)],
     })
+}
+
+/// Whether `name` cannot be a member's name: it needs text, with no leading slash, no backslash, no `..` and no trailing slash.
+fn bad_name(name: &str) -> bool {
+    name.is_empty()
+        || name.starts_with('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.ends_with('/')
+}
+
+/// An expectation replaces an earlier one of the same name (a member that was skipped and arrived later, or the reverse).
+fn merge_expected(list: &mut Vec<ExpectedMember>, item: ExpectedMember) {
+    match list.iter_mut().find(|e| e.name == item.name) {
+        Some(existing) => *existing = item,
+        None => list.push(item),
+    }
+}
+
+/// An expected name is a member's, or a folder's, which ends in one `/`; a skipped expectation says why, in text.
+fn expected_violations(expected: &[ExpectedMember]) -> Vec<Violation> {
+    let mut violations: Vec<Violation> = expected
+        .iter()
+        .filter(|e| {
+            let stem = e.name.strip_suffix('/').unwrap_or(&e.name);
+            bad_name(stem) || e.name.ends_with("//")
+        })
+        .map(|e| {
+            Violation::new(format!(
+                "{:?} is not a name that an archive can expect: a member's name, or a folder's with one `/` at the end",
+                e.name
+            ))
+        })
+        .collect();
+    violations.extend(
+        expected
+            .iter()
+            .filter(|e| e.skipped.as_deref().is_some_and(|r| r.trim().is_empty()))
+            .map(|e| {
+                Violation::new(format!(
+                    "{:?} is skipped without a reason: a skipped attachment records why",
+                    e.name
+                ))
+            }),
+    );
+    violations
+}
+
+/// The file that says an append to the archive at `path` is under way: `<name>.append`.
+fn marker_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".append");
+    PathBuf::from(name)
+}
+
+/// Whether an append to the archive at `path` was started and not finished or recovered.
+pub(crate) fn append_interrupted(path: &Path) -> bool {
+    marker_of(path).exists()
+}
+
+fn refuse_if_append_interrupted(path: &Path) -> Result<(), Error> {
+    let marker = marker_of(path);
+    if marker.exists() {
+        return Err(validation(format!(
+            "`{}` exists: an append to this archive was interrupted. Call `recover_append` to make the archive what it was, or to find that the append had finished",
+            marker.display()
+        )));
+    }
+    Ok(())
 }
 
 fn crc_of(bytes: &[u8]) -> u32 {
@@ -433,6 +549,7 @@ fn source_len(source: &MemberSource) -> Result<u64, Error> {
 /// that is already sealed is refused; [`unseal`] it first.
 pub fn seal(path: &Path, options: &SealOptions) -> Result<SealReport, Error> {
     options.validate()?;
+    refuse_if_append_interrupted(path)?;
     let what = format!("sealing `{}`", path.display());
     let mut file = OpenOptions::new()
         .read(true)
@@ -534,7 +651,7 @@ pub fn seal(path: &Path, options: &SealOptions) -> Result<SealReport, Error> {
         written.push(append_member(
             &mut file,
             &mut pos,
-            MACHINE_CONFIG_MEMBER,
+            &options.machine_config_name,
             source,
             options.zip64,
             stamp,
@@ -557,11 +674,13 @@ pub fn seal(path: &Path, options: &SealOptions) -> Result<SealReport, Error> {
         machine_config: options
             .machine_config
             .as_ref()
-            .map(|_| MACHINE_CONFIG_MEMBER.to_string()),
+            .map(|_| options.machine_config_name.clone()),
         schema_version: options.schema_version,
         attachments: options.members.iter().map(|m| m.name.clone()).collect(),
         created_by: Some(options.created_by.clone()),
         created_utc: Some(iso8601(now_unix())),
+        final_state: Some(options.finalize),
+        expected: options.expected.clone(),
         ..Manifest::default()
     };
     written.push(append_member(
@@ -648,8 +767,10 @@ pub fn pack(source: &Path, dest: &Path, options: &SealOptions) -> Result<SealRep
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detached {
     primary_name: String,
-    machine_config: bool,
+    machine_config: Option<String>,
     schema_version: Option<i64>,
+    final_state: Option<bool>,
+    expected: Vec<ExpectedMember>,
     members: Vec<SealMember>,
     sidecar: PathBuf,
 }
@@ -676,9 +797,12 @@ impl Detached {
     pub fn to_options(&self) -> SealOptions {
         let mut options = SealOptions::new().with_primary_name(self.primary_name.clone());
         options.schema_version = self.schema_version;
+        options.finalize = self.final_state.unwrap_or(false);
+        options.expected = self.expected.clone();
         for member in &self.members {
-            if self.machine_config && member.name == MACHINE_CONFIG_MEMBER {
+            if self.machine_config.as_deref() == Some(member.name.as_str()) {
                 options.machine_config = Some(member.source.clone());
+                options.machine_config_name = member.name.clone();
             } else {
                 options.members.push(member.clone());
             }
@@ -704,8 +828,10 @@ impl Detached {
             .ok_or_else(|| corrupt(format!("`{}` is not an archive", sidecar.display())))?;
         let mut detached = Detached {
             primary_name: DEFAULT_PRIMARY.to_string(),
-            machine_config: false,
+            machine_config: None,
             schema_version: None,
+            final_state: None,
+            expected: Vec::new(),
             members: Vec::new(),
             sidecar: sidecar.clone(),
         };
@@ -723,12 +849,18 @@ impl Detached {
             detached.primary_name = primary.clone();
         }
         detached.schema_version = manifest.schema_version;
+        detached.final_state = manifest.final_state;
+        detached.expected = manifest.expected.clone();
+        let named = manifest
+            .machine_config
+            .clone()
+            .unwrap_or_else(|| MACHINE_CONFIG_MEMBER.to_string());
         for m in &listed {
             if m.name == MIMETYPE_MEMBER || m.name == MANIFEST_MEMBER {
                 continue;
             }
-            if m.name == MACHINE_CONFIG_MEMBER {
-                detached.machine_config = true;
+            if m.name == named {
+                detached.machine_config = Some(named.clone());
             }
             detached.members.push(SealMember {
                 name: m.name.clone(),
@@ -758,8 +890,10 @@ pub fn unseal(path: &Path, limit: u64) -> Result<Detached, Error> {
     }
     let mut detached = Detached {
         primary_name: primary.name.clone(),
-        machine_config: false,
+        machine_config: None,
         schema_version: archive.manifest().schema_version,
+        final_state: archive.manifest().final_state,
+        expected: archive.manifest().expected.clone(),
         members: Vec::new(),
         sidecar: sidecar.clone(),
     };
@@ -778,9 +912,12 @@ pub fn unseal(path: &Path, limit: u64) -> Result<Detached, Error> {
             needed_bytes: needed,
         }));
     }
+    let machine_config_name = archive.machine_config().map(|m| m.name.clone());
     for member in &others {
         archive.verify(member)?;
-        detached.machine_config |= member.name == MACHINE_CONFIG_MEMBER;
+        if machine_config_name.as_deref() == Some(member.name.as_str()) {
+            detached.machine_config = machine_config_name.clone();
+        }
         detached.members.push(SealMember {
             name: member.name.clone(),
             source: MemberSource::Bytes(archive.read_member(member, limit)?),
@@ -827,11 +964,11 @@ pub fn unseal(path: &Path, limit: u64) -> Result<Detached, Error> {
     }
     let manifest = Manifest {
         primary: Some(detached.primary_name.clone()),
-        machine_config: detached
-            .machine_config
-            .then(|| MACHINE_CONFIG_MEMBER.to_string()),
+        machine_config: detached.machine_config.clone(),
         schema_version: detached.schema_version,
         attachments: detached.members.iter().map(|m| m.name.clone()).collect(),
+        final_state: detached.final_state,
+        expected: detached.expected.clone(),
         ..Manifest::default()
     };
     written.push(append_member(
@@ -868,4 +1005,355 @@ pub fn unseal(path: &Path, limit: u64) -> Result<Detached, Error> {
         )
     })?;
     Ok(detached)
+}
+
+// ---------------------------------------------------------------- appending to a sealed archive
+
+/// What [`append_members`] adds to a sealed archive.
+#[derive(Clone, Default)]
+pub struct AppendOptions {
+    members: Vec<SealMember>,
+    expected: Vec<ExpectedMember>,
+    finalize: Option<bool>,
+    zip64: bool,
+    progress: Option<Arc<dyn Fn(u64, u64) + Send + Sync>>,
+}
+
+impl std::fmt::Debug for AppendOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppendOptions")
+            .field(
+                "members",
+                &self.members.iter().map(|m| &m.name).collect::<Vec<_>>(),
+            )
+            .field("expected", &self.expected)
+            .field("finalize", &self.finalize)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppendOptions {
+    /// Options that add nothing and change nothing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Another member: a log, an image. Its name must not be in the archive already.
+    pub fn with_member(mut self, name: impl Into<String>, source: MemberSource) -> Self {
+        self.members.push(SealMember {
+            name: name.into(),
+            source,
+        });
+        self
+    }
+
+    /// Says that the archive is expected to hold `name` (a member, or a folder ending in `/`). Replaces what the manifest said of that name.
+    pub fn expect_member(mut self, name: impl Into<String>) -> Self {
+        merge_expected(&mut self.expected, ExpectedMember::present(name));
+        self
+    }
+
+    /// Records that `name` was expected and is skipped, with the reason. Replaces what the manifest said of that name.
+    pub fn skip_member(mut self, name: impl Into<String>, reason: impl Into<String>) -> Self {
+        merge_expected(&mut self.expected, ExpectedMember::skipped(name, reason));
+        self
+    }
+
+    /// Whether the archive is final after this append. `true` is the last append there will be: a final archive takes no more. Not called: the archive stays as it is (not final, if it said nothing).
+    pub fn with_final(mut self, finalize: bool) -> Self {
+        self.finalize = Some(finalize);
+        self
+    }
+
+    /// Write the ZIP64 fields for every new member.
+    pub fn with_zip64(mut self, always: bool) -> Self {
+        self.zip64 = always;
+        self
+    }
+
+    /// Called with `(bytes done, bytes in all)` while members are copied in.
+    pub fn with_progress(mut self, progress: impl Fn(u64, u64) + Send + Sync + 'static) -> Self {
+        self.progress = Some(Arc::new(progress));
+        self
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        let mut violations = Vec::new();
+        let mut seen: Vec<&str> = vec![MIMETYPE_MEMBER, MANIFEST_MEMBER];
+        for member in &self.members {
+            if bad_name(&member.name) {
+                violations.push(Violation::new(format!("{:?} is not a name for a member: it needs text, with no leading slash, no backslash, no `..` and no trailing slash", member.name)));
+            } else if seen.contains(&member.name.as_str()) {
+                violations.push(Violation::new(format!(
+                    "the member name {:?} is used twice, or is one that the archive reserves",
+                    member.name
+                )));
+            }
+            seen.push(&member.name);
+        }
+        violations.extend(expected_violations(&self.expected));
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::new(ErrorKind::ValidationError { violations }))
+        }
+    }
+}
+
+/// What an append did.
+// constructed-by: library
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AppendReport {
+    /// How many members were added (the manifest is replaced, and is not counted).
+    pub members_added: usize,
+    /// The size of the archive file now.
+    pub archive_len: u64,
+    /// Bytes of the old manifest and the old central directory that stay in the file, unused: a ZIP reader never sees them, and each append leaves the previous ones behind.
+    pub dead_bytes: u64,
+    /// Whether the archive is final now.
+    pub is_final: bool,
+}
+
+/// Adds members to a sealed archive, replaces its manifest, and writes a new central directory, **without touching the HDF5 member or any other member**: the new members, the new manifest and the new directory go after the end of the file, so
+/// nothing already written moves and the HDF5 data is not read.
+///
+/// Order, so that an interruption is recoverable: (1) a file `<name>.append` is written, which says how long the archive was; (2) the new members, the new manifest and the new directory and end records are written, **the end records last**: until they
+/// are complete the old end records and directory are still the archive's; (3) the file is synced and `<name>.append` is removed. If the process dies in between, the file does not read as an archive (the end records of the old directory are
+/// no longer at its end) and `<name>.append` says so: [`recover_append`] cuts the file back to what it was, or finds that the append had finished. [`seal`] and `append_members` refuse a file with `<name>.append` until then.
+///
+/// The old manifest and the old directory stay in the file, as unused bytes ([`AppendReport::dead_bytes`]). A **final** archive (see [`SealOptions::with_final`]) is refused. Like [`seal`], it needs the file to itself: on Windows a reader that has it open makes
+/// it fail with a transient I/O error, and a reader that has it open on another system sees `Modified`.
+pub fn append_members(path: &Path, options: &AppendOptions) -> Result<AppendReport, Error> {
+    options.validate()?;
+    refuse_if_append_interrupted(path)?;
+    let what = format!("appending to `{}`", path.display());
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| io_error(&what, &e))?;
+    let members = read_members(&file)?.ok_or_else(|| {
+        validation(format!(
+            "`{}` is not a sealed archive: seal the working file first",
+            path.display()
+        ))
+    })?;
+    let manifest_member = members
+        .iter()
+        .find(|m| m.name == MANIFEST_MEMBER)
+        .ok_or_else(|| {
+            validation(format!(
+                "`{}` has no manifest: it was not sealed by this library",
+                path.display()
+            ))
+        })?
+        .clone();
+    if manifest_member.size > MANIFEST_LIMIT {
+        return Err(corrupt(format!(
+            "the manifest claims {} bytes",
+            manifest_member.size
+        )));
+    }
+    let mut bytes = vec![0u8; manifest_member.size as usize];
+    file.read_exact_at(manifest_member.data_offset, &mut bytes)
+        .map_err(|e| io_error("reading the manifest", &e))?;
+    let old = Manifest::from_json(&bytes)?;
+    if old.container_version > CONTAINER_VERSION {
+        return Err(Error::new(ErrorKind::UnsupportedInVersion {
+            version: format!("archive format {}", old.container_version),
+            feature: format!("appending to an archive newer than the format {CONTAINER_VERSION} this library writes"),
+        }));
+    }
+    if old.final_state == Some(true) {
+        return Err(validation(format!(
+            "`{}` is final: its manifest says that nothing more will be appended",
+            path.display()
+        )));
+    }
+    let taken: Vec<&str> = options
+        .members
+        .iter()
+        .map(|m| m.name.as_str())
+        .filter(|name| members.iter().any(|m| m.name == *name))
+        .collect();
+    if !taken.is_empty() {
+        return Err(validation(format!(
+            "the archive already holds {taken:?}: a member is never replaced"
+        )));
+    }
+
+    let mut raw = read_raw_directory(&file)?.ok_or_else(|| {
+        corrupt("the archive has no central directory (it was read a moment ago)")
+    })?;
+    raw.retain(|(name, _)| name != MANIFEST_MEMBER);
+    let valid_len = file.metadata().map_err(|e| io_error(&what, &e))?.len();
+
+    let marker = marker_of(path);
+    {
+        let mut m = File::create(&marker)
+            .map_err(|e| io_error(&format!("creating `{}`", marker.display()), &e))?;
+        m.write_all(format!("{{\"valid_len\": {valid_len}}}\n").as_bytes())
+            .and_then(|()| m.sync_all())
+            .map_err(|e| io_error(&format!("writing `{}`", marker.display()), &e))?;
+    }
+
+    let result = (|| -> Result<AppendReport, Error> {
+        let extra: u64 = options
+            .members
+            .iter()
+            .map(|m| source_len(&m.source))
+            .sum::<Result<u64, Error>>()?;
+        let mut progress = Progress {
+            callback: options.progress.as_deref(),
+            done: 0,
+            total: extra,
+        };
+        let stamp = dos(now_unix());
+        let mut pos = valid_len;
+        let mut written = Vec::new();
+        for member in &options.members {
+            written.push(append_member(
+                &mut file,
+                &mut pos,
+                &member.name,
+                &member.source,
+                options.zip64,
+                stamp,
+                &mut progress,
+            )?);
+        }
+        let mut manifest = old.clone();
+        manifest
+            .attachments
+            .extend(options.members.iter().map(|m| m.name.clone()));
+        for item in &options.expected {
+            merge_expected(&mut manifest.expected, item.clone());
+        }
+        let is_final = options.finalize.unwrap_or(false);
+        manifest.final_state = Some(is_final);
+        written.push(append_member(
+            &mut file,
+            &mut pos,
+            MANIFEST_MEMBER,
+            &MemberSource::Bytes(manifest.to_json()),
+            options.zip64,
+            stamp,
+            &mut progress,
+        )?);
+        let mut directory: Vec<u8> = raw.iter().flat_map(|(_, entry)| entry.clone()).collect();
+        for w in &written {
+            directory.extend_from_slice(&central_entry(&spec(w, stamp.0, stamp.1)));
+        }
+        let mut out = directory.clone();
+        out.extend_from_slice(&end_records(
+            pos,
+            directory.len() as u64,
+            (raw.len() + written.len()) as u64,
+        ));
+        file.seek(SeekFrom::Start(pos))
+            .and_then(|_| file.write_all(&out))
+            .map_err(|e| io_error("writing the central directory", &e))?;
+        file.sync_all().map_err(|e| io_error(&what, &e))?;
+        let now = read_members(&file)?
+            .ok_or_else(|| corrupt("the archive that was just appended to has no end records"))?;
+        if options
+            .members
+            .iter()
+            .any(|m| !now.iter().any(|n| n.name == m.name))
+        {
+            return Err(corrupt(
+                "an appended member is not in the archive's directory",
+            ));
+        }
+        Ok(AppendReport {
+            members_added: options.members.len(),
+            archive_len: file.metadata().map_err(|e| io_error(&what, &e))?.len(),
+            dead_bytes: valid_len - manifest_member.header_offset,
+            is_final,
+        })
+    })();
+    match result {
+        Ok(report) => {
+            fs::remove_file(&marker)
+                .map_err(|e| io_error(&format!("removing `{}`", marker.display()), &e))?;
+            Ok(report)
+        }
+        Err(error) => {
+            // the process is alive: put the file back at once, and only keep the marker if that fails too
+            if file
+                .set_len(valid_len)
+                .and_then(|()| file.sync_all())
+                .is_ok()
+            {
+                let _ = fs::remove_file(&marker);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// What [`recover_append`] found.
+// closed: the three things an interrupted append can have left
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// No append was under way.
+    NothingToRecover,
+    /// The append had written everything, and only the note that says so was left: the archive is as appended.
+    Finished,
+    /// The append had not finished: the file is cut back to what it was before, and can be appended to again.
+    RolledBack,
+}
+
+/// Makes the archive at `path` whole after an [`append_members`] that was interrupted (the process died, or the machine lost power).
+pub fn recover_append(path: &Path) -> Result<Recovery, Error> {
+    let marker = marker_of(path);
+    if !marker.exists() {
+        return Ok(Recovery::NothingToRecover);
+    }
+    let what = format!("recovering `{}`", path.display());
+    let text = fs::read_to_string(&marker)
+        .map_err(|e| io_error(&format!("reading `{}`", marker.display()), &e))?;
+    let valid_len = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("valid_len").and_then(serde_json::Value::as_u64))
+        .ok_or_else(|| {
+            corrupt(format!(
+                "`{}` does not say how long the archive was",
+                marker.display()
+            ))
+        })?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| io_error(&what, &e))?;
+    let len = file.metadata().map_err(|e| io_error(&what, &e))?.len();
+    let remove_marker = || {
+        fs::remove_file(&marker)
+            .map_err(|e| io_error(&format!("removing `{}`", marker.display()), &e))
+    };
+    if len == valid_len {
+        remove_marker()?;
+        return Ok(Recovery::NothingToRecover);
+    }
+    if len < valid_len {
+        return Err(corrupt(format!(
+            "the archive is {len} bytes and was {valid_len} before the append: it lost bytes that the append did not touch"
+        )));
+    }
+    if matches!(read_members(&file), Ok(Some(_))) {
+        remove_marker()?;
+        return Ok(Recovery::Finished);
+    }
+    file.set_len(valid_len)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| io_error(&what, &e))?;
+    if read_members(&file)?.is_none() {
+        return Err(corrupt(
+            "the file does not read as an archive after it was cut back to its length before the append",
+        ));
+    }
+    remove_marker()?;
+    Ok(Recovery::RolledBack)
 }

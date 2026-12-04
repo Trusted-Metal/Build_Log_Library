@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The camera frames of V17 (IP-06 phase 6G, task T06.7; decision D06-13): the pixels of a frame, or of a rectangle of it, as stored.
 //!
 //! * `a_frame_reads_as_stored`: each of the six frames of the 2026-08-18 miniature, read through the source, equals the fingerprint that the independent script wrote, and so does each

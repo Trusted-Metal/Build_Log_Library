@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The method check of IP-03 phase 3D (step 1, the former spike S2): what the binding's **safe** API gives for the awkward kinds of Appendix C.
 //!
 //! The ladder of decision D03-4 is: (1) the typed API, (2) its lower-level calls, (3) calls into `hdf5-metno-sys` in one module with a scoped exception to the

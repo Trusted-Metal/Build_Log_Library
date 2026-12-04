@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The **Processing layer**: computation derived from Model data (decimation, corrections, conversions, level of detail).
 //!
 //! * **Layer:** above the Model, beside the IO layer. It works on Model values only, so it can run without HDF5.
@@ -10,9 +21,21 @@
 //!
 //! * [`calibration`]: **the Z calibration of a laser as the file and the user give it** (IP-27 phase 27D): the user's override over the file's value, each with its origin, and **an absent value
 //!   reported as absent**. There are no defaults here.
+//! * [`correction_inputs`]: **the inputs of the correction of X and Y for one laser** (IP-28 phase L3a): the request, the field sizes, offsets, rotation, bit resolutions and flips with the origin of each,
+//!   the narrower-dataset rule, the common resolution (and the mirror rule for a stream that is not given), and the typed reasons a laser cannot be corrected.
+//! * [`bits_grid`]: **the correction grid of BitsGrid** (IP-28 phase L3c): the grid read from the file as it is recorded, made usable the way Vision's reader makes it (the axes, the domain, the trimming of its NaN
+//!   border), and looked up bilinearly. **What no file states about a grid is answered by the caller's explicit [`GridAssumptions`]**, and a grid that cannot be used says why ([`GridUnusable`]).
+//! * [`xy_correction`]: **the correction of X and Y from codes to millimetres, Identity and BitsGrid** (IP-28 phases L3b and L3c): Vision's rotation, scaling, conversion, lookup, offset and flips in Vision's
+//!   order, one stream at a time, built from those inputs. The pipeline is the library's; **the arithmetic of the conversion, the scaling and the lookup is the corrector's**, called directly (`tmscanfieldcorrector`) and held by the vectors.
+//! * [`xy_access`]: **the correction of a laser's X and Y from a file**, through any `BuildSource` (IP-28 phase L3d): the request goes in, and the library chooses the rows, reads the codes of each stream and, for a
+//!   BitsGrid, the grid, and corrects them; the result says **what was applied** ([`Applied`]) or why the laser has none. It decides only what the arithmetic needs and nothing that is Vision's.
+//! * [`position_access`]: **a laser's whole position from a file** (IP-28 phase L3e): [`laser_position`] is the X and Y and the Z called once over one choice of the laser's rows, so the three axes are
+//!   the same samples and the laser's state is read once; each part keeps its own result, and whether a laser is served whole is the caller's decision.
+//! * [`z_access`]: **the Z of a laser from a file, converted to millimetres**, through any `BuildSource` (IP-28 phase L3e): the rows chosen once, each series read and converted with the library's own
+//!   conversion; each series has its own outcome, and a Z that cannot be had does not lose the laser's X and Y. **A conversion, not a correction** (decision D28-9).
 //! * [`z_conversion`]: **the linear conversion of Z from bits to millimetres**, in Vision's order of operations, built from explicit numbers, with the reason when a series cannot be converted.
 //!   Only Z is built.
-//! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, shifted, corrected), so that a result can say which it is at (decision D27-21).
+//! * [`stage`]: **the names of the stages** that a laser's data goes through (raw, physical, corrected, shifted), so that a result can say which it is at (decision D27-21).
 //! * [`timing_offsets`]: **the scanner card's timing offsets of a laser** in seconds and in the shifter's convention (IP-27 phase 27F): what the format means (a bare number is native steps,
 //!   a text may carry a unit, the sign depends on the galvo protocol) is applied here, and **what the file does not say is reported and answered by the caller's explicit
 //!   [`TimingFallbacks`]**.
@@ -32,12 +55,19 @@
 
 pub mod beam;
 pub mod beam_units;
+pub mod bits_grid;
 pub mod calibration;
+pub mod correction_inputs;
+mod laser_facts;
+pub mod position_access;
 pub mod spot_size;
 pub mod spot_size_access;
 pub mod stage;
 pub mod time_shift;
 pub mod timing_offsets;
+pub mod xy_access;
+pub mod xy_correction;
+pub mod z_access;
 pub mod z_conversion;
 
 pub use beam::{
@@ -48,7 +78,18 @@ pub use beam_units::{
     angle_multiplier, convert_angle, convert_length, length_multiplier, wavelength_in_nanometres,
     AngleUnit, LengthUnit,
 };
+pub use bits_grid::{
+    grid_facts, BitsGridLookup, GridAssumptions, GridAxes, GridBounds, GridBoundsOverride,
+    GridDomain, GridFacts, GridUnusable, GridValueDomain,
+};
 pub use calibration::{resolve_z_calibration, Resolved, StoredWidths, ZCalibration};
+pub use correction_inputs::{
+    resolve_correction_inputs, resolve_xy_calibration, AxisInputs, CalibrationProblem,
+    CorrectionAssumptions, CorrectionFinding, CorrectionInputs, CorrectionKind, CorrectionRequest,
+    CorrectionUnavailable, PositionStream, PositionStreams, SeriesDepth, StoredXyWidths,
+    XyCalibration,
+};
+pub use position_access::{laser_position, LaserPosition, PositionRequest};
 pub use spot_size::{
     actual_defocus, commanded_defocus, compute_spot_size, propagate, spot_size_from_z, BeamShape,
     SpotKernelInput, SpotSeries, SpotSize, SpotSizeResult, SPOT_SIZE_ALGORITHM_VERSION,
@@ -65,6 +106,11 @@ pub use timing_offsets::{
     apply_override, card_convention, parse_offset_text, resolve_timing, CardConvention,
     OffsetReading, ParsedOffset, RecordedOffset, RecordedTiming, ResolvedOffset, TimingFallbacks,
     TimingResolution, UnknownUnitAs,
+};
+pub use xy_access::{correct_xy, Applied, CorrectedLaser};
+pub use xy_correction::{CorrectedXy, XyCorrection, XyRefusal};
+pub use z_access::{
+    convert_z, ConvertedZ, ZRequest, ZSamples, ZSeriesAbsent, ZSeriesOutcome, ZUnavailable,
 };
 pub use z_conversion::{
     bits_to_mm, ZConverter, ZRefusal, ZSeries, MAX_BIT_RESOLUTION, MIN_BIT_RESOLUTION,

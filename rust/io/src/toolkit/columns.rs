@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Where the samples of a version are stored (IP-13 phase 13L, task T13.14; IP-06 decisions D06-1 (c) and D06-9; moved to the toolkit by IP-12 phase 12A, decision D12-1): the part of the
 //! **locator** that is the same for every version.
 //!
@@ -60,12 +71,9 @@ pub fn locate(
         .find(|spec| ChannelKey::new([spec.dataset]) == request.channel)
         .ok_or_else(|| not_present(format!("a channel of {}", layout.label)))?;
 
-    let layer_name = format!("{}{}", layout.layer_prefix, request.layer.0);
-    let group = mount
-        .group(layout.layers_group)
-        .and_then(|layers| layers.group(&layer_name))
-        .and_then(|layer| layer.group(&laser_key.key))
-        .map_err(|_| {
+    let group = layout
+        .laser_group(mount, request.layer, laser_key)
+        .ok_or_else(|| {
             corrupt(format!(
                 "the metadata says the laser is recorded in layer {}, and the file has no group for it",
                 request.layer.0

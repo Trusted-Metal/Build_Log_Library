@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The column engine (IP-06 phase 6B, task T06.2; decisions D06-3, D06-4, D06-9 and D06-17), proved before any adapter uses it.
 //!
 //! The engine asks a locator for the dataset of a request. Here the locator is a test one over the eight miniatures (the channel of a request names a dataset by its path in
@@ -16,8 +27,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use build_log_io::columns::read_column;
-use build_log_io::hdf5::{block_rows, Region};
+use build_log_io::columns::{read_column, ColumnReader};
+use build_log_io::hdf5::{block_rows, delta, Region};
 use build_log_model::{
     CancelToken, ChannelKey, ColumnData, ColumnRange, ColumnRequest, ColumnSource, Error,
     ErrorKind, InMemorySource, LaserKey, LayerId, Precision, ReadContext, Shared, TimeValue,
@@ -227,6 +238,103 @@ fn precision_converts_block_by_block_and_equals_the_whole_column_conversion() {
                 part,
                 want.slice(9_990..20_010).expect("a slice"),
                 "{name} at {precision:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_column_in_the_delta_coding_reads_as_the_plain_int32_it_stands_for() {
+    // 25,000 values in runs of 5,000 (the chunk is 10,000 so a block holds two runs and a run never straddles a block), with steps both ways
+    let plain: Vec<i32> = (0..25_000i32)
+        .map(|i| 3_000 + (i * 7919) % 2_001 - 1_000 - i / 50)
+        .collect();
+    let mut stored = Vec::new();
+    delta::encode(&plain, 5_000, &mut stored).expect("encodes");
+    let (_file, locator) = locator_over("engine-delta", |g| {
+        put(g, "coded", &stored, Some(10_000));
+        let coded = g.dataset("coded").expect("the dataset");
+        delta::mark(&coded, 5_000).expect("marked");
+        // the same stored values with another coding's name: refused, never read as plain
+        put(g, "foreign", &stored, Some(10_000));
+        let foreign = g.dataset("foreign").expect("the dataset");
+        let name: hdf5::types::FixedAscii<8> =
+            hdf5::types::FixedAscii::from_ascii("lz_delta").expect("ascii");
+        foreign
+            .new_attr::<hdf5::types::FixedAscii<8>>()
+            .create(delta::CODING_ATTRIBUTE)
+            .expect("attr")
+            .write_scalar(&name)
+            .expect("written");
+        // the coding on a type that cannot hold it
+        let wrong: Vec<i32> = plain.clone();
+        put(g, "wrong_type", &wrong, Some(10_000));
+        delta::mark(&g.dataset("wrong_type").expect("the dataset"), 5_000).expect("marked");
+    });
+    let context = ReadContext::new();
+    let whole = read_column(&request("Mount/coded"), &locator, &context).expect("a read");
+    assert_eq!(
+        whole,
+        ColumnData::I32(Shared::new(plain.clone())),
+        "the variant is the plain one's"
+    );
+    // ranges that start and end inside runs and blocks equal slices of the plain column, without a cache and with one (twice, the second from the cache)
+    let ranges = [
+        (0u64, 1),
+        (4_999, 5_001),
+        (9_990, 20_010),
+        (12_345, 12_346),
+        (24_999, 25_000),
+    ];
+    for (a, b) in ranges {
+        let got =
+            read_column(&indices("Mount/coded", a..b), &locator, &context).expect("a ranged read");
+        assert_eq!(
+            got,
+            ColumnData::I32(Shared::new(plain[a as usize..b as usize].to_vec())),
+            "{a}..{b}"
+        );
+    }
+    for precision in [Precision::F32, Precision::F64] {
+        let got = read_column(
+            &request("Mount/coded").with_precision(precision),
+            &locator,
+            &context,
+        )
+        .expect("converted");
+        assert_eq!(
+            got,
+            ColumnData::I32(Shared::new(plain.clone()))
+                .with_precision(precision)
+                .expect("numbers")
+        );
+    }
+    for (path, what) in [
+        ("Mount/foreign", "another coding's name"),
+        (
+            "Mount/wrong_type",
+            "the coding on a type that cannot hold it",
+        ),
+    ] {
+        assert!(
+            matches!(
+                kind_of(read_column(&request(path), &locator, &context)).kind(),
+                ErrorKind::UnsupportedInVersion { .. }
+            ),
+            "{what} is refused"
+        );
+    }
+    let reader = ColumnReader::new(locator);
+    let kept = ReadContext::new().with_cache_budget(64 << 20);
+    for _ in 0..2 {
+        for (a, b) in ranges {
+            let got = reader
+                .read(&indices("Mount/coded", a..b), &kept)
+                .expect("a cached read");
+            assert_eq!(
+                got,
+                ColumnData::I32(Shared::new(plain[a as usize..b as usize].to_vec())),
+                "{a}..{b} through the cache"
             );
         }
     }

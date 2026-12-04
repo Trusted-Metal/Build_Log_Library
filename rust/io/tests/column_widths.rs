@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Other sample widths (IP-06 phase 6I, task T06.9; decision D07-3): the column engine reads a stored 16-bit integer as stored, and the one list of what it reads is what it reads.
 //!
 //! tauri's XY2-100E writer stores its commanded positions as `int16`. The V17 adapter described them (`Numeric(I16)`), and a read answered `UnsupportedInVersion`, because the engine

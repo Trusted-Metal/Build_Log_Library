@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The linear conversion of a laser's Z from bits to millimetres, and what refuses it (IP-27 phase 27D).
 //!
 //! * **Layer:** Processing. It works on Model values only.
@@ -8,9 +19,9 @@
 //! `mm = code x field_size / (2^resolution - 1) - offset`, with the largest code of a resolution `2^resolution - 1` (not `2^(resolution-1)`), the offset subtracted after the scaling, a negative
 //! code converted as it is (no clamp), and a signed zero kept. **The operations are in this order and are Vision's**, so that the result is the same bits ([`bits_to_mm`]).
 //!
-//! **This is a copy, for now.** The corrector crate (`tmscanfieldcorrector`) has the same functions (`max_code`, `validate_bit_resolution`, `bits_to_mm`), and the corrections will be ported
-//! into this library with the corrector as a dependency; **when they are, this copy goes and the conversion calls the corrector's** (the plan's Appendix D lists it, with what has to be
-//! settled first). The vectors pin the result, including the order of the operations, so the copy cannot drift unseen.
+//! **The arithmetic is the corrector's, called directly** (`tmscanfieldcorrector::bits::bits_to_mm`, called by its path because this module has a function of the same name that takes the axis; IP-28 phase L2): the library holds no copy of the formula and no wrapper around it. What stays
+//! here is the library's own: the typed refusals and their words, the check of the resolution's range, and the builders. The vectors pin the result, including the order of the operations,
+//! so a change in the corrector that moved a bit would be seen.
 //!
 //! # What refuses a conversion, and who decides what that means
 //!
@@ -27,7 +38,8 @@
 //! refused, and checks the commanded series first; a caller that wants that builds the commanded converter, then the actual one, and takes the first refusal. A caller that wants to keep a
 //! laser's X and Y when its Z cannot be converted has the information to do so.
 //!
-//! **Only Z is built.** [`bits_to_mm`] takes the axis so that X and Y arrive with the physical stage without changing its shape (decision D27-3); for them it says it is not built.
+//! **Only Z is built here.** [`bits_to_mm`] takes the axis so that X and Y arrive with the physical stage without changing its shape (decision D27-3); for them it says it is not built. X and Y are
+//! converted inside the correction, after the rotation and the scaling to the common resolution, by [`crate::xy_correction`], which calls the same function.
 
 use std::fmt;
 
@@ -89,16 +101,6 @@ impl fmt::Display for ZRefusal {
 
 impl std::error::Error for ZRefusal {}
 
-/// The largest code of a resolution, `2^resolution - 1`, as a number. The resolution is `1..=32`.
-fn max_code(resolution: u32) -> f64 {
-    ((1_u64 << resolution) - 1) as f64
-}
-
-/// The linear conversion, in Vision's order of operations.
-fn convert(code: f64, field_size_mm: f64, resolution: u32, offset_mm: f64) -> f64 {
-    (code * field_size_mm / max_code(resolution)) - offset_mm
-}
-
 fn check_resolution(name: &'static str, resolution: i64) -> Result<u32, ZRefusal> {
     if (MIN_BIT_RESOLUTION..=MAX_BIT_RESOLUTION).contains(&resolution) {
         Ok(resolution as u32)
@@ -119,7 +121,12 @@ pub fn bits_to_mm(
     match axis {
         Axis::Z => {
             check_resolution("Z", i64::from(resolution))?;
-            Ok(convert(code, field_size_mm, resolution, offset_mm))
+            Ok(tmscanfieldcorrector::bits::bits_to_mm(
+                code,
+                field_size_mm,
+                resolution,
+                offset_mm,
+            ))
         }
         other => Err(ZRefusal::AxisNotBuilt { axis: other }),
     }
@@ -164,7 +171,12 @@ impl ZConverter {
 
     /// The millimetres of one code.
     pub fn to_mm(&self, code: f64) -> f64 {
-        convert(code, self.field_size_mm, self.resolution, self.offset_mm)
+        tmscanfieldcorrector::bits::bits_to_mm(
+            code,
+            self.field_size_mm,
+            self.resolution,
+            self.offset_mm,
+        )
     }
 
     /// The bit resolution that this series converts at, `1..=32`.
@@ -183,6 +195,7 @@ mod tests {
 
     #[test]
     fn the_formula_is_the_defining_one_in_the_order_vision_has_it() {
+        use tmscanfieldcorrector::bits::max_code;
         // the largest code of a resolution is 2^res - 1, and the offset comes off after the scaling
         assert_eq!(max_code(1), 1.0);
         assert_eq!(max_code(16), 65_535.0);

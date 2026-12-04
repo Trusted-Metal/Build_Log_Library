@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The lasers of a V17 build (IP-13 phase 13D, task T13.5; decisions D13-4, D13-5, D13-6, D13-18 and D13-21).
 //!
 //! * A laser is a group named for it in a layer; its presence is the length of its longest channel (IP-07 phase 7A, D07-1; `v17_streams.rs` holds the rule): with samples, empty, or (no group) not recorded.

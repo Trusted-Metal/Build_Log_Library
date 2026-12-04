@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Where the samples of V16 are stored: the **locator** that the column engine asks (IP-12 phase 12F, task T12.6; IP-06 decisions D06-1 (c) and D06-9; decision D12-9).
 //!
 //! The engine (`crate::columns`) knows the rules for every version, and the toolkit ([`crate::toolkit::columns`]) finds a laser's channel for a version laid out as a [`LaserLayout`] says; this

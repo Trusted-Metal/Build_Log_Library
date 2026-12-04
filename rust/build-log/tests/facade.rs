@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The facade is the surface of a consumer, and nothing else is needed (IP-04 phase 4F, tasks T04.11 to T04.13; requirements BL-AR-03, BL-AR-08, BL-VA-06,
 //! BL-VA-12 and BL-TV-02).
 //!
@@ -76,7 +87,7 @@ fn the_facade_opens_the_mock_version_through_an_injected_registry() {
     assert_eq!(by_depth.source().build().expect("the metadata"), build);
 
     // the production registry holds the real versions only (V16 and V17 so far), and the mock is never in it
-    assert_eq!(supported_versions(), ["16", "17"]);
+    assert_eq!(supported_versions(), ["16", "17", "18"]);
     // `open` looks where the real versions keep their marker, and the mock keeps it elsewhere: the file is unversioned for the production registry
     match open(&file.0)
         .expect_err("no real version reads a mock file")
@@ -92,7 +103,10 @@ fn the_facade_opens_the_mock_version_through_an_injected_registry() {
     {
         ErrorKind::UnsupportedVersion { found, supported } => {
             assert_eq!(found, "9001");
-            assert_eq!(supported, &["16".to_string(), "17".to_string()]);
+            assert_eq!(
+                supported,
+                &["16".to_string(), "17".to_string(), "18".to_string()]
+            );
         }
         other => panic!("expected UnsupportedVersion, got {other:?}"),
     }
@@ -137,8 +151,7 @@ fn the_facade_opens_the_gate_file_and_reports_schema_17() {
         assert_eq!(source.channels(laser).expect("the channels").len(), 8);
     }
 
-    // a file of a version that has no adapter names what the library can read, and does not guess. The miniature of V16 said so until IP-12 phase 12C gave V16 its adapter, and V18 keeps its
-    // marker on another mount, which no adapter looks at yet, so the file is one that has a marker of a version that nobody reads
+    // a file of a version that has no adapter names what the library can read, and does not guess: here a marker of a version that nobody reads
     let unread = temp("no-adapter");
     {
         let file = hdf5::File::create(&unread.0).expect("a new file");

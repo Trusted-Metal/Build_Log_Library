@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The layers of a V16 build (IP-12 phase 12C).
 //!
 //! * **A layer's id is the number in its group's name**, and the ids may have gaps. Declared and present are counted separately; neither is derived from the other.
@@ -21,7 +32,7 @@ use hdf5::Group;
 use super::lasers;
 use super::layout;
 use crate::hdf5::{from_binding, keep_group_remainder, keep_other_attributes, keep_other_nodes};
-use crate::toolkit::lasers::Lasers;
+use crate::toolkit::lasers::LaserCollector;
 use crate::toolkit::values::{optional_float, optional_integer};
 
 fn corrupt(detail: String) -> Error {
@@ -114,7 +125,7 @@ fn read_one(
     monitoring: &Group,
     name: &str,
     id: LayerId,
-    lasers: &mut Lasers,
+    lasers: &mut LaserCollector,
 ) -> Result<LayerMeta, Error> {
     let located = |error: Error| {
         error.at(Location::new()

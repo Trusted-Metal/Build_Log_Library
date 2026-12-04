@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Reading bytes at a given offset, from anything that can: a file, or a slice of memory in a test or on `wasm32`.
 
 use std::io;
@@ -9,6 +20,12 @@ pub trait ReadAt: Send + Sync {
 
     /// Reads up to `buf.len()` bytes at `offset`; fewer only at the end. Zero means the end.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
+
+    /// Whether the bytes behind this reader changed since it was opened, so that what was read from it mixes versions. A reader that cannot change (memory) says no, which is
+    /// this default; a file that is kept as it was opened says what it saw. A verification that reads the whole source asks before and after, and is not reported as passed when it changed.
+    fn is_modified(&self) -> bool {
+        false
+    }
 
     /// Is it empty?
     fn is_empty(&self) -> io::Result<bool> {

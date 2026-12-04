@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The parameter snapshot of a V16 laser, held to the expectation of the V16 miniature and shown to fail when it is wrong (IP-12 phase 12B, task T12.2; decisions D12-6 and Q12-2; IP-24 finding F2).
 //!
 //! V16 keeps its calibration per laser (`Laser_Calibration_N`), so **a snapshot has no optical train**; thirteen attributes have a CDM name and the mount's two bit resolutions are given to each

@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Dataset descriptors, compound datasets and variable-length string datasets (IP-03 phase 3E, tasks T03.3 to T03.5).
 //!
 //! * **[`describe_dataset`]** says how a dataset is stored: its class (the same [`Class`] as an attribute has), its shape and maximum shape (an unlimited
@@ -363,4 +374,38 @@ pub fn read_strings(dataset: &Dataset, range: Range<usize>) -> Result<Vec<String
             .map_err(|e| from_binding(read, e))?;
         Ok(values.iter().map(|s| s.as_str().to_string()).collect())
     }
+}
+
+/// Checks that a one-dimensional dataset stores unsigned integers of at most `max_bits`, so that a read into an unsigned type of that many bits **converts nothing**. HDF5 converts
+/// on a read whatever the stored type is (a float is truncated, a negative number wraps), and a reader that trusts the conversion selects the wrong records without saying so
+/// (BL-ST-07). `what` names the dataset for the message. A dataset of another type, or of another shape, is `Corrupt`.
+pub fn require_unsigned_column(
+    dataset: &Dataset,
+    max_bits: usize,
+    what: &str,
+) -> Result<(), Error> {
+    let descriptor = dataset
+        .dtype()
+        .and_then(|d| d.to_descriptor())
+        .map_err(|e| from_binding(what, e))?;
+    let fits = match &descriptor {
+        TypeDescriptor::Unsigned(size) => (*size as usize) * 8 <= max_bits,
+        _ => false,
+    };
+    if !fits {
+        return Err(Error::new(ErrorKind::Corrupt {
+            detail: format!(
+                "{what} is stored as {descriptor:?}, and it is read as unsigned integers of at most {max_bits} bits: reading it would convert the values"
+            ),
+        }));
+    }
+    if dataset.ndim() != 1 {
+        return Err(Error::new(ErrorKind::Corrupt {
+            detail: format!(
+                "{what} has {} dimensions, and it is a column",
+                dataset.ndim()
+            ),
+        }));
+    }
+    Ok(())
 }

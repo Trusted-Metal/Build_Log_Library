@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The cost of opening a build, and the proof that making it cheaper changes nothing (IP-07 phase 7E, task T07.5; decision D07-8).
 //!
 //! Vision's target is **at most 1 s cold and 100 ms warm for about 1,000 layers**. The numbers are measured on the local discovery-scale files and recorded in the plan (Appendix B of IP-07);

@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Opening a build (IP-04 phase 4F, tasks T04.11 and T04.12; requirements BL-AR-03, BL-AR-08 and BL-VA-12).
 //!
 //! The facade's `open` is the contract of a consumer: it reads the marker of the file, chooses the adapter registered for that version and gives back the build
@@ -7,6 +18,7 @@
 use std::path::Path;
 
 use build_log_io::binding::Group;
+use build_log_io::container::Done;
 use build_log_io::dispatch;
 use build_log_model::{
     BuildSource, Capabilities, ContainerKind, Error, VersionReport, CDM_VERSION,
@@ -65,6 +77,12 @@ impl Opened {
     /// [`crate::ErrorKind::FileChanged`], and the file must be opened again). `None` for a bare HDF5 file, which is not watched. On Windows an open archive keeps writers out, so `Modified` cannot happen there.
     pub fn check_file(&self) -> Option<crate::archive::FileState> {
         self.inner.check_file()
+    }
+
+    /// The **done** check (decision F41): how the build ended, as its file says, and the archive's part (final, every member intact, every expected member present or recorded as skipped). **It reads the whole archive**, the HDF5 member too: it
+    /// is the final verification before a capture deletes its local copy, and not for every query. A bare HDF5 file has no archive, so it is never done in this sense.
+    pub fn check_done(&self) -> Result<Done, Error> {
+        self.inner.check_done()
     }
 }
 

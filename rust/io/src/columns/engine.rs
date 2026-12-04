@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The steps of a read, before and after the blocks: the dataset, its stored type and length, and the range (IP-06 phase 6B).
 
 use std::ops::Range;
@@ -12,7 +23,7 @@ use super::blocks::{collect, Source};
 use super::cache::{Cache, Key};
 use super::convert::Native;
 use super::{Identity, Located, Locator};
-use crate::hdf5::{block_rows, has_null_dataspace, Region};
+use crate::hdf5::{block_rows, delta, has_null_dataspace, Region};
 
 /// **The one list of what the engine reads** (IP-06 phase 6I, decision D07-3): the types a column is stored in, and so the variants a result can have before a precision is asked for.
 /// The enum, the list of all of them, the name each has in the Model, what HDF5 calls it and how it is spelt in an error are written together, so that they cannot differ. What
@@ -116,6 +127,26 @@ pub(super) fn stored_type(dataset: &Dataset, version: &str) -> Result<Stored, Er
     })
 }
 
+/// What a dataset in the delta coding stores: `uint32`, standing for the `int32` that a read gives. Any other stored type with the coding's attributes is not that coding.
+fn coded_type(dataset: &Dataset, version: &str) -> Result<Stored, Error> {
+    let descriptor = dataset
+        .dtype()
+        .and_then(|d| d.to_descriptor())
+        .map_err(|e| {
+            unsupported(
+                version,
+                format!("a column of a datatype that is not read ({e})"),
+            )
+        })?;
+    match descriptor {
+        TypeDescriptor::Unsigned(IntSize::U4) => Ok(Stored::I32),
+        other => Err(unsupported(
+            version,
+            format!("a column in the delta coding stored as {other:?} (it is stored as `uint32`)"),
+        )),
+    }
+}
+
 /// The number of values of the column, if the dataset is one-dimensional. A dataset with a null dataspace has none (the caller says so: it has no dimension, which is not the damage that a
 /// table is).
 fn length(dataset: &Dataset) -> Result<usize, Error> {
@@ -196,7 +227,12 @@ pub(super) fn read_dataset(
     cache: Option<&Cache>,
     context: &ReadContext,
 ) -> Result<ColumnData, Error> {
-    let stored = stored_type(dataset, version)?;
+    // a column in the delta coding is stored as `uint32` and read as `int32`: the dataset says so with its attributes, and a coding that is not known is refused
+    let restart = delta::restart_of(dataset)?;
+    let stored = match restart {
+        Some(_) => coded_type(dataset, version)?,
+        None => stored_type(dataset, version)?,
+    };
     // a dataset with a null dataspace has a type, no dimension and no value (IP-07 phase 7A, D07-2): its column is empty, of the stored type and at the precision asked for. A range is still
     // checked against its length, which is zero, so that `0..0` is the empty column and `0..1` is outside it.
     let null = has_null_dataspace(dataset)?;
@@ -217,6 +253,7 @@ pub(super) fn read_dataset(
             generation: GENERATION,
         },
         length,
+        restart,
     };
     match stored {
         Stored::I16 => collect::<i16>(&mut source, range, precision, context),

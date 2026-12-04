@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Keeping what an adapter does not type (IP-13 phases 13B and 13D; requirement BL-CD-08): an attribute becomes an entry of the Model's `Extra`, with the form it
 //! was stored in, and a group or dataset that the adapter does not type becomes an unmapped node, by its path.
 //!

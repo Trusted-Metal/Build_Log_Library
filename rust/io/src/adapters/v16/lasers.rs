@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The lasers of a V16 build (IP-12 phase 12D): what V16 says about where its lasers and their channels are. **The reader is the toolkit's** ([`crate::toolkit::lasers`], decision D12-1), which holds the rules
 //! that every version shares (a laser's stream is as long as its longest channel, a null dataspace is an empty channel, a laser that cannot be read is reported on itself); this file passes it
 //! V16's names and facts.
@@ -13,7 +24,7 @@ use build_log_model::{parse_embedded, Axis, ChannelKind, Error, ErrorKind, Quant
 use hdf5::{Group, Location};
 
 use super::layout;
-use crate::toolkit::lasers::{ChannelSpec, LaserLayout, Lasers};
+use crate::toolkit::lasers::{ChannelSpec, LaserCollector, LaserLayout};
 use crate::toolkit::values::{optional_written, Written};
 
 fn corrupt(detail: String) -> Error {
@@ -109,6 +120,7 @@ pub(super) fn laser_layout() -> LaserLayout {
         layers_group: layout::MONITORING_DATA,
         layer_prefix: layout::LAYER_PREFIX,
         laser_prefix: layout::LASER_PREFIX,
+        lasers_group: None,
         channels: specs(),
         // V16 has no window and no flag: a laser's group has no attribute
         window: None,
@@ -119,6 +131,6 @@ pub(super) fn laser_layout() -> LaserLayout {
 }
 
 /// The lasers of the build whose data is under `mount`, collected layer by layer.
-pub fn collector(mount: &Group) -> Lasers {
-    Lasers::new(mount, laser_layout())
+pub fn collector(mount: &Group) -> LaserCollector {
+    LaserCollector::new(mount, laser_layout())
 }

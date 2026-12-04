@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The V17 adapter, the build level (IP-13 phase 13B, tasks T13.2 and T13.3; decisions D13-2, D13-8 and D13-15).
 //!
 //! * The adapter is registered under `"17"`, with the place of its marker, no capability beyond the metadata, a reader, and a writer and patcher declared
@@ -45,8 +56,8 @@ fn kind(error: &build_log_model::Error) -> String {
 
 #[test]
 fn the_v17_adapter_is_registered_under_17() {
-    // V17 and, since IP-12 phase 12C, V16: the registry is ordered by version
-    assert_eq!(production().supported_versions(), ["16", "17"]);
+    // V16, V17 and V18: the registry is ordered by version
+    assert_eq!(production().supported_versions(), ["16", "17", "18"]);
     let set = common::v17_set();
     assert_eq!(set.key().as_str(), "17");
     assert_eq!(set.name(), "v17");

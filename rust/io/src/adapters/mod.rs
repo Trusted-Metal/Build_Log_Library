@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The adapters (IP-04 and the plans of the versions): **one folder for each on-disk version** (BL-VA-05), and the registration unit that each of them hands to
 //! the registry.
 //!
@@ -14,5 +25,6 @@ pub mod mock;
 pub mod set;
 pub mod v16;
 pub mod v17;
+pub mod v18;
 
 pub use set::{AdapterSet, AdapterSetBuilder, MarkerPlace, ProbeFn, ReaderFn, Surface};

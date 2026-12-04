@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The HDF5 primitives are layout-free (IP-03 phase 3C, task T03.1, decision D03-11, requirement BL-ST-13).
 //!
 //! `no_layout_name_appears_in_the_primitives` reads every source file of `src/hdf5/` and fails if the code of one holds the name of a group, dataset or

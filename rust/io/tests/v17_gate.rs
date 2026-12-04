@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The gate of the V17 adapter (IP-13 phase 13D, task T13.6; decisions D13-3, D13-9 and D13-19).
 //!
 //! * **The gate file** (`v17_triggered_2026_10_19.h5`, tauri's current output with the OPC UA join) conforms to its whole expectation file.

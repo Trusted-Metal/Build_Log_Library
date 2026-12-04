@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Ranged reads of numeric datasets in blocks, with the cancel token and the progress sink of `ReadContext` (IP-03 phase 3F, task T03.6, decision D03-12).
 //!
 //! * **[`read_blocks`]** reads a [`Region`] of a dataset of `int16`, `int32`, `uint64`, `float32`, `float64` or `uint8` in one to three dimensions and **hands each block to
@@ -28,6 +39,7 @@ mod sealed {
     pub trait Sealed {}
     impl Sealed for i16 {}
     impl Sealed for i32 {}
+    impl Sealed for u32 {}
     impl Sealed for u64 {}
     impl Sealed for f32 {}
     impl Sealed for f64 {}
@@ -39,6 +51,8 @@ mod sealed {
 pub trait Element: H5Type + Copy + sealed::Sealed {}
 impl Element for i16 {}
 impl Element for i32 {}
+/// Only for reading the stored form of a coded column (`delta`); the engine has no `uint32` column.
+impl Element for u32 {}
 impl Element for u64 {}
 impl Element for f32 {}
 impl Element for f64 {}

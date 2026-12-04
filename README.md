@@ -41,7 +41,7 @@ The IO layer links the HDF5 library (libhdf5), so building needs one. **Minimum 
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
+cargo fmt -- --check
 ```
 
 To install libhdf5 as CI does: on Debian or Ubuntu, `sudo apt-get install libhdf5-dev pkg-config`. On Windows, `vcpkg install hdf5:x64-windows`, then set `HDF5_DIR` to `<vcpkg root>\installed\x64-windows` and put its `bin` folder on `PATH` so the DLLs are found.
@@ -52,7 +52,7 @@ To install libhdf5 as CI does: on Debian or Ubuntu, `sudo apt-get install libhdf
 cargo build --workspace --features build-log/static-hdf5
 cargo test --workspace --features build-log/static-hdf5
 cargo clippy --workspace --all-targets --features build-log/static-hdf5 -- -D warnings
-cargo fmt --all -- --check
+cargo fmt -- --check
 ```
 
 **On Windows, keep the path short.** CMake fails to detect the compiler when a path passes 260 characters, and this build's own folders add about 125 to the path of `target/`. Keep the checkout path under about 130 characters, or set `CARGO_TARGET_DIR` to a short folder.
@@ -96,4 +96,6 @@ The advisory jobs show on a pull request but never block it.
 
 ## License
 
-Internal; no license file yet.
+The library is under the Consortium Shared-Source and Derivative Works License Agreement: the agreement is [`LICENSE`](LICENSE), and the header at the top of every Rust file points to it. Use and modification are limited to active corporate members of America Makes in good standing. Redistribution of the code or of derivative works is permitted only to a recipient verified as an active member, with a copy of the agreement included and accepted; redistribution to the general public or to non-members is prohibited. Generated artifacts may not be transferred outside the licensee's organization. The copy of the corrector under [`vendor/`](vendor/README.md) is under the same agreement.
+
+A new Rust file needs the header: copy it from the top of any other file. The guard `rust/testkit/tests/licence_header.rs` fails and names every file below `rust/` that lacks it.

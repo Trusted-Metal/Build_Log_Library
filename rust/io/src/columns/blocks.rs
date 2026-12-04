@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The walk over the blocks of a range, with the cache (IP-06 phases 6B and 6C, decisions D06-4 to D06-7).
 //!
 //! A range of a column is read **one block at a time**, in order. For each block the walk looks in the cache first (**a hit is served whatever the budget**), and on a miss
@@ -9,13 +20,15 @@
 //! no copy), **converted** (each block is converted as it arrives into a result of the converted type), or **as stored but of one block that was not kept** (its vector).
 //! A conversion is made from the native block and is never kept (decision D06-5).
 
+use std::any::Any;
 use std::ops::Range;
 
-use build_log_model::{ColumnData, Error, Precision, ReadContext, Shared};
+use build_log_model::{ColumnData, Error, ErrorKind, Precision, ReadContext, Shared};
 use hdf5::dataset::Dataset;
 
 use super::cache::{Cache, Key};
 use super::convert::{reserve, Native};
+use crate::hdf5::delta::read_decoded;
 use crate::hdf5::{read_blocks, Region};
 
 /// What the walk reads from: the dataset, the cache if there is one, and the key of the column (its block is set for each block).
@@ -26,6 +39,8 @@ pub(super) struct Source<'a> {
     /// The values of one block, and the number of values of the column.
     pub size: usize,
     pub length: usize,
+    /// The length of a run if the column is stored in the delta coding (`hdf5::delta`): its blocks are decoded from the stored `uint32`.
+    pub restart: Option<usize>,
 }
 
 /// The values of one block that a read needs.
@@ -45,8 +60,26 @@ impl<T> Part<T> {
     }
 }
 
-/// The values `rows` of the dataset, read in one block (`rows` lies inside one block of the walk, so the reader's blocks are one).
-fn decode<T: Native>(dataset: &Dataset, rows: Range<usize>) -> Result<Vec<T>, Error> {
+/// The values `rows` of the dataset, read in one block (`rows` lies inside one block of the walk, so the reader's blocks are one). A column in the delta coding is stored as
+/// `uint32` and decoded to `int32`: `T` is `i32` then, because that is the only type the engine gives such a column (`engine::read_dataset`).
+fn decode<T: Native>(
+    dataset: &Dataset,
+    rows: Range<usize>,
+    restart: Option<usize>,
+) -> Result<Vec<T>, Error> {
+    if let Some(restart) = restart {
+        let decoded: Box<dyn Any> = Box::new(read_decoded(dataset, rows, restart)?);
+        return decoded
+            .downcast::<Vec<T>>()
+            .map(|values| *values)
+            .map_err(|_| {
+                Error::new(ErrorKind::Corrupt {
+                    detail:
+                        "a column in the delta coding was asked for as a type other than `int32`"
+                            .to_string(),
+                })
+            });
+    }
     let mut values: Vec<T> = Vec::new();
     // the block is read whole and by itself: the context here is the one that never cancels and reports nowhere, because the walk checks the token and reports the progress
     read_blocks::<T>(dataset, &Region::rows(rows), &ReadContext::new(), |block| {
@@ -76,9 +109,10 @@ fn part<T: Native>(
         source.key.block = block;
         let bytes = (block_rows.len() * std::mem::size_of::<T>()) as u64;
         let dataset = source.dataset;
+        let restart = source.restart;
         let whole = block_rows.clone();
         let held = cache.block(&source.key, context, context.cache_budget(), bytes, || {
-            Ok(T::hold(Shared::new(decode::<T>(dataset, whole)?)))
+            Ok(T::hold(Shared::new(decode::<T>(dataset, whole, restart)?)))
         })?;
         if let Some(shared) = held.as_ref().and_then(T::held) {
             return Ok(Part::Cached(
@@ -86,7 +120,11 @@ fn part<T: Native>(
             ));
         }
     }
-    Ok(Part::Fresh(decode::<T>(source.dataset, need)?))
+    Ok(Part::Fresh(decode::<T>(
+        source.dataset,
+        need,
+        source.restart,
+    )?))
 }
 
 /// Walks the blocks of `range` in order, handing each block's rows to `take`.
@@ -261,6 +299,7 @@ mod tests {
             },
             size: 10_000,
             length: values.len(),
+            restart: None,
         };
         let column =
             gather_converted::<i32, f64>(&mut source, 0..values.len(), &context, counting, |v| {

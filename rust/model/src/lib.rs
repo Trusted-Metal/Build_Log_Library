@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The Common Data Model of the Build Log Library: plain Rust types for a build, its layers, lasers and channels, and the requests that reach their samples.
 //!
 //! The types are version-neutral: the adapter of each file version fills them, and no type names a group or an attribute of any file. `docs/models/cdm.md`
@@ -63,7 +74,7 @@ pub use grids::{CorrectionGrid, GridData, GridInterpretation, GridRequest, GridR
 pub use identity::{Availability, ByLayer, ChannelKey, LaserKey, LayerId, Presence};
 pub use image_regions::{ImageData, ImageRegion, ImageRequest};
 pub use meta::{BuildIdentity, BuildMeta, LaserLayerMeta, LaserMeta, LayerMeta};
-pub use overrides::{SpotSizeOverride, TimingOverride, ZCalibrationOverride};
+pub use overrides::{CorrectionOverride, SpotSizeOverride, TimingOverride, ZCalibrationOverride};
 pub use overview::{BuildOverview, LaserInLayer, LaserOverview, LayerDetail};
 pub use params::{
     Equation, EquationKind, GalvoParameters, GalvoProtocol, LaserParameters, LightSourceParameters,

@@ -1,0 +1,47 @@
+# The apply-only snapshot of tmscanfieldcorrector (IP-29, D29-32): only the code that applies corrections. The C interface (the `ffi` feature, `src/ffi.rs` and the C DLL it is
+# built into) is left out of it; it is in the full crate on `master`.
+[package]
+name = "tmscanfieldcorrector"
+version = "0.1.0-rc.2"
+edition = "2021"
+description = "Scanfield correction library for galvo-based laser systems"
+# The crate is never published to a registry: it is used as a git dependency or as the copy of a release that the Build Log Library takes (doc/release-process.md).
+# `publish = false` also marks it as private for a licence check that reads the manifest, such as cargo-deny's.
+publish = false
+# The licence the code is under: the file next to this manifest.
+license-file = "LICENSE"
+
+[lib]
+crate-type = ["rlib"]
+
+[lints.clippy]
+# Vision's lint policy (its `[workspace.lints.clippy]`) for the one lint that this crate triggers. Vision also allows `too_many_arguments`, `type_complexity` and
+# `field_reassign_with_default`; this crate triggers none of them, so they are not copied. The two indexed loops of the ZIP loader that this lint would flag are left
+# as they are, as they are in Vision's copy.
+needless_range_loop = "allow"
+
+[features]
+# The default is everything on: the Python package build and the Correction Builder use it, so they build as before. A consumer that wants only the correction
+# (the Build Log Library) turns the defaults off: `default-features = false`.
+default = ["zip"]
+# The loader of correction archives (`correction_zip_parser`), the only user of `zip`, `serde` and `serde_json`.
+zip = ["dep:zip", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+num-traits = "0.2"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+kiddo = "4"
+zip = { version = "2", optional = true }
+
+[dev-dependencies]
+approx = "0.5"
+
+[profile.release]
+lto = true
+opt-level = 2
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

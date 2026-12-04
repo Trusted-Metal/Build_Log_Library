@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The facade's feature matrix (IP-01 task T01.4, requirement BL-AR-07): each combination of features that CI needs builds, and
 //! `--no-default-features` leaves the Model only. `static-hdf5` is left out: it compiles libhdf5 from source and is built by its own, advisory, CI job.
 //!

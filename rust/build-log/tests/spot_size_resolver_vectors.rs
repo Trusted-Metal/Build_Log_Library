@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The beam resolver against the cases of Vision's vectors that are on the library's miniatures (IP-27 phase 27H; decisions D27-6, D27-14, D27-15, D27-18 and D27-23; BL-PR-03).
 //!
 //! `testdata/vectors/spot_size_resolver.json` was generated in Vision from its own code at the commit it names. Each **file** case names one of the miniatures and optional overrides of the beam;

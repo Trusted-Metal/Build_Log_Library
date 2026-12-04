@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Opening a file through the registry (IP-04 phase 4D, tasks T04.7 and T04.8, decisions D04-7 to D04-9).
 //!
 //! * **The mount is the primitive** (BL-AR-09). [`open_at`] takes the group that holds the library's data, wherever it is and whatever it is called; it reads
@@ -19,7 +30,7 @@ use hdf5::Group;
 use super::marker::{peek_marker, VersionKey};
 use super::registry::{resolve, Registry};
 use crate::adapters::{AdapterSet, Surface};
-use crate::container::{detect, Detected, FileArchive, FileState, GuardedSource};
+use crate::container::{detect, Detected, Done, FileArchive, FileState, GuardedSource};
 use crate::hdf5::{from_binding, open_file};
 
 /// A build that was opened through the registry: the source, which version it is, the adapter that reads it, what that version can do, and the kind of file it came from (for an archive, the archive).
@@ -72,6 +83,27 @@ impl Opened {
     /// and the source answers `FileChanged`). `None` for a bare HDF5 file, which is not watched.
     pub fn check_file(&self) -> Option<FileState> {
         self.archive.as_ref().map(|a| a.check())
+    }
+
+    /// The **done** check (decision F41): how the build ended as its file says, and the archive's part. **It reads the whole archive**, the HDF5 member too: it is the final verification before a capture deletes its local copy, and not for every query.
+    ///
+    /// The answer is about the file that was opened. If that file changed in place before or while it was verified this is `FileChanged`, and `Done::file` says whether the path still names
+    /// it: a file that was replaced or deleted after it was opened was verified, but it is not the file at the path, and the verdict is not done.
+    pub fn check_done(&self) -> Result<Done, Error> {
+        let outcome = self.source.build()?.quality.outcome.clone();
+        let (archive, file) = match &self.archive {
+            Some(archive) => {
+                let report = archive.check_done()?;
+                // asked after the reads: a replacement during the verification is seen too
+                (Some(report), Some(archive.check()))
+            }
+            None => (None, None),
+        };
+        Ok(Done {
+            outcome,
+            archive,
+            file,
+        })
     }
 
     /// The three version numbers and the adapter (BL-AR-08). The package version is the one of the package the application depends on, which is the
