@@ -1,6 +1,10 @@
 [workspace]
-resolver = "2"
+# "3" picks, for each dependency, the newest version that builds on the `rust-version` below, so adding a dependency (the corrector, IP-28 L1) or running `cargo update` cannot lift the lock above the minimum compiler. It changed no version in `Cargo.lock` when it was set (measured 2026-11-24).
+resolver = "3"
 members = ["rust/*"]
+# The vendored corrector (IP-29 D29-22) is a dependency, not a member: its code is the corrector's, held to the hashes beside it, and the workspace's checks (the tests, the lints, the
+# version sync) are about the library's own crates. A path dependency inside the workspace directory would become a member unless it is excluded here.
+exclude = ["vendor/tmscanfieldcorrector"]
 
 [workspace.package]
 version = "0.1.0-rc.10"

@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The build's context in a file (IP-02 phase 2V; decisions D02-20 and D02-21; moved to the toolkit by IP-12 phase 12A, decision D12-1): the machine, the material, the starting height and the
 //! build plate, read from the attributes of the mount into [`BuildMeta::context`].
 //!

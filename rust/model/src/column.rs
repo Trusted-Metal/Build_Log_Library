@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Column access: the requests, the typed, shared results, cancellation and progress, the `ColumnSource` trait and the in-memory source. Bulk data is reached only through here (decision D02-13).
 //!
 //! * **Layer:** the Model: plain types, no I/O, no HDF5, and nothing that names a group or path of a file. **Group (decision G1):** shared.
@@ -53,12 +64,15 @@ pub const CANCEL_CHECK_INTERVAL: usize = 10_000;
 /// A run of values in a buffer that many readers share. A slice of it points into the same allocation: nothing is copied.
 ///
 /// It is immutable, cheap to clone, and `Send + Sync` when the values are.
+///
+/// **It keeps the `Vec` it was made from** (`Shared::new` moves it in, and copies nothing), and a caller that wants to change the values takes it back with
+/// [`Shared::try_into_vec`] when it is the only holder: a column that a read has just made is, one that a cache keeps or that is a slice of a larger one is not.
 // constructed-by: library
 // bulk-container: the shared, immutable buffer that holds the values of one column
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Shared<T> {
-    data: Arc<[T]>,
+    data: Arc<Vec<T>>,
     start: usize,
     len: usize,
 }
@@ -67,7 +81,7 @@ impl<T> Shared<T> {
     pub fn new(values: Vec<T>) -> Self {
         let len = values.len();
         Shared {
-            data: values.into(),
+            data: Arc::new(values),
             start: 0,
             len,
         }
@@ -97,6 +111,20 @@ impl<T> Shared<T> {
     /// How many `Shared` values hold this allocation (this one included).
     pub fn holders(&self) -> usize {
         Arc::strong_count(&self.data)
+    }
+
+    /// The values as a `Vec`, **taken back without a copy** when this is the only holder of the buffer and covers all of it (the column that a read has just made, with no cache and
+    /// no slice of it alive). Any other `Shared` is given back unchanged, for the caller to copy from: a buffer that something else holds is never changed.
+    pub fn try_into_vec(self) -> Result<Vec<T>, Shared<T>> {
+        let Shared { data, start, len } = self;
+        if start == 0 && len == data.len() {
+            match Arc::try_unwrap(data) {
+                Ok(values) => Ok(values),
+                Err(data) => Err(Shared { data, start, len }),
+            }
+        } else {
+            Err(Shared { data, start, len })
+        }
     }
 }
 
@@ -235,6 +263,18 @@ impl ColumnData {
     pub fn as_f64(&self) -> Option<&[f64]> {
         match self {
             ColumnData::F64(v) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// The `f64` values as a buffer that the caller may change: **this column's own, taken back without a copy** when no one else holds it (see [`Shared::try_into_vec`]), and a copy when
+    /// something else does (a cached column, a slice of a larger one). `None` if the column is not `f64`.
+    pub fn into_f64_vec(self) -> Option<Vec<f64>> {
+        match self {
+            ColumnData::F64(shared) => Some(match shared.try_into_vec() {
+                Ok(values) => values,
+                Err(shared) => shared.as_slice().to_vec(),
+            }),
             _ => None,
         }
     }
@@ -1169,6 +1209,76 @@ mod tests {
         let piece = column.slice(5..10).unwrap();
         assert_eq!(piece.as_i32(), Some(&[5, 6, 7, 8, 9][..]));
         assert!(column.slice(0..51).is_none());
+    }
+
+    #[test]
+    fn a_vec_moves_into_the_shared_buffer_and_back_without_a_copy() {
+        let values: Vec<u32> = (0..1_000).collect();
+        let address = values.as_ptr();
+        let shared = Shared::new(values);
+        // the buffer is the Vec's own: nothing was copied on the way in
+        assert_eq!(shared.as_slice().as_ptr(), address);
+        // and its only holder takes it back as it is
+        let back = shared
+            .try_into_vec()
+            .expect("the only holder of the whole buffer");
+        assert_eq!(back.as_ptr(), address);
+        assert_eq!(back, (0..1_000).collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn a_buffer_that_something_else_holds_is_not_taken_and_is_given_back_whole() {
+        let shared = Shared::new((0..100_u32).collect());
+        let other = shared.clone();
+        assert_eq!(shared.holders(), 2);
+        let given_back = shared.try_into_vec().expect_err("another holder has it");
+        // nothing was lost: the same values in the same buffer, and the other holder is unharmed
+        assert_eq!(given_back.as_slice(), other.as_slice());
+        assert_eq!(given_back.as_slice().as_ptr(), other.as_slice().as_ptr());
+        assert_eq!(given_back.holders(), 2);
+        // once the other is gone it can be taken
+        drop(other);
+        assert!(given_back.try_into_vec().is_ok());
+    }
+
+    #[test]
+    fn a_part_of_a_buffer_is_never_taken_as_the_whole() {
+        let whole = Shared::new((0..100_u32).collect());
+        let part = whole.slice(10..20).unwrap();
+        drop(whole);
+        // alone, but it covers only a part of the buffer: it is copied from, never taken
+        let part = part.try_into_vec().expect_err("a part of a buffer");
+        assert_eq!(part.as_slice(), &(10..20).collect::<Vec<u32>>()[..]);
+        // a slice of all of it is the whole: taken once it is the only holder
+        let everything = Shared::new((0..5_u32).collect());
+        let same = everything.slice(0..5).unwrap();
+        assert!(same.try_into_vec().is_err(), "the original still holds it");
+        assert_eq!(everything.try_into_vec().unwrap(), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn an_f64_column_gives_its_own_buffer_when_it_can_and_a_copy_when_it_cannot() {
+        let values: Vec<f64> = (0..50).map(f64::from).collect();
+        let address = values.as_ptr();
+        let column = ColumnData::F64(Shared::new(values));
+        let taken = column.into_f64_vec().expect("an f64 column");
+        assert_eq!(
+            taken.as_ptr(),
+            address,
+            "the only holder gives its own buffer"
+        );
+        // a column that something else holds is copied from: the other holder keeps its values and its buffer
+        let held = ColumnData::F64(Shared::new((0..50).map(f64::from).collect()));
+        let kept = held.clone();
+        let kept_address = kept.as_f64().unwrap().as_ptr();
+        let copy = held.into_f64_vec().expect("an f64 column");
+        assert_ne!(copy.as_ptr(), kept_address);
+        assert_eq!(copy, kept.as_f64().unwrap());
+        assert_eq!(kept.as_f64().unwrap().as_ptr(), kept_address);
+        // a column that is not f64 has no f64 values to give
+        assert!(ColumnData::I32(Shared::new(vec![1, 2, 3]))
+            .into_f64_vec()
+            .is_none());
     }
 
     #[test]

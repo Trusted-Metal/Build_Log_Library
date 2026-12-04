@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Reading a V16 build into the Model (IP-12). Phase 12C reads the **build level**: the identity, the declared layer count and the build's context, with the **layers**
 //! ([`super::layers`]); phase 12D the **lasers** with each layer; phase 12E the **parameters** of each laser ([`super::parameters`]). Everything else on the mount, and the groups below it,
 //! is kept in `extra`, never dropped.

@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The read selection against the vectors of Vision's stage package (IP-27 phase 27C; decisions D27-4, D27-14 and D27-15; requirements BL-FA-02, BL-FA-08, BL-CD-09).
 //!
 //! `testdata/vectors/read_selection.json` was generated in Vision from its own code, at the commit it names, and copied here with its hash (`the_vectors_match_their_checksums`

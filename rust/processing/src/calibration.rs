@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The Z calibration of a laser, as the file and the user give it (IP-27 phase 27D): the user's override over the file's value, each value with where it came from, and **an absent value
 //! reported as absent**.
 //!
@@ -69,7 +80,7 @@ pub struct StoredWidths {
 }
 
 /// The width of a stored type in bits: that of a number, and none for anything else.
-fn width_of(dtype: &ChannelDType) -> Option<u32> {
+pub(crate) fn width_of(dtype: &ChannelDType) -> Option<u32> {
     let ChannelDType::Numeric(number) = dtype else {
         return None;
     };
@@ -136,17 +147,17 @@ impl ZCalibration {
 }
 
 /// The file's origin of a named value of the snapshot, if the adapter recorded one.
-fn file_origin(parameters: Option<&LaserParameters>, name: &str) -> Option<Origin> {
+pub(crate) fn file_origin(parameters: Option<&LaserParameters>, name: &str) -> Option<Origin> {
     parameters.and_then(|p| p.origins.get(name).cloned())
 }
 
 /// A quantity read as the number Vision reads: the value, whatever unit the file states.
-fn number(quantity: &Option<Quantity>) -> Option<f64> {
+pub(crate) fn number(quantity: &Option<Quantity>) -> Option<f64> {
     quantity.as_ref().map(|q| q.value)
 }
 
 /// The user's value if there is one, else the file's, else absent.
-fn resolve<T: Copy>(
+pub(crate) fn resolve<T: Copy>(
     overridden: Option<T>,
     from_file: Option<T>,
     origin_of_file: impl FnOnce() -> Option<Origin>,

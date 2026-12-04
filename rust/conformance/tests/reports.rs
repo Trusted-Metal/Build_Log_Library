@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The findings and the availability of a source, held to the expectation of a miniature, and shown to fail when they are wrong (IP-07 phases 7C and 7D, tasks T07.3 and T07.4).
 //!
 //! * `the_synthetic_builds_of_the_eight_expectations_give_the_findings_and_the_availability_they_state`: a build made from each expectation, in a source that only discovers, gives the

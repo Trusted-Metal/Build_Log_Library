@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Keeping what an adapter does not type (IP-13 phase 13B; requirement BL-CD-08): an attribute becomes an entry of the Model's `Extra` with the form it was
 //! stored in, an attribute of a class the primitives do not read is kept with the reason, one too large to be metadata is kept by its size, and the
 //! attributes that the adapter types are not kept twice.

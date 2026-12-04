@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Real laser layers from a V17 build, to tile into a benchmark build (plan step 16). The synthetic generator's power channel
 //! and step statistics are not real, and real layers are shorter and vary in length, so size and speed measured on real layers
 //! are the honest ones. Only laser data is taken; OPC UA stays synthetic.

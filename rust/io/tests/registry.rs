@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The adapter set, the registry and resolution (IP-04 phase 4C, tasks T04.3 to T04.5; requirements BL-VA-03, BL-VA-04, BL-VA-10).
 //!
 //! The registry is data, so every test builds its own with fake versions and touches no global state. (The production registry is read only, to say what

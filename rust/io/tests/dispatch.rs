@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Opening a file through the registry (IP-04 phase 4D, tasks T04.6 to T04.8; requirements BL-VA-01, BL-VA-08, BL-VA-10, BL-AR-09).
 //!
 //! The mock version (key `9001`) is the only adapter, and it is registered by injection; its files are made at test time. A second fake version (`9002`) and

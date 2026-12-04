@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! An adapter records a failed read as a **typed origin**, never as a sentence (IP-07 phase 7B, task T07.2, decision D07-7).
 //!
 //! The adapters said `Origin::Other("not read: ...")` where a laser, a channel, a series, a frame or a set of parameters could not be read, and the validation report and the availability

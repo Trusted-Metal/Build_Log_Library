@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The toolkit of the adapters (IP-12 phase 12A, decision D12-1): the code that more than one version uses, and that **names no attribute, no group and no version**.
 //!
 //! * **Layer:** inside the IO layer, beside the primitives (`hdf5`), the column engine (`columns`) and the adapters (`adapters`). An adapter uses it and **passes its own names as

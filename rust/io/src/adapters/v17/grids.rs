@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Where the correction grids of V17 are stored (IP-24 phase 24B, task T24.2; decision D24-11): the one thing of the **locator** that is V17's, the group that holds a laser's grids. The toolkit finds the
 //! dataset ([`crate::toolkit::grids`], which two versions use, decision D12-12) and the engine reads it (`crate::columns::read_grid`).
 //!

@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The spot size of a laser from a file: the accessors (IP-27 phase 27J, decisions D27-8 and D27-24).
 //!
 //! * **Layer:** Processing. It reads through the Model's `BuildSource`, so it runs on any source (a file, an archive, the mock) and needs no HDF5.
@@ -482,7 +493,7 @@ fn parameters_of<'a>(
 ///   the calibration says `Laser_1`; the readers attach a calibration by number) is left to the build, which knows.
 /// * Otherwise nothing proves that the build holds the laser, so the build is asked (`build()`, which reads every layer the first time on a lazy source): it says whether the laser is recorded
 ///   anywhere, with the parameters it holds, or not at all, which is an error.
-fn parameters_in<'a>(
+pub(crate) fn parameters_in<'a>(
     source: &dyn BuildSource,
     overview: &'a BuildOverview,
     laser: &LaserKey,
@@ -509,7 +520,10 @@ fn parameters_in<'a>(
 }
 
 /// The channel of a laser that holds the Z of a series.
-fn z_channel(channels: &[ChannelDescriptor], series: ZSeries) -> Option<&ChannelDescriptor> {
+pub(crate) fn z_channel(
+    channels: &[ChannelDescriptor],
+    series: ZSeries,
+) -> Option<&ChannelDescriptor> {
     let kind = match series {
         ZSeries::Commanded => ChannelKind::CommandedPosition { axis: Axis::Z },
         ZSeries::Actual => ChannelKind::ActualPosition { axis: Axis::Z },
@@ -544,6 +558,46 @@ fn resolution_used(
     }
 }
 
+/// The Z calibration of a laser and **a converter for each series**: the one place where both Z accessors ([`spot_size`](fn@spot_size) and [`convert_z`](crate::z_access::convert_z)) resolve it, so that
+/// the two cannot differ. The user's override over the file's value, the caller's answer for what neither gives, the narrower-dataset rule; then the commanded converter and the actual one. **Both
+/// are built, whichever series the caller reads** (Vision refuses a bad resolution on a series it does not read), the commanded one first: the first refusal is the error, with its series.
+pub(crate) fn z_converters(
+    parameters: Option<&LaserParameters>,
+    channels: &[ChannelDescriptor],
+    overrides: &ZCalibrationOverride,
+    z: &ZAssumptions,
+) -> Result<(ZUsed, ZConverter, ZConverter), (ZSeries, ZRefusal)> {
+    let calibration = resolve_z_calibration(parameters, overrides);
+    let widths = StoredWidths::of_channels(channels);
+    let field_size = or_callers(calibration.field_size_mm(), z.field_size_mm);
+    let offset = or_callers(calibration.offset_mm(), z.offset_mm);
+    let commanded_resolution =
+        resolution_used(calibration.commanded_resolution(), widths.commanded, z);
+    let actual_resolution = resolution_used(calibration.actual_resolution(), widths.actual, z);
+    let converter = |series, resolution: &Resolved<i64>| {
+        ZConverter::new(
+            series,
+            field_size.value(),
+            offset.value(),
+            resolution.value(),
+        )
+    };
+    let commanded = converter(ZSeries::Commanded, &commanded_resolution)
+        .map_err(|refusal| (ZSeries::Commanded, refusal))?;
+    let actual = converter(ZSeries::Actual, &actual_resolution)
+        .map_err(|refusal| (ZSeries::Actual, refusal))?;
+    Ok((
+        ZUsed {
+            field_size_mm: field_size,
+            offset_mm: offset,
+            commanded_resolution,
+            actual_resolution,
+        },
+        commanded,
+        actual,
+    ))
+}
+
 /// A sample period in seconds, and whether the file stated its unit. A unit the file states is applied (`s`, `ms`, `us`, `ns`); a number with no unit is read by the caller's rule.
 fn read_period(quantity: &Quantity, unitless: UnitlessPeriod) -> (f64, bool) {
     match quantity.unit.id.as_deref() {
@@ -573,7 +627,7 @@ fn corrupt(detail: String) -> Error {
 }
 
 /// The kept values of a Z channel, read through the laser's rows, at `f64`.
-fn read_z(
+pub(crate) fn read_z(
     source: &dyn BuildSource,
     layer: LayerId,
     laser: &LaserKey,
@@ -588,10 +642,10 @@ fn read_z(
         native_index,
         ..
     } = source.read_rows(&request, rows, context)?;
+    // the column's own buffer when no one else holds it, a copy when something does: the callers convert it, and nothing is copied for it
     let codes = values
-        .as_f64()
-        .ok_or_else(|| corrupt("a Z read at f64 did not come back as f64".to_string()))?
-        .to_vec();
+        .into_f64_vec()
+        .ok_or_else(|| corrupt("a Z read at f64 did not come back as f64".to_string()))?;
     Ok((codes, native_index))
 }
 
@@ -695,47 +749,14 @@ pub fn spot_size(
         }));
     };
 
-    // the Z calibration: the user's override over the file's value, the caller's answer for what neither gives, and a converter for each series
-    let calibration = resolve_z_calibration(own, request.z_override());
-    let widths = StoredWidths::of_channels(&found.channels);
-    let field_size = or_callers(calibration.field_size_mm(), assumptions.z.field_size_mm);
-    let offset = or_callers(calibration.offset_mm(), assumptions.z.offset_mm);
-    let commanded_resolution = resolution_used(
-        calibration.commanded_resolution(),
-        widths.commanded,
-        &assumptions.z,
-    );
-    let actual_resolution = resolution_used(
-        calibration.actual_resolution(),
-        widths.actual,
-        &assumptions.z,
-    );
-    let converter = |series, resolution: &Resolved<i64>| {
-        ZConverter::new(
-            series,
-            field_size.value(),
-            offset.value(),
-            resolution.value(),
-        )
-    };
-    let commanded_converter = match converter(ZSeries::Commanded, &commanded_resolution) {
-        Ok(converter) => converter,
-        Err(refusal) => {
-            return Ok(Err(SpotSizeUnavailable::ZRefused {
-                series: ZSeries::Commanded,
-                refusal,
-            }))
-        }
-    };
-    let actual_converter = match converter(ZSeries::Actual, &actual_resolution) {
-        Ok(converter) => converter,
-        Err(refusal) => {
-            return Ok(Err(SpotSizeUnavailable::ZRefused {
-                series: ZSeries::Actual,
-                refusal,
-            }))
-        }
-    };
+    // the Z calibration: the user's override over the file's value, the caller's answer for what neither gives, and a converter for each series (resolved as the Z accessor resolves it)
+    let (z_used, commanded_converter, actual_converter) =
+        match z_converters(own, &found.channels, request.z_override(), &assumptions.z) {
+            Ok(done) => done,
+            Err((series, refusal)) => {
+                return Ok(Err(SpotSizeUnavailable::ZRefused { series, refusal }))
+            }
+        };
 
     // the rows of the laser, chosen once, and the Z through them
     let rows = match source.laser_rows(layer, laser, request.selection(), context) {
@@ -815,12 +836,7 @@ pub fn spot_size(
         commanded_rows,
         actual_rows,
         timing,
-        z: ZUsed {
-            field_size_mm: field_size,
-            offset_mm: offset,
-            commanded_resolution,
-            actual_resolution,
-        },
+        z: z_used,
         period: Resolved::new(period_s, period_origin),
         stage: if commanded_shifted && actual_shifted {
             Stage::Shifted

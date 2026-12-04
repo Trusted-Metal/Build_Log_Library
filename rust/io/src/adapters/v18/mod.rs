@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The V18 adapter (IP-05): the version whose file is an **`.lbl` archive** with the build log as its HDF5 member, key `"18"`.
 //!
 //! * **V18 is being established** (decision F15: there is no V19, V18 is amended in place). This adapter reads the layout that [`layout`] describes, which follows the fixture and the

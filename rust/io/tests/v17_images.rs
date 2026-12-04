@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The camera images of a V17 build (IP-13 phase 13F, task T13.8; decisions D13-21 and D13-26).
 //!
 //! * Each phase of a layer's images (`Pre_Exposure` and `Post_Exposure`) is a channel of the whole build, of the kind image, recorded in the layers that have a frame,

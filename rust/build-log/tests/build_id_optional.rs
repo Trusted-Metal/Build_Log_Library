@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! A file with no `Build_ID` opens through the facade, and the id is "not recorded" (IP-26 phase 26J, decision D26-17).
 //!
 //! Before it, the library refused such a file with a typed error while Vision's own loader opened it. This shows, on a **scratch copy of each miniature that the facade opens**

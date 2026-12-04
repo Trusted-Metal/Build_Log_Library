@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Opening a file (IP-03 phase 3G, task T03.10): the libhdf5 minimum is checked **first**, so that an old library gives a typed error that names both
 //! versions and not a puzzling failure later, and a failure to open is mapped into the library's errors ([`super::error::from_binding`]).
 

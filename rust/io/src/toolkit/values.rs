@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The ways a file stores a value, each read as one value (IP-13 phase 13B, decision D13-2; moved to the toolkit by IP-12 phase 12A, decision D12-1).
 //!
 //! The files of one version do not always agree on how they write a number or a string: one writer's output has a number as an array of one element and text as a

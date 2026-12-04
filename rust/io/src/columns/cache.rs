@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The decoded-chunk cache (IP-06 phases 6C and 6D, tasks T06.3 and T06.4; decisions G17, D06-5 to D06-8).
 //!
 //! * **The unit is a block** (the engine's unit of reading: one chunk, or the whole dataset where it has one chunk for all its values), **decoded and native**: a conversion to

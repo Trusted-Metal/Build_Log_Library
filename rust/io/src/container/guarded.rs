@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The source of a build that was read from an archive, guarded against a change of the file under it.
 //!
 //! HDF5 caches what it has read (the chunk index, the chunks), and a source caches what it has parsed. If the file is modified in place while they are in use, what they hold may mix two versions of the file. On Windows the open archive
