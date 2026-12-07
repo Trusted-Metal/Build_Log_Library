@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use build_log_archive::{
     append_members, AppendOptions, FileArchive, GrowingArchive, MemberSource, SealMember,
@@ -17,7 +18,7 @@ use build_log_io::adapters::v18::layout::{self, EndJson, LayerRecord};
 use build_log_io::adapters::v18::write::{self as members, recover, BuildWriter, Finish, Start};
 use build_log_io::digest::{self, Combine, Leaves};
 use build_log_io::dispatch::{follow, open, production};
-use build_log_model::LayerId;
+use build_log_model::{CancelToken, ErrorKind, LayerId, ReadContext};
 
 struct TempDir(PathBuf);
 
@@ -534,6 +535,34 @@ fn a_recovered_build_declares_no_root_and_is_not_done() {
     assert!(!done.is_done());
 }
 
+#[test]
+fn the_done_check_can_be_cancelled_and_reports_the_bytes_it_has_read() {
+    let dir = TempDir::new("progress");
+    let (path, _) = finished(&dir, "b.lbl", 3, true);
+    let opened = open(production(), &path).unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let e = opened
+        .check_done_with(&ReadContext::new().with_cancel(cancel))
+        .unwrap_err();
+    assert!(matches!(e.kind(), ErrorKind::Cancelled), "{e}");
+    let seen: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    let context = ReadContext::new().with_progress(Arc::new(move |done: u64, total: u64| {
+        sink.lock().unwrap().push((done, total));
+    }));
+    let done = opened.check_done_with(&context).unwrap();
+    assert!(done.is_done(), "{done:?}");
+    let seen = seen.lock().unwrap();
+    let total = seen[0].1;
+    assert!(seen.iter().all(|&(d, t)| t == total && d <= total));
+    assert_eq!(seen.iter().map(|s| s.0).max(), Some(total));
+    assert_eq!(
+        seen.len(),
+        done.content.unwrap().members,
+        "one report a member"
+    );
+}
 // ---------------------------------------------------------------- a layer as it arrives
 
 #[test]

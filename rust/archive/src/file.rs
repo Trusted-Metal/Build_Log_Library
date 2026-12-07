@@ -219,7 +219,7 @@ impl Archive<GuardedFile> {
         let path = path.as_ref();
         // a note means an append was started and not finished or recovered: whatever the file looks like (the old archive, the new one, or
         // neither), it is not to be used until `recover_append` has run
-        if crate::seal::append_interrupted(path) {
+        if crate::append::append_interrupted(path) {
             return Err(Error::new(build_log_model::ErrorKind::Unsealed {
                 detail: "an append to this archive was interrupted: call `recover_append` on it"
                     .to_string(),

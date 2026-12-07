@@ -255,7 +255,6 @@ mod tests {
             size: len as u64,
             crc32: 7,
             force_zip64: true,
-            align: 1,
             dos_time: 0,
             dos_date: 0,
         });

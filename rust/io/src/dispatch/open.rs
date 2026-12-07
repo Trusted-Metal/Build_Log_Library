@@ -24,7 +24,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use build_log_model::{BuildSource, Capabilities, ContainerKind, Error, ErrorKind, VersionReport};
+use build_log_model::{
+    BuildSource, Capabilities, ContainerKind, Error, ErrorKind, ReadContext, VersionReport,
+};
 use hdf5::Group;
 
 use super::marker::{peek_marker, VersionKey};
@@ -87,19 +89,26 @@ impl Opened {
         self.archive.as_ref().map(|a| a.check())
     }
 
-    /// The **done** check (decision F41): how the build ended as its file says, and the archive's part. **It reads the whole archive**, the HDF5 member too: it is the final verification before a capture deletes its local copy, and not for every query.
+    /// The **done** check (decision F41): how the build ended as its file says, the archive's part, and the content's part where the version checks it. **It reads the whole archive**: it is the final verification before a capture deletes its local copy, and not for every query.
     ///
     /// The answer is about the file that was opened. If that file changed in place before or while it was verified this is `FileChanged`, and `Done::file` says whether the path still names
     /// it: a file that was replaced or deleted after it was opened was verified, but it is not the file at the path, and the verdict is not done.
     pub fn check_done(&self) -> Result<Done, Error> {
+        self.check_done_with(&ReadContext::new())
+    }
+
+    /// [`Self::check_done`] with a context: its token cancels the content's check between members (`Cancelled`), and its progress hears that check's bytes read of all. The
+    /// content's check reads the members on several threads; the archive's part reads them once more, for their CRC-32.
+    pub fn check_done_with(&self, context: &ReadContext) -> Result<Done, Error> {
         let outcome = self.source.build()?.quality.outcome.clone();
         let (archive, content, file) = match &self.archive {
             Some(archive) => {
-                let report = archive.check_done()?;
                 let content = match self.content_check {
-                    Some(check) => Some(check(archive)?),
+                    Some(check) => Some(check(archive, context)?),
                     None => None,
                 };
+                context.check_cancelled()?;
+                let report = archive.check_done()?;
                 // asked after the reads: a replacement during the verification is seen too
                 (Some(report), content, Some(archive.check()))
             }
@@ -174,26 +183,24 @@ fn unversioned(registry: &Registry) -> Error {
 }
 
 /// Hands the mount to the adapter of `key`. `marker_expected` is true when the version came from a marker, and then the marker must be where this version
-/// keeps it; it is false for a version chosen by a probe, whose file has none. `detected` is what the file was found to be (`None` for [`open_at`], where the
-/// caller holds the file and nothing is looked at): **the version's container must be the file's kind**, which the adapter's set declares, and a build read from
-/// an archive is guarded against a change of the file under it.
+/// keeps it; it is false for a version chosen by a probe, whose file has none. `found` is the kind of file it was found to be (`None` for [`open_at`], where the
+/// caller holds the file and nothing is looked at): **the version's container must be the file's kind**, which the adapter's set declares.
 fn hand_over(
     registry: &Registry,
     mount: &Group,
     key: &VersionKey,
     marker_expected: bool,
-    detected: Option<&Detected>,
+    found: Option<ContainerKind>,
 ) -> Result<Opened, Error> {
     let set = resolve(registry, key)?;
-    if let Some(found) = detected {
-        if found.kind != set.container() {
+    if let Some(found) = found {
+        if found != set.container() {
             return Err(Error::new(ErrorKind::WrongContainer {
-                found: found.kind,
+                found,
                 expected: set.container(),
                 detail: format!(
-                    "the version {key} lives in {}, and this file is {}",
+                    "the version {key} lives in {}, and this file is {found}",
                     set.container(),
-                    found.kind
                 ),
             }));
         }
@@ -216,19 +223,13 @@ fn hand_over(
             }))
         }
     };
-    let archive = detected.and_then(|d| d.archive.clone());
-    let source = reader(mount)?;
-    let source: Box<dyn BuildSource> = match &archive {
-        Some(archive) => Box::new(GuardedSource::new(source, Arc::clone(archive))),
-        None => source,
-    };
     Ok(Opened {
-        source,
+        source: reader(mount)?,
         key: key.clone(),
         adapter: set.name().to_string(),
         capabilities: set.capabilities().clone(),
-        container: detected.map_or(set.container(), |d| d.kind),
-        archive,
+        container: found.unwrap_or(set.container()),
+        archive: None,
         content_check: None,
     })
 }
@@ -246,9 +247,9 @@ pub fn open_at(registry: &Registry, mount: &Group) -> Result<Opened, Error> {
     }
 }
 
-/// Opens a file by its path: read-only, with the libhdf5 minimum checked first, the mount found among the root's children by the registered places.
-/// A path that is an `.lbl` archive is opened through its HDF5 member: the member starts where HDF5 looks for a superblock, so the stock library reads it.
-/// The kind of file must be the one the version lives in (`WrongContainer`), and an archive that has not been sealed is `Unsealed`.
+/// Opens a file by its path, read-only. A bare HDF5 file is opened with the libhdf5 minimum checked first, and its mount found among the root's children by the registered places.
+/// A path that is an `.lbl` archive is opened by its header (`lbl-header.json`), which names the version, and read by that version's archive reader.
+/// The kind of file must be the one the version lives in (`WrongContainer`); an archive that is not finished is `Unsealed`, and one without a header (container version 1) is `UnsupportedInVersion`.
 pub fn open(registry: &Registry, path: impl AsRef<Path>) -> Result<Opened, Error> {
     open_in(registry, path.as_ref(), false)
 }
@@ -259,8 +260,7 @@ pub fn open_probing(registry: &Registry, path: impl AsRef<Path>) -> Result<Opene
     open_in(registry, path.as_ref(), true)
 }
 
-/// Opens an archive whose build is in members of its own (container version 2): **its header names the version** (`file_version`), there is no HDF5 file and so no marker, and the
-/// version's adapter must have a reader of such archives. The source is guarded against a change of the file, as for any archive.
+/// Opens an archive: **its header names the version** (`file_version`), there is no HDF5 file and so no marker, and the version's adapter must have a reader of archives. The source is guarded against a change of the file, as for any archive.
 fn open_members(
     registry: &Registry,
     archive: Arc<FileArchive>,
@@ -271,7 +271,7 @@ fn open_members(
     }
     let header = archive
         .header()
-        .expect("the caller checked that the archive has a header");
+        .expect("an archive that opens has its header");
     let key = VersionKey::new(&header.file_version.to_string()).map_err(|e| {
         corrupt(format!(
             "the archive's header names the version {}, which is not a version: {e}",
@@ -311,13 +311,16 @@ fn open_members(
 }
 
 fn open_in(registry: &Registry, path: &Path, probing: bool) -> Result<Opened, Error> {
-    // what kind of file it is comes first: an archive is held open from here on, and a file of the wrong kind or an unsealed one is refused before anything is read
+    // what kind of file it is comes first: an archive is held open from here on, and a file of the wrong kind or an archive that is not finished is refused before anything is read
     let detected = detect(path)?;
-    if let Some(found) = &detected {
-        if let Some(archive) = found.archive.as_ref().filter(|a| a.header().is_some()) {
-            return open_members(registry, Arc::clone(archive), found.kind);
-        }
+    if let Some(Detected {
+        kind,
+        archive: Some(archive),
+    }) = &detected
+    {
+        return open_members(registry, Arc::clone(archive), *kind);
     }
+    let found = detected.map(|d| d.kind);
     let file = open_file(path)?;
     if registry.is_empty() {
         return Err(nothing_registered());
@@ -351,7 +354,7 @@ fn open_in(registry: &Registry, path: &Path, probing: bool) -> Result<Opened, Er
     }
     match marked.as_slice() {
         [] => {}
-        [(_, key, group)] => return hand_over(registry, group, key, true, detected.as_ref()),
+        [(_, key, group)] => return hand_over(registry, group, key, true, found),
         several => {
             let names: Vec<&str> = several.iter().map(|(m, _, _)| m.as_str()).collect();
             return Err(corrupt(format!(
@@ -362,7 +365,7 @@ fn open_in(registry: &Registry, path: &Path, probing: bool) -> Result<Opened, Er
         }
     }
     if probing {
-        if let Some(opened) = probe_pass(registry, &root, &members, detected.as_ref())? {
+        if let Some(opened) = probe_pass(registry, &root, &members, found)? {
             return Ok(opened);
         }
     }
@@ -374,7 +377,7 @@ fn probe_pass(
     registry: &Registry,
     root: &Group,
     members: &[String],
-    detected: Option<&Detected>,
+    found: Option<ContainerKind>,
 ) -> Result<Option<Opened>, Error> {
     let mut matched: Vec<(&AdapterSet, Group)> = Vec::new();
     for set in registry.sets() {
@@ -390,7 +393,7 @@ fn probe_pass(
     }
     match matched.as_slice() {
         [] => Ok(None),
-        [(set, group)] => hand_over(registry, group, set.key(), false, detected).map(Some),
+        [(set, group)] => hand_over(registry, group, set.key(), false, found).map(Some),
         several => {
             let keys: Vec<String> = several.iter().map(|(s, _)| s.key().to_string()).collect();
             Err(corrupt(format!(

@@ -46,7 +46,11 @@ pub type LiveReaderFn =
 
 /// The deep check of the content of an archive whose build is in members of its own (container version 2): every member's bytes, every leaf of the content digest recomputed,
 /// the root. Part of the done check.
-pub type ContentCheckFn = fn(&Arc<FileArchive>) -> Result<crate::digest::ContentCheck, Error>;
+/// It reads every member: `ReadContext` cancels it between members and hears its progress.
+pub type ContentCheckFn = fn(
+    &Arc<FileArchive>,
+    &build_log_model::ReadContext,
+) -> Result<crate::digest::ContentCheck, Error>;
 
 /// A probe: does the structure under a mount look like this version? It runs only when the caller asks for it (decision D04-8), for a file that has no
 /// marker.

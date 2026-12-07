@@ -97,8 +97,8 @@ fn not_growing(path: &Path) -> Error {
 
 /// Follows the build at `path` while its writer appends to it, with the adapter of the version its header names. The source holds every layer that is complete now.
 ///
-/// `NotPresent` if the file is not a growing archive (a bare HDF5 file, an archive of container version 1) or does not hold its header and build level yet; `UnsupportedVersion`
-/// if no adapter reads the version; `UnsupportedInVersion` if the version's adapter cannot follow a file. A finished archive of container version 2 can be followed too: the
+/// `NotPresent` if the file is not a growing archive (a bare HDF5 file, or an archive whose second member is not `lbl-header.json`) or does not hold its header and build level yet; `UnsupportedVersion`
+/// if no adapter reads the version; `UnsupportedInVersion` if the version's adapter cannot follow a file. A finished archive can be followed too: the
 /// first refresh finds it finished.
 pub fn follow(registry: &Registry, path: impl AsRef<Path>) -> Result<Following, Error> {
     let path = path.as_ref();

@@ -33,8 +33,9 @@ pub use source::MembersSource;
 /// against the layer records and the consolidated sensor member against the chunks.
 pub fn check_content(
     archive: &std::sync::Arc<build_log_archive::FileArchive>,
+    context: &build_log_model::ReadContext,
 ) -> Result<crate::digest::ContentCheck, Error> {
-    verify::check_content(archive)
+    verify::check_content(archive, context)
 }
 
 use std::path::{Path, PathBuf};

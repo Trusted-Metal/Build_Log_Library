@@ -27,7 +27,7 @@ pub const MINIATURES: [&str; 8] = [
     miniature::V17_OCT15,
     miniature::V17_TRIGGERED_2026_10_19,
     miniature::V17_2026_08_18_IMAGES,
-    miniature::V18,
+    miniature::V18_FIRST_FORM,
 ];
 
 /// A build source seen as the column source it is, so that the conformance check (`check_columns`) can hold it to the fingerprints of an expectation.

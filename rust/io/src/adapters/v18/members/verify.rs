@@ -6,6 +6,7 @@
 //! * [`check_layer`] checks the members of one layer, as the central service does when a layer's record arrives (protocol v2's `LayerVerified`).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use arrow_array::{
@@ -14,7 +15,7 @@ use arrow_array::{
 use build_log_archive::{
     FileArchive, Member, ReadAt, HEADER_MEMBER, MANIFEST_MEMBER, MIMETYPE_MEMBER,
 };
-use build_log_model::Error;
+use build_log_model::{Error, ReadContext};
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use sha2::{Digest, Sha256};
@@ -223,19 +224,139 @@ impl Findings {
     }
 }
 
+/// One member a check reads.
+enum Task<'a> {
+    Laser(u32, u32, &'a LaserPart),
+    Chunk(&'a ChunkPart),
+    /// An attachment: its bytes are hashed.
+    Attachment(&'a Member),
+    /// The consolidated sensor member: its bytes are hashed and its records gathered.
+    BySensor(&'a Place),
+}
+
+impl Task<'_> {
+    fn size(&self) -> u64 {
+        match self {
+            Task::Laser(_, _, p) => p.place.size,
+            Task::Chunk(c) => c.place.size,
+            Task::Attachment(m) => m.size,
+            Task::BySensor(p) => p.size,
+        }
+    }
+}
+
+/// What the workers of a check found.
+#[derive(Default)]
+struct Found {
+    findings: Findings,
+    /// Each attachment's SHA-256, by name.
+    attachments: BTreeMap<String, String>,
+    /// The consolidated member's SHA-256 and its records (or why they could not be read).
+    by_sensor: Option<(String, Result<SetHash, String>)>,
+}
+
+impl Found {
+    fn check(&mut self, bytes: &dyn ReadAt, task: &Task<'_>) -> Result<(), Error> {
+        match task {
+            Task::Laser(layer, laser, part) => self.findings.laser(bytes, *layer, *laser, part),
+            Task::Chunk(part) => self.findings.chunk(bytes, part),
+            Task::Attachment(m) => {
+                self.findings.members += 1;
+                self.attachments
+                    .insert(m.name.clone(), stream_sha256(bytes, m)?);
+                Ok(())
+            }
+            Task::BySensor(place) => {
+                self.findings.members += 1;
+                let raw = member_bytes(bytes, place)?;
+                let sha = sha256_hex(&raw);
+                self.by_sensor = Some((
+                    sha,
+                    records_of(raw, &place.member).map_err(|e| e.to_string()),
+                ));
+                Ok(())
+            }
+        }
+    }
+
+    fn merge(&mut self, other: Found) {
+        self.findings.leaves.extend(other.findings.leaves);
+        self.findings.members += other.findings.members;
+        self.findings.mismatches.extend(other.findings.mismatches);
+        self.findings.records.merge(&other.findings.records);
+        self.attachments.extend(other.attachments);
+        if other.by_sensor.is_some() {
+            self.by_sensor = other.by_sensor;
+        }
+    }
+}
+
+/// The most members read at once: each worker holds one member, decoded.
+const WORKERS: usize = 4;
+
+/// Reads and checks every member of `tasks`, on up to [`WORKERS`] threads, each taking the next member when it is done with one. `context`'s token is checked before each member,
+/// and its progress hears the bytes read of all. What the workers find is merged and its findings sorted, so the result does not depend on the order they ran in.
+fn run(bytes: &dyn ReadAt, tasks: &[Task<'_>], context: &ReadContext) -> Result<Found, Error> {
+    let total: u64 = tasks.iter().map(Task::size).sum();
+    let next = AtomicUsize::new(0);
+    let done = AtomicU64::new(0);
+    let failed = AtomicBool::new(false);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(WORKERS)
+        .min(tasks.len())
+        .max(1);
+    let work = || -> Result<Found, Error> {
+        let mut found = Found::default();
+        while !failed.load(Ordering::Relaxed) {
+            context.check_cancelled()?;
+            let Some(task) = tasks.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                break;
+            };
+            if let Err(e) = found.check(bytes, task) {
+                failed.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+            let size = task.size();
+            context.report(done.fetch_add(size, Ordering::Relaxed) + size, total);
+        }
+        Ok(found)
+    };
+    let results: Vec<Result<Found, Error>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers).map(|_| s.spawn(work)).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("a checking thread does not panic"))
+            .collect()
+    });
+    let mut all = Found::default();
+    for r in results {
+        all.merge(r?);
+    }
+    all.findings.mismatches.sort();
+    Ok(all)
+}
+
 /// Checks the members of `layer` that `contents` lists: each laser member and each sensor chunk its record lists.
 pub(crate) fn check_layer(
     bytes: &dyn ReadAt,
     contents: &Contents,
     layer: u32,
+    context: &ReadContext,
 ) -> Result<LayerCheck, Error> {
-    let mut f = Findings::default();
-    for ((_, laser), part) in contents.lasers.range((layer, 0)..=(layer, u32::MAX)) {
-        f.laser(bytes, layer, *laser, part)?;
-    }
-    for c in contents.chunks.iter().filter(|c| c.listed_by == layer) {
-        f.chunk(bytes, c)?;
-    }
+    let mut tasks: Vec<Task<'_>> = contents
+        .lasers
+        .range((layer, 0)..=(layer, u32::MAX))
+        .map(|((_, laser), part)| Task::Laser(layer, *laser, part))
+        .collect();
+    tasks.extend(
+        contents
+            .chunks
+            .iter()
+            .filter(|c| c.listed_by == layer)
+            .map(Task::Chunk),
+    );
+    let f = run(bytes, &tasks, context)?.findings;
     Ok(LayerCheck {
         layer,
         leaves: f.leaves.len(),
@@ -346,27 +467,36 @@ fn compare_index(records: &Contents, index: &Contents, out: &mut Vec<String>) {
     }
 }
 
-/// The deep check of a finished archive of per-layer members.
-pub(crate) fn check_content(archive: &Arc<FileArchive>) -> Result<ContentCheck, Error> {
+/// The deep check of a finished archive of per-layer members: every member is read on up to [`WORKERS`] threads, `context` cancels it between members and hears its progress in bytes.
+pub(crate) fn check_content(
+    archive: &Arc<FileArchive>,
+    context: &ReadContext,
+) -> Result<ContentCheck, Error> {
     let bytes: &dyn ReadAt = archive.reader();
     let members = archive.members();
     let names = by_name(members);
     let records = Contents::of_finished(bytes, members, None)?;
-    let mut f = Findings::default();
-    for ((layer, laser), part) in &records.lasers {
-        f.laser(bytes, *layer, *laser, part)?;
-    }
-    for c in &records.chunks {
-        f.chunk(bytes, c)?;
-    }
+    let mut tasks: Vec<Task<'_>> = records
+        .lasers
+        .iter()
+        .map(|((layer, laser), part)| Task::Laser(*layer, *laser, part))
+        .collect();
+    tasks.extend(records.chunks.iter().map(Task::Chunk));
+    tasks.extend(records.by_sensor.iter().map(Task::BySensor));
+    tasks.extend(
+        members
+            .iter()
+            .filter(|m| is_attachment(&m.name))
+            .map(Task::Attachment),
+    );
+    let found = run(bytes, &tasks, context)?;
+    let mut f = found.findings;
 
     // the derived parts: the consolidated sensor member holds the chunks' records, and the index says what the layer records say
     let mut by_sensor_sha = None;
-    if let Some(place) = &records.by_sensor {
-        let raw = member_bytes(bytes, place)?;
-        f.members += 1;
-        by_sensor_sha = Some(sha256_hex(&raw));
-        let set = records_of(raw, &place.member).unwrap_or_else(|e| {
+    if let (Some(place), Some((sha, set))) = (&records.by_sensor, found.by_sensor) {
+        by_sensor_sha = Some(sha);
+        let set = set.unwrap_or_else(|e| {
             f.mismatches
                 .push(format!("`{}` cannot be decoded: {e}", place.member));
             SetHash::default()
@@ -450,8 +580,11 @@ pub(crate) fn check_content(archive: &Arc<FileArchive>) -> Result<ContentCheck, 
     let empty = BTreeMap::new();
     let declared_attachments = declared.as_ref().map_or(&empty, |d| &d.attachments);
     for m in members.iter().filter(|m| is_attachment(&m.name)) {
-        let sha = stream_sha256(bytes, m)?;
-        f.members += 1;
+        let sha = found
+            .attachments
+            .get(&m.name)
+            .cloned()
+            .expect("every attachment was hashed");
         if records
             .attachments
             .get(&m.name)

@@ -22,7 +22,7 @@ use build_log_io::container::Done;
 use build_log_io::dispatch;
 use build_log_io::live::{LiveSource, Refresh};
 use build_log_model::{
-    BuildSource, Capabilities, ContainerKind, Error, VersionReport, CDM_VERSION,
+    BuildSource, Capabilities, ContainerKind, Error, ReadContext, VersionReport, CDM_VERSION,
 };
 
 use crate::{Registry, VersionKey, PACKAGE_VERSION};
@@ -84,6 +84,12 @@ impl Opened {
     /// is the final verification before a capture deletes its local copy, and not for every query. A bare HDF5 file has no archive, so it is never done in this sense.
     pub fn check_done(&self) -> Result<Done, Error> {
         self.inner.check_done()
+    }
+
+    /// The done check with a context: its token cancels the check of the content between members (`Cancelled`), and its progress hears the bytes read of all. For a build of
+    /// a terabyte, give it both.
+    pub fn check_done_with(&self, context: &ReadContext) -> Result<Done, Error> {
+        self.inner.check_done_with(context)
     }
 }
 

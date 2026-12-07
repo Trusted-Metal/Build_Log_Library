@@ -111,7 +111,6 @@ fn a_growing_archive_is_finished_into_one_that_any_reader_opens() {
         h.created_utc.as_deref().is_some_and(|t| t.ends_with('Z')),
         "{h:?}"
     );
-    assert!(opened.primary_member().is_none());
     assert_eq!(opened.manifest().container_version, CONTAINER_VERSION);
     assert_eq!(
         opened.manifest().index.as_deref(),

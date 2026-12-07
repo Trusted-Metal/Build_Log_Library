@@ -17,12 +17,12 @@ use std::path::{Path, PathBuf};
 
 use build_log_model::{Error, ErrorKind, Violation};
 
+use crate::append::{append_interrupted, bad_name};
 use crate::archive::{MIMETYPE, MIMETYPE_MEMBER};
 use crate::header::{LblHeader, HEADER_LIMIT, HEADER_MEMBER};
 use crate::manifest::{Manifest, CONTAINER_VERSION, MANIFEST_MEMBER};
 use crate::member::Member;
 use crate::read_at::ReadAt;
-use crate::seal::{append_interrupted, bad_name};
 use crate::time::{dos, iso8601, now_unix};
 use crate::walk::Walker;
 use crate::zip::{central_entry, end_records, io_error, local_header, read_members, HeaderSpec};
@@ -139,7 +139,6 @@ impl GrowingArchive {
             size,
             crc32,
             force_zip64: false,
-            align: 1,
             dos_time: self.stamp.0,
             dos_date: self.stamp.1,
         })
@@ -276,7 +275,6 @@ impl GrowingArchive {
                 size: m.size,
                 crc32: m.crc32,
                 force_zip64: false,
-                align: 1,
                 dos_time: self.stamp.0,
                 dos_date: self.stamp.1,
             }));

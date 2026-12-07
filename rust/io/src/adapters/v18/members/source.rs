@@ -157,8 +157,13 @@ impl MembersSource {
             })
             .at(Location::new().with_layer(layer).with_operation("verify")));
         }
-        super::verify::check_layer(self.bytes.as_ref(), &state.contents, layer.0)
-            .map_err(|e| e.at(Location::new().with_layer(layer).with_operation("verify")))
+        super::verify::check_layer(
+            self.bytes.as_ref(),
+            &state.contents,
+            layer.0,
+            &ReadContext::new(),
+        )
+        .map_err(|e| e.at(Location::new().with_layer(layer).with_operation("verify")))
     }
 
     /// The attachments as of the snapshot queries answer from now, by name.
