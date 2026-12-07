@@ -257,6 +257,8 @@ pub const INDEX_TS_MAX: &str = "Source_Ts_Max";
 pub const INDEX_LAYER_ID_MIN: &str = "Layer_Id_Min";
 pub const INDEX_LAYER_ID_MAX: &str = "Layer_Id_Max";
 pub const INDEX_FOOTER: &str = "Parquet_Footer";
+/// A sensor chunk's places (its entry's `places`), as JSON.
+pub const INDEX_PLACES: &str = "Sensor_Places";
 
 /// What a row of the index is about.
 pub const KIND_LASER: u8 = 0;
@@ -462,6 +464,9 @@ pub struct ChunkEntry {
     pub source_ts: [u64; 2],
     /// The smallest and largest layer label of its records.
     pub layer_id: [u32; 2],
+    /// How many records of each sensor carry each layer label, so that a reader knows the places of every sensor without reading a record.
+    #[serde(default)]
+    pub places: std::collections::BTreeMap<String, std::collections::BTreeMap<u32, u64>>,
 }
 
 /// `build/end.json`: how the build ended. **Absent** after a crash.
@@ -480,4 +485,16 @@ pub struct EndJson {
 pub fn is_data_member(name: &str) -> bool {
     (name.starts_with("build/lasers/laser_") && name.ends_with(".parquet"))
         || name.starts_with("build/sensors/chunk_")
+}
+
+/// The layer that a layer record's name is for: `build/layers/layer_LLLLL.json` and nothing else.
+pub fn layer_of_record(name: &str) -> Option<u32> {
+    let digits = name
+        .strip_prefix(LAYER_RECORD_FOLDER)?
+        .strip_prefix("layer_")?
+        .strip_suffix(".json")?;
+    if digits.len() < 5 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }

@@ -251,9 +251,64 @@ pub fn open_probing(registry: &Registry, path: impl AsRef<Path>) -> Result<Opene
     open_in(registry, path.as_ref(), true)
 }
 
+/// Opens an archive whose build is in members of its own (container version 2): **its header names the version** (`file_version`), there is no HDF5 file and so no marker, and the
+/// version's adapter must have a reader of such archives. The source is guarded against a change of the file, as for any archive.
+fn open_members(
+    registry: &Registry,
+    archive: Arc<FileArchive>,
+    kind: ContainerKind,
+) -> Result<Opened, Error> {
+    if registry.is_empty() {
+        return Err(nothing_registered());
+    }
+    let header = archive
+        .header()
+        .expect("the caller checked that the archive has a header");
+    let key = VersionKey::new(&header.file_version.to_string()).map_err(|e| {
+        corrupt(format!(
+            "the archive's header names the version {}, which is not a version: {e}",
+            header.file_version
+        ))
+    })?;
+    let set = resolve(registry, &key)?;
+    if set.container() != kind {
+        return Err(Error::new(ErrorKind::WrongContainer {
+            found: kind,
+            expected: set.container(),
+            detail: format!(
+                "the version {key} lives in {}, and this file is {kind}",
+                set.container()
+            ),
+        }));
+    }
+    let Some(reader) = set.archive_reader() else {
+        return Err(Error::new(ErrorKind::UnsupportedInVersion {
+            version: key.to_string(),
+            feature: format!(
+                "reading an archive of container version {} (the version's adapter reads none)",
+                header.container_version
+            ),
+        }));
+    };
+    let source = reader(Arc::clone(&archive))?;
+    Ok(Opened {
+        source: Box::new(GuardedSource::new(source, Arc::clone(&archive))),
+        key,
+        adapter: set.name().to_string(),
+        capabilities: set.capabilities().clone(),
+        container: kind,
+        archive: Some(archive),
+    })
+}
+
 fn open_in(registry: &Registry, path: &Path, probing: bool) -> Result<Opened, Error> {
     // what kind of file it is comes first: an archive is held open from here on, and a file of the wrong kind or an unsealed one is refused before anything is read
     let detected = detect(path)?;
+    if let Some(found) = &detected {
+        if let Some(archive) = found.archive.as_ref().filter(|a| a.header().is_some()) {
+            return open_members(registry, Arc::clone(archive), found.kind);
+        }
+    }
     let file = open_file(path)?;
     if registry.is_empty() {
         return Err(nothing_registered());

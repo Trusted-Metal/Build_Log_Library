@@ -86,6 +86,8 @@ pub(crate) struct ChunkClosed {
     pub rows: u64,
     pub source_ts: [u64; 2],
     pub layer_id: [u32; 2],
+    /// How many records of each sensor carry each layer label.
+    pub places: BTreeMap<String, BTreeMap<u32, u64>>,
 }
 
 /// The records of the chunk being filled.
@@ -169,11 +171,20 @@ impl ChunkBuffer {
             .map_err(|e| parquet_error("closing a sensor chunk", e))?;
         let ts = recs.iter().map(|r| r.ts);
         let labels = recs.iter().map(|r| r.layer);
+        let mut places: BTreeMap<String, BTreeMap<u32, u64>> = BTreeMap::new();
+        for r in recs {
+            *places
+                .entry(names[r.sensor as usize].clone())
+                .or_default()
+                .entry(r.layer)
+                .or_default() += 1;
+        }
         let closed = ChunkClosed {
             closed: close(bytes)?,
             rows: recs.len() as u64,
             source_ts: [ts.clone().min().unwrap_or(0), ts.max().unwrap_or(0)],
             layer_id: [labels.clone().min().unwrap_or(0), labels.max().unwrap_or(0)],
+            places,
         };
         self.recs.clear();
         self.opened = None;

@@ -129,6 +129,7 @@ fn by_sensor(
             source_ts: [lo, hi],
             layer_id: [first, last],
             footer,
+            places: String::new(),
         })
     })();
     remove_temps(path);

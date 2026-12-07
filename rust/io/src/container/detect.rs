@@ -85,7 +85,8 @@ pub fn detect(path: &Path) -> Result<Option<Detected>, Error> {
                 ));
             }
             let archive = FileArchive::open_path(path)?;
-            if archive.primary_userblock().is_none() {
+            // an archive whose build is in members of its own has no HDF5 member: its header says what it is
+            if archive.header().is_none() && archive.primary_userblock().is_none() {
                 return Err(Error::new(ErrorKind::UnsupportedInVersion {
                     version: "archive".to_string(),
                     feature: format!(

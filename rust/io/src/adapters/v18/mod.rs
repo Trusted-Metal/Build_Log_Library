@@ -61,6 +61,7 @@ pub fn adapter_set() -> AdapterSet {
                 .with(Direction::Read, Feature::EventColumns),
         )
         .reader(reader)
+        .archive_reader(members_reader)
         .without_writer("the V18 writer arrives with IP-08")
         .without_patcher("the V18 patcher arrives with IP-11")
         .build()
@@ -71,4 +72,11 @@ pub fn adapter_set() -> AdapterSet {
 /// when it is asked for, and the whole build when `build()` is first called.
 fn reader(mount: &Group) -> Result<Box<dyn BuildSource>, Error> {
     Ok(Box::new(V18Source::open(mount)?))
+}
+
+/// The reader of an archive of per-layer members (container version 2, [`members`]): it loads the build level and the index, and reads no layer.
+fn members_reader(
+    archive: std::sync::Arc<crate::container::FileArchive>,
+) -> Result<Box<dyn BuildSource>, Error> {
+    Ok(Box::new(members::MembersSource::open(archive)?))
 }

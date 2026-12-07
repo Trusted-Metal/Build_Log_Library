@@ -175,13 +175,16 @@ that is still being written.
       "on_rows": 301877, "bbox": { "Actual_X": [-64688, -21852], "Actual_Y": [ … ] } }
   ],
   "sensor_chunks": [ { "member": "build/sensors/chunk_000431.parquet", "offset": 9921133, "size": 18321, "sha256": "…", "crcs": [ … ],
-                       "rows": 1204, "leaf": "…", "source_ts": [ … ], "layer_id": [124, 125] } ],
+                       "rows": 1204, "leaf": "…", "source_ts": [ … ], "layer_id": [124, 125],
+                       "places": { "Chamber_Oxygen": { "124": 3, "125": 412 }, "Gas_Flow": { "125": 418 } } } ],
   "attachments": [ ]
 }
 ```
 
 - `offset` is where the member's **data** starts, so a reader goes straight to it without reading the local header.
 - `crcs` is the CRC-32 of each column chunk of the member (its column, where it starts in the member and how long it is), so a reader checks every column chunk it reads (section 9). **measured**
+- `places` counts a sensor chunk's records by sensor and layer label, so a reader knows which chunks hold a sensor's records of a place (and that a sensor or a place exists) without
+  opening any chunk. **implemented** (2026-12-07)
 - `ended_utc` is when the layer ended (microseconds since the epoch), for a live reader's latency and for the central service. **proposed**
 - `leaves` are the content digest's leaves (section 9) for that member, computed by the writer as it wrote.
 - `on_rows` and `bbox` are a summary for filtering whole layers without opening them (which layers a laser fired in, which layers touch a region). **proposed**
@@ -213,7 +216,7 @@ that is still being written.
   opens in 70 to 120 ms (Windows) or 22 to 25 ms (Linux); footers are decoded on a member's first use, not at open. Without it, sensor queries cannot skip chunks (2.7 s against 0.2 to 1 ms for a 1 s
   window). It is derived, so the deep pass checks it against the layer records and the members (section 9); if they disagree, the file is damaged and the members are the truth. Its columns are
   `Member_Kind` (0 laser member, 1 sensor chunk, 2 consolidated), `Layer_Number`, `Laser_Number`, `Chunk_Number`, `Member_Name`, `Data_Offset`, `Data_Size`, `Row_Count`, `SHA256`, `Column_CRC32`
-  (the layer record's `crcs`, as JSON), `Start_Laser_Time_Us`, `End_Laser_Time_Us`, `Source_Ts_Min`, `Source_Ts_Max`, `Layer_Id_Min`, `Layer_Id_Max` and `Parquet_Footer`. **proposed**
+  (the layer record's `crcs`, as JSON), `Start_Laser_Time_Us`, `End_Laser_Time_Us`, `Source_Ts_Min`, `Source_Ts_Max`, `Layer_Id_Min`, `Layer_Id_Max`, `Sensor_Places` (a sensor chunk's `places`, as JSON; empty for other members) and `Parquet_Footer`. **proposed**
 - **Offsets are hints.** An offset in the index or a layer record is where the member was in the file that wrote it. A copy with members removed (section 11), or one whose members were appended in
   another order, has other offsets. Before using an offset the reader checks that the local header just before it names the expected member (one small read); if not, it finds the member by name in
   the central directory, or by walking a growing file. **proposed**
@@ -226,6 +229,11 @@ that is still being written.
   is not checked, unless the caller asks for the check (which reads its whole column chunks). **measured**
 - **Sensor queries.** A query that names a sensor (or wants every record) reads the consolidated member when there is one; a time window or a layer label reads the chunks, skipping them by the
   index's statistics. A finished file without its index (or a growing one) has the chunks' statistics in the layer records. **measured**
+- **What the library does today** (Phase 2c, finished files). `dispatch::open` recognises a container v2 archive by `lbl-header.json` and hands it to the V18 adapter's archive
+  reader; no HDF5 is involved. At open it reads `build/build.json`, `build/end.json` (absent: a build that did not end) and the index (absent: the layer records), and nothing else. A member's place
+  is the central directory's; the offsets the index records are not used for a finished file. Metadata, samples, sensor records and errors are those of V18 as HDF5 for the same capture
+  (`rust/io/tests/v18_members_read.rs` compares them). A sample range still reads and checks its whole column chunks and then slices them; reading only its pages is to come. Sensor places are found
+  from `places`, then read from the consolidated member's row groups whose statistics hold the sensor and the label, or from the chunks that hold them. **implemented**
 - **Sharing.** A reader opens the file for shared read while the writer appends. The library's file guard (which today excludes writers on Windows) gains a live mode for this. Measured on Windows:
   16 readers, each reading and checking every layer as its record appeared, had the layer 0.26 s (p50; 0.66 s p99) after it ended and saw its record within 25 ms; the writer kept real time (worst lag
   53 ms). **measured** (Linux: the benchmark README.)

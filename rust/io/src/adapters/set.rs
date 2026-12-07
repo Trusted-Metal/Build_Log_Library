@@ -23,7 +23,9 @@
 //! unsupported for good.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 
+use build_log_archive::FileArchive;
 use build_log_model::{BuildSource, Capabilities, ContainerKind, Error, ErrorKind, Violation};
 use hdf5::Group;
 
@@ -32,6 +34,10 @@ use crate::dispatch::VersionKey;
 /// A reader: given the mount of a file (the group that holds the library's data), the build as a source of metadata and columns. The mount is a group, so
 /// that the adapter can open the groups and datasets below it: **every path it reads is relative to the mount** (decision D04-9).
 pub type ReaderFn = fn(&Group) -> Result<Box<dyn BuildSource>, Error>;
+
+/// A reader of an archive whose build is in members of its own (container version 2, `docs/layouts/v18-members.md`): given the open archive, the build. Such a file holds no HDF5 file to
+/// mount: the dispatcher finds its version in the archive's header (`lbl-header.json`), not in a marker.
+pub type ArchiveReaderFn = fn(Arc<FileArchive>) -> Result<Box<dyn BuildSource>, Error>;
 
 /// A probe: does the structure under a mount look like this version? It runs only when the caller asks for it (decision D04-8), for a file that has no
 /// marker.
@@ -86,6 +92,7 @@ pub struct AdapterSet {
     container: ContainerKind,
     capabilities: Capabilities,
     reader: Surface<ReaderFn>,
+    archive_reader: Option<ArchiveReaderFn>,
     writer: Surface<Infallible>,
     patcher: Surface<Infallible>,
     probe: Option<ProbeFn>,
@@ -105,6 +112,7 @@ impl AdapterSet {
             container: ContainerKind::BareHdf5,
             capabilities: Capabilities::new(),
             reader: None,
+            archive_reader: None,
             writer: None,
             patcher: None,
             probe: None,
@@ -137,6 +145,11 @@ impl AdapterSet {
         &self.reader
     }
 
+    /// The reader of an archive whose build is in members of its own (container version 2), if the version has one.
+    pub fn archive_reader(&self) -> Option<ArchiveReaderFn> {
+        self.archive_reader
+    }
+
     pub fn writer(&self) -> &Surface<Infallible> {
         &self.writer
     }
@@ -159,6 +172,7 @@ pub struct AdapterSetBuilder {
     container: ContainerKind,
     capabilities: Capabilities,
     reader: Option<Surface<ReaderFn>>,
+    archive_reader: Option<ArchiveReaderFn>,
     writer: Option<Surface<Infallible>>,
     patcher: Option<Surface<Infallible>>,
     probe: Option<ProbeFn>,
@@ -179,6 +193,12 @@ impl AdapterSetBuilder {
     /// The version has a reader, this one.
     pub fn reader(mut self, reader: ReaderFn) -> Self {
         self.reader = Some(Surface::Provided(reader));
+        self
+    }
+
+    /// The version also reads archives whose build is in members of its own (container version 2), with this reader. It needs ContainerKind::Archive.
+    pub fn archive_reader(mut self, reader: ArchiveReaderFn) -> Self {
+        self.archive_reader = Some(reader);
         self
     }
 
@@ -246,6 +266,11 @@ impl AdapterSetBuilder {
                 Some(_) => {}
             }
         }
+        if self.archive_reader.is_some() && self.container != ContainerKind::Archive {
+            violations.push(Violation::new(
+                "a reader of archives is given to a version that does not live in an archive",
+            ));
+        }
         declared(&self.reader, "reader", &mut violations);
         declared(&self.writer, "writer", &mut violations);
         declared(&self.patcher, "patcher", &mut violations);
@@ -258,6 +283,7 @@ impl AdapterSetBuilder {
                     container: self.container,
                     capabilities: self.capabilities,
                     reader,
+                    archive_reader: self.archive_reader,
                     writer,
                     patcher,
                     probe: self.probe,

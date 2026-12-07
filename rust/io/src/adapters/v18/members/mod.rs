@@ -14,10 +14,17 @@
 //!   had none: the file then reads as a build that did not end. What a crash loses is the layer in progress.
 
 mod chunk;
+mod contents;
 mod finish;
 mod index;
 mod laser;
 mod pq;
+mod read;
+mod sensors;
+mod source;
+mod walk;
+
+pub use source::MembersSource;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -612,6 +619,7 @@ impl BuildWriter {
             rows: c.rows,
             source_ts: c.source_ts,
             layer_id: c.layer_id,
+            places: c.places,
         });
         Ok(())
     }

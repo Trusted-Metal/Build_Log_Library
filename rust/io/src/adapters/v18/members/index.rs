@@ -31,6 +31,8 @@ pub(crate) struct IndexRow {
     pub source_ts: [u64; 2],
     pub layer_id: [u32; 2],
     pub footer: Vec<u8>,
+    /// A sensor chunk's places, as JSON; empty for any other member.
+    pub places: String,
 }
 
 impl IndexRow {
@@ -51,6 +53,7 @@ impl IndexRow {
             source_ts: [0, 0],
             layer_id: [layer, layer],
             footer,
+            places: String::new(),
         }
     }
 
@@ -71,6 +74,7 @@ impl IndexRow {
             source_ts: e.source_ts,
             layer_id: e.layer_id,
             footer,
+            places: serde_json::to_string(&e.places).expect("the places always serialize"),
         }
     }
 }
@@ -116,6 +120,7 @@ pub(crate) fn write(rows: &[IndexRow], zstd_level: i32) -> Result<Vec<u8>, Error
         Field::new(layout::INDEX_LAYER_ID_MIN, DataType::UInt32, false),
         Field::new(layout::INDEX_LAYER_ID_MAX, DataType::UInt32, false),
         Field::new(layout::INDEX_FOOTER, DataType::Binary, false),
+        Field::new(layout::INDEX_PLACES, DataType::Utf8, false),
     ]));
     let crcs: Vec<String> = rows
         .iter()
@@ -156,6 +161,9 @@ pub(crate) fn write(rows: &[IndexRow], zstd_level: i32) -> Result<Vec<u8>, Error
         )),
         Arc::new(BinaryArray::from_iter_values(
             rows.iter().map(|r| r.footer.as_slice()),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            rows.iter().map(|r| r.places.as_str()),
         )),
     ];
     let batch =
