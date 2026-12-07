@@ -33,7 +33,7 @@ Tests enforce the others: `layering_is_one_way`, `model_has_no_hdf5_dependency`,
 
 ## Build and test
 
-The IO layer links the HDF5 library (libhdf5), so building needs one. **Minimum supported Rust version (measured): 1.85.1**, the oldest compiler that builds and tests the workspace. It is set in every crate, and a test checks it against what the dependencies declare.
+The IO layer links the HDF5 library (libhdf5), so building needs one. **Minimum supported Rust version (measured): 1.88**, the oldest compiler that builds and tests the workspace (the Parquet crate of the V18 members needs it). It is set in every crate, and a test checks it against what the dependencies declare.
 
 **With libhdf5 installed**, the usual commands work:
 

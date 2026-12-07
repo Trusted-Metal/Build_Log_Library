@@ -400,12 +400,12 @@ fn write(a: &Args) -> Res<()> {
             lay.end_layer(layer)
         })?;
         build_ns += layer_ns;
-        if flush_layers > 0 && layer % flush_layers == 0 {
+        if flush_layers > 0 && layer.is_multiple_of(flush_layers) {
             timed(&mut l_flush, || lay.core().flush_file())?;
         }
 
         let size = lay.core().file.size();
-        if layers % 50 == 0 {
+        if layers.is_multiple_of(50) {
             trend.push(json!({"layer": layers, "file_gb": size as f64 / 1e9, "elapsed_s": started.elapsed().as_secs(),
                               "laser_p99_ms": w_laser.p99_ms(), "opcua_p99_ms": w_opc.p99_ms()}));
             eprintln!(

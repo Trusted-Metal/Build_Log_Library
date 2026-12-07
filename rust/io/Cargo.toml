@@ -15,13 +15,22 @@ static-hdf5 = ["hdf5/static", "hdf5/zlib"]
 build-log-model = { workspace = true }
 build-log-archive = { workspace = true }
 hdf5 = { workspace = true }
+# the build's data from V18 on: one Parquet member per laser per layer, and sensor chunks (docs/layouts/v18-members.md). Here only: no other crate reads Parquet.
+parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
+arrow-array = "60"
+arrow-schema = "60"
+bytes = "1"
+# the hash of every member, recorded in the layer records and the index
+sha2 = "0.10"
+crc32fast = "1"
+# the JSON members of V18 (the header, build.json, the layer records, end.json), and `testdata/primitives.json` in the tests
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 build-log-testkit = { workspace = true }
 # holds each adapter's output to the expectation files (IP-13): allowed by the architecture rules as a dev dependency
 build-log-conformance = { workspace = true }
-# reads `testdata/primitives.json`, the oracle of the primitives' tests
-serde_json = "1"
 
 [lints]
 workspace = true

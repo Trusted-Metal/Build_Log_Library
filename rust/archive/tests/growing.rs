@@ -101,7 +101,16 @@ fn a_growing_archive_is_finished_into_one_that_any_reader_opens() {
     assert_eq!(&raw[38..38 + MIMETYPE.len()], MIMETYPE.as_bytes());
 
     let opened = FileArchive::open_path(&path).unwrap();
-    assert_eq!(opened.header(), Some(&header()));
+    let h = opened.header().unwrap();
+    assert_eq!(
+        (h.container_version, h.file_version, &h.build_id),
+        (CONTAINER_VERSION, 18, &header().build_id)
+    );
+    // the time it was created, filled in by the writer
+    assert!(
+        h.created_utc.as_deref().is_some_and(|t| t.ends_with('Z')),
+        "{h:?}"
+    );
     assert!(opened.primary_member().is_none());
     assert_eq!(opened.manifest().container_version, CONTAINER_VERSION);
     assert_eq!(
@@ -200,7 +209,7 @@ fn recovery_keeps_the_prefix_the_caller_chooses_and_cuts_the_rest() {
     fs::write(&path, &raw[..(chunk3.data_offset + 10) as usize]).unwrap();
 
     let recovered = GrowingArchive::recover(&path, |h, found| {
-        assert_eq!(h, &header());
+        assert_eq!(h.build_id, header().build_id);
         // keep up to the last layer record
         Ok(found
             .iter()

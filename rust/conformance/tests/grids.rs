@@ -108,7 +108,7 @@ fn laser(number: u32) -> LaserKey {
 fn grid(laser: u32, which: usize) -> GridData {
     let values: Vec<f64> = (0..12)
         .map(|i| {
-            if (i + laser as usize + which) % 3 == 0 {
+            if (i + laser as usize + which).is_multiple_of(3) {
                 f64::NAN
             } else {
                 (i * 37 + laser as usize * 11 + which * 101) as f64 / 8.0 - 20.0

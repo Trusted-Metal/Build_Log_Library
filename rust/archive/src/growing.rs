@@ -23,7 +23,7 @@ use crate::manifest::{Manifest, CONTAINER_VERSION, MANIFEST_MEMBER};
 use crate::member::Member;
 use crate::read_at::ReadAt;
 use crate::seal::{append_interrupted, bad_name};
-use crate::time::{dos, now_unix};
+use crate::time::{dos, iso8601, now_unix};
 use crate::walk::Walker;
 use crate::zip::{central_entry, end_records, io_error, local_header, read_members, HeaderSpec};
 
@@ -84,7 +84,7 @@ fn open_for_writing(options: &mut OpenOptions) {
 }
 
 impl GrowingArchive {
-    /// Creates the archive at `path`, which must not exist, with `mimetype` and `header`, and syncs it. The header's container version must be this crate's.
+    /// Creates the archive at `path`, which must not exist, with `mimetype` and `header`, and syncs it. The header's container version must be this crate's; a header with no `created_utc` gets the time now.
     pub fn create(path: impl AsRef<Path>, header: &LblHeader) -> Result<Self, Error> {
         let path = path.as_ref();
         if header.container_version != CONTAINER_VERSION {
@@ -108,8 +108,12 @@ impl GrowingArchive {
             header: header.clone(),
             stamp: dos(now_unix()),
         };
+        if archive.header.created_utc.is_none() {
+            archive.header.created_utc = Some(iso8601(now_unix()));
+        }
+        let header_json = archive.header.to_json();
         archive.append(MIMETYPE_MEMBER, MIMETYPE.as_bytes())?;
-        archive.append(HEADER_MEMBER, &header.to_json())?;
+        archive.append(HEADER_MEMBER, &header_json)?;
         archive.sync()?;
         Ok(archive)
     }

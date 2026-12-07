@@ -113,7 +113,7 @@ pub fn laser_layer(rng: &mut Rng, p: &LaserParams, laser: u32, layer: u32, n: us
             line_idx = i / period;
             level = 3.0 + 5.0 * rng.unit();
         }
-        let dir: i64 = if line_idx % 2 == 0 { 1 } else { -1 };
+        let dir: i64 = if line_idx.is_multiple_of(2) { 1 } else { -1 };
         let island_line = (line_idx % 400) as i64;
         let (x, y, on, v) = if phase < LINE {
             let along = (phase / HOLD * HOLD) as i64 * DX;

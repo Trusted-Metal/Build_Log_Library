@@ -516,7 +516,7 @@ impl BuildWide {
         append(&ds[0], at, &s.ts[..n])?;
         append(&ds[1], at, &s.val[..n])?;
         append(&ds[2], at, &s.layer[..n])?;
-        if at % chunk == 0 {
+        if at.is_multiple_of(chunk) {
             append(&ds[3], at / chunk, &s.ts[..1])?;
         }
         s.ts.drain(..n);
@@ -556,7 +556,7 @@ impl Layout for BuildWide {
     fn end_layer(&mut self, layer: u32) -> Res<()> {
         // Optional: write the partial chunk of every sensor every `tail_every` layers, so that a crash loses at most that
         // many layers of OPC UA data instead of everything since the last full chunk.
-        if self.tail_every > 0 && layer % self.tail_every == 0 {
+        if self.tail_every > 0 && layer.is_multiple_of(self.tail_every) {
             for i in 0..self.s.len() {
                 let n = self.s[i].ts.len();
                 self.flush(i, n)?;

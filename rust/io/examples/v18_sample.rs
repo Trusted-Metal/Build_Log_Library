@@ -107,7 +107,7 @@ fn scan(laser: u32, layer: u32, rng: &mut Rng) -> Scan {
         let at = i % line_len;
         let sweeping = at < hold * points_per_line;
         let point = (at / hold).min(points_per_line) as i32;
-        let along = if line % 2 == 0 {
+        let along = if line.is_multiple_of(2) {
             point
         } else {
             points_per_line as i32 - point
