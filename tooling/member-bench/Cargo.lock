@@ -170,9 +170,17 @@ dependencies = [
 name = "build-log-io"
 version = "0.1.0-rc.10"
 dependencies = [
+ "arrow-array",
+ "arrow-schema",
  "build-log-archive",
  "build-log-model",
+ "bytes",
+ "crc32fast",
  "hdf5-metno",
+ "parquet",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
