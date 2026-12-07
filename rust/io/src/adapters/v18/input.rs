@@ -135,7 +135,7 @@ pub enum RecordValue<'a> {
 impl RecordValue<'_> {
     /// The text that is stored. The live feed's digest covers this same text, so the forms are fixed: null is empty; a flag is `True` or `False`; an integer is decimal; a double is `NaN`, `inf`, `-inf`, `-0` or the shortest decimal that reads
     /// back as the same number, with no exponent; a string is itself; bytes are lowercase hex.
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
             RecordValue::Null => String::new(),
             RecordValue::F64(v) => v.to_string(),

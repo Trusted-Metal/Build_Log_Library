@@ -186,7 +186,8 @@ that is still being written.
 - `places` counts a sensor chunk's records by sensor and layer label, so a reader knows which chunks hold a sensor's records of a place (and that a sensor or a place exists) without
   opening any chunk. **implemented** (2026-12-07)
 - `ended_utc` is when the layer ended (microseconds since the epoch), for a live reader's latency and for the central service. **proposed**
-- `leaves` are the content digest's leaves (section 9) for that member, computed by the writer as it wrote.
+- `leaves` are the content digest's leaves (section 9) for that member, by channel, computed by the writer as the samples left its hold-back (so a trim is never in them); a
+  chunk's `leaf` is the set digest of its records. **implemented** (Phase 2e)
 - `on_rows` and `bbox` are a summary for filtering whole layers without opening them (which layers a laser fired in, which layers touch a region). **proposed**
 - `attachments` lists members of other kinds that were completed in the same interval (a log segment, later images), with their hashes.
 
@@ -199,7 +200,8 @@ that is still being written.
    ends, the writer closes and appends each laser's member, closes and appends the sensor chunk, appends the layer record, and **flushes with an `fsync`**. Measured: the fsync costs 1.5 to 3 ms (p50)
    and at most 13 ms a layer, about 5% of the writer's 36× headroom; it is what makes a layer survive a power cut (a process kill loses nothing the operating system was handed). **measured**
 3. **Live.** At any moment the file is a valid prefix: complete members, each layer either complete (its record exists) or in progress (no record yet).
-4. **End.** The writer appends `build/end.json` (`Build_Complete` 1, or 0 for a build that stopped; `Layer_Quantity`; the content root; the sensor chunks closed after the last layer), then
+4. **End.** The writer appends `build/end.json` (`Build_Complete` 1, or 0 for a build that stopped; `Layer_Quantity`; the sensor chunks closed after the last layer; and `digest`: the
+   digest's `version` (0), the `meta` leaf, the `attachments` leaves by member name, and the `root`), then
    `build/sensors/by_sensor.parquet` (section 5), `build/index.parquet` and `lbl-manifest.json` (not `final` while images or logs are expected),
    then the central directory and end records. From here a ZIP tool lists and extracts the file. There is **no seal pass**: nothing is read back or rewritten (V18's seal read the whole HDF5 data for its
    CRC).
@@ -216,7 +218,8 @@ that is still being written.
   opens in 70 to 120 ms (Windows) or 22 to 25 ms (Linux); footers are decoded on a member's first use, not at open. Without it, sensor queries cannot skip chunks (2.7 s against 0.2 to 1 ms for a 1 s
   window). It is derived, so the deep pass checks it against the layer records and the members (section 9); if they disagree, the file is damaged and the members are the truth. Its columns are
   `Member_Kind` (0 laser member, 1 sensor chunk, 2 consolidated), `Layer_Number`, `Laser_Number`, `Chunk_Number`, `Member_Name`, `Data_Offset`, `Data_Size`, `Row_Count`, `SHA256`, `Column_CRC32`
-  (the layer record's `crcs`, as JSON), `Start_Laser_Time_Us`, `End_Laser_Time_Us`, `Source_Ts_Min`, `Source_Ts_Max`, `Layer_Id_Min`, `Layer_Id_Max`, `Sensor_Places` (a sensor chunk's `places`, as JSON; empty for other members) and `Parquet_Footer`. **proposed**
+  (the layer record's `crcs`, as JSON), `Start_Laser_Time_Us`, `End_Laser_Time_Us`, `Source_Ts_Min`, `Source_Ts_Max`, `Layer_Id_Min`, `Layer_Id_Max`, `Sensor_Places` (a sensor chunk's `places`, as JSON; empty for other members), `Content_Leaves` (the record's `leaves` or `leaf`, as JSON;
+  empty for the consolidated member) and `Parquet_Footer`. **proposed**
 - **Offsets are hints.** An offset in the index or a layer record is where the member was in the file that wrote it. A copy with members removed (section 11), or one whose members were appended in
   another order, has other offsets. Before using an offset the reader checks that the local header just before it names the expected member (one small read); if not, it finds the member by name in
   the central directory, or by walking a growing file. **proposed** As implemented (Phases 2c and 2d), the library never uses a recorded offset: a finished file's members are placed by
@@ -262,12 +265,29 @@ Three checks, all computed by the writer as it writes and recorded in the file:
 | **Column-chunk CRC** | every column chunk of every Parquet member: CRC-32 of its bytes | layer records, `index.parquet` | what a reader decodes is what was written, checked on every read at no measurable cost (in place of Parquet page checksums, which the Rust writer cannot write) |
 | **Content digest** | every value: the digest of the live-feed contract (v0), with OPC UA leaves per **chunk** instead of per layer (below) | layer records (`leaves`), `end.json` (root) | the values are the values that were captured, whatever the bytes |
 
+- **The library owns the digest** (`build_log_io::digest`, re-exported as `build_log::digest`): version 0 of the contract, whose vectors it reproduces exactly
+  (`rust/io/tests/data/digest-v0-vectors.json`). **implemented** (Phase 2e)
+- **The leaves of a file of members** (`members/leaves.rs`). **implemented** (Phase 2e)
+
+  | Key | Leaf |
+  |---|---|
+  | `samples/<layer>/<laser>/<channel>` | SHA-256 of the channel's kept values as little-endian bytes, in sample order; `<channel>` is the V18 name (`Actual_X`, `Power`, `State`, ...). A laser that kept no sample has no member and no leaf. |
+  | `sensors/<chunk>` | the set digest of the chunk's records, each `str Sensor_Name \| str Value \| i64 Source_Ts \| u32 Layer_Id` (the record as stored). |
+  | `meta` | the contract's encoding of: each laser's stored channels (positions `I32`, `Power` `F32`, `State` `U8`; captured bits 0, which the file does not record), every value of `build/build.json` **as written**, flattened to `path = text` (objects by key, arrays by position, joined by `/`; whole numbers in decimal, other numbers as Rust's `{}` prints a double, flags `True`/`False`, null empty), and `Build_ID`. |
+  | `attachments/<member>` | SHA-256 of the member's bytes: the machine configuration, the other members of the start, the lasers' correction files. |
+
+  The root is the contract's `combine("root", …)` of all of them; a layer's digest (`LayerCheck::digest`) is `combine("layer", …)` of its samples' leaves and the leaves of the chunks
+  its record lists.
 - **OPC UA leaves per chunk.** A chunk never changes, so its leaf never changes; a late record lands in a later chunk instead of re-sealing a layer (F23's re-seal is not needed). The leaf is the set
-  digest of the contract (order-insensitive). This amends digest v0 in place (nothing has shipped). **proposed**
-- **Attachments** (the machine configuration, logs, images) get the leaf reserved for them: the SHA-256 of the member's bytes, keyed by its name (F13, F24).
+  digest of the contract (order-insensitive). This amends digest v0 in place (nothing has shipped). **implemented**
+- **Attachments** (the machine configuration, logs, images) get the leaf reserved for them: the SHA-256 of the member's bytes, keyed by its name (F13, F24). A member appended after the end
+  (a late log or image, with `append_members`) is outside the root: the deep check lists it (`ContentCheck::outside_root`), and the archive's check covers its bytes.
 - **Done** (F41, unchanged in principle): `Build_Complete` is 1 in `end.json`, the manifest is `final`, and a deep pass re-reads every member, matches every hash, **recomputes every content leaf from the
   decoded values**, recomputes the root and matches `end.json`'s, finds every expected member present or recorded as skipped, and finds the consolidated sensor member's records equal to the
-  chunks'. Only then is a local copy deleted.
+  chunks'. Only then is a local copy deleted. **Implemented** (Phase 2e): `Opened::check_done` gives `Done::content` (a `ContentCheck`), and `Done::is_done` needs it to be ok. The layer records are
+  the reference: every member's SHA-256 and leaves against them, the index row by row against them, the consolidated member's records (as one set) against all the chunks'. A member that
+  cannot be decoded is a finding, not a failure of the check.
+- **A layer as it arrives** (protocol v2's `LayerVerified`): `LiveSource::verify_layer` checks one visible layer's members (their SHA-256 and leaves) against its record. **implemented**
 - The SHA-256 of every member costs about 7 s over an 8 GB build (p99 2 ms a member), inside the writer's layer end. **measured**
 
 ---

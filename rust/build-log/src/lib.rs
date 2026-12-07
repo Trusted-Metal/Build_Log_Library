@@ -76,6 +76,10 @@ pub mod testing;
 
 #[cfg(feature = "hdf5")]
 pub use build_log_io::container::Done;
+/// The content digest of a build (version 0): its leaves, its root and the reports of its checks. A capture and the central service compute and compare the same digest
+/// with it, and [`Done::content`] and [`LiveSource::verify_layer`] report it.
+#[cfg(feature = "hdf5")]
+pub use build_log_io::digest;
 #[cfg(feature = "hdf5")]
 pub use build_log_io::dispatch::{Registry, VersionKey};
 #[cfg(feature = "hdf5")]

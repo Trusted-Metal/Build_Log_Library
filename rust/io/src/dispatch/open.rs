@@ -41,6 +41,8 @@ pub struct Opened {
     capabilities: Capabilities,
     container: ContainerKind,
     archive: Option<Arc<FileArchive>>,
+    /// The version's deep check of the content, for an archive of container version 2.
+    content_check: Option<crate::adapters::ContentCheckFn>,
 }
 
 impl Opened {
@@ -91,18 +93,23 @@ impl Opened {
     /// it: a file that was replaced or deleted after it was opened was verified, but it is not the file at the path, and the verdict is not done.
     pub fn check_done(&self) -> Result<Done, Error> {
         let outcome = self.source.build()?.quality.outcome.clone();
-        let (archive, file) = match &self.archive {
+        let (archive, content, file) = match &self.archive {
             Some(archive) => {
                 let report = archive.check_done()?;
+                let content = match self.content_check {
+                    Some(check) => Some(check(archive)?),
+                    None => None,
+                };
                 // asked after the reads: a replacement during the verification is seen too
-                (Some(report), Some(archive.check()))
+                (Some(report), content, Some(archive.check()))
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         Ok(Done {
             outcome,
             archive,
             file,
+            content,
         })
     }
 
@@ -222,6 +229,7 @@ fn hand_over(
         capabilities: set.capabilities().clone(),
         container: detected.map_or(set.container(), |d| d.kind),
         archive,
+        content_check: None,
     })
 }
 
@@ -298,6 +306,7 @@ fn open_members(
         capabilities: set.capabilities().clone(),
         container: kind,
         archive: Some(archive),
+        content_check: set.content_check(),
     })
 }
 

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::digest::SetHash;
 use arrow_array::{Array, ArrayRef, RecordBatch, StringArray, UInt32Array, UInt64Array};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use build_log_archive::ReadAt;
@@ -24,6 +25,7 @@ use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::schema::types::ColumnPath;
 
 use super::super::layout::{self, ChunkEntry};
+use super::leaves::add_record;
 use super::pq::{base_properties, close, corrupt, parquet_error, Closed};
 use super::Options;
 
@@ -88,6 +90,8 @@ pub(crate) struct ChunkClosed {
     pub layer_id: [u32; 2],
     /// How many records of each sensor carry each layer label.
     pub places: BTreeMap<String, BTreeMap<u32, u64>>,
+    /// The content digest's leaf of its records, in hex.
+    pub leaf: String,
 }
 
 /// The records of the chunk being filled.
@@ -172,7 +176,9 @@ impl ChunkBuffer {
         let ts = recs.iter().map(|r| r.ts);
         let labels = recs.iter().map(|r| r.layer);
         let mut places: BTreeMap<String, BTreeMap<u32, u64>> = BTreeMap::new();
+        let mut set = SetHash::default();
         for r in recs {
+            add_record(&mut set, &names[r.sensor as usize], r.ts, &r.value, r.layer);
             *places
                 .entry(names[r.sensor as usize].clone())
                 .or_default()
@@ -185,6 +191,7 @@ impl ChunkBuffer {
             source_ts: [ts.clone().min().unwrap_or(0), ts.max().unwrap_or(0)],
             layer_id: [labels.clone().min().unwrap_or(0), labels.max().unwrap_or(0)],
             places,
+            leaf: crate::digest::to_hex(&set.leaf()),
         };
         self.recs.clear();
         self.opened = None;

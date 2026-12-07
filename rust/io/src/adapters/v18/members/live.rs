@@ -18,6 +18,7 @@ use super::super::layout::{self, BuildJson, ChunkEntry, EndJson, LayerRecord};
 use super::contents::{read_json, Contents, FileBytes, Find};
 use super::pq::corrupt;
 use super::source::{MembersSource, Snapshot};
+use crate::digest::LayerCheck;
 use crate::live::{LiveSource, Refresh};
 
 /// What a source that follows a growing file keeps between refreshes: the members it has committed, in the order of the file.
@@ -167,7 +168,7 @@ impl Follow {
         if stalled.is_none() && walker.tail() == Some(Tail::Finished) {
             // the writer wrote its central directory after every member: they are all final
             let all: Vec<Member> = self.members.iter().chain(&fresh).cloned().collect();
-            let contents = Contents::of_finished(bytes, &all, layout::INDEX_MEMBER)?;
+            let contents = Contents::of_finished(bytes, &all, Some(layout::INDEX_MEMBER))?;
             step.added = contents
                 .layers
                 .difference(&base.layers)
@@ -267,5 +268,9 @@ impl MembersSource {
 impl LiveSource for MembersSource {
     fn refresh(&self) -> Result<Refresh, Error> {
         MembersSource::refresh(self)
+    }
+
+    fn verify_layer(&self, layer: LayerId) -> Result<LayerCheck, Error> {
+        MembersSource::verify_layer(self, layer)
     }
 }

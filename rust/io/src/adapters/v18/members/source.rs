@@ -132,7 +132,7 @@ impl MembersSource {
             .index
             .clone()
             .unwrap_or_else(|| layout::INDEX_MEMBER.to_string());
-        let contents = Contents::of_finished(archive.reader(), archive.members(), &index)?;
+        let contents = Contents::of_finished(archive.reader(), archive.members(), Some(&index))?;
         let bytes: FileBytes = Arc::new(ArchiveBytes(archive));
         Ok(MembersSource {
             bytes,
@@ -149,6 +149,21 @@ impl MembersSource {
     /// The metadata of the snapshot that queries answer from now.
     pub fn meta(&self) -> Arc<Meta> {
         Arc::clone(&self.state().meta)
+    }
+
+    /// Checks the members of `layer`, as of the snapshot queries answer from now: each one's bytes against its SHA-256, and each leaf of the content digest recomputed from the
+    /// decoded values against the one recorded. It reads the whole layer. `InvalidIndex` for a layer the build does not hold (yet).
+    pub fn verify_layer(&self, layer: LayerId) -> Result<crate::digest::LayerCheck, Error> {
+        self.check_file()?;
+        let state = self.state();
+        if !state.contents.layers.contains(&layer.0) {
+            return Err(Error::new(ErrorKind::InvalidIndex {
+                what: "a layer that the build does not hold (yet)".to_string(),
+            })
+            .at(Location::new().with_layer(layer).with_operation("verify")));
+        }
+        super::verify::check_layer(self.bytes.as_ref(), &state.contents, layer.0)
+            .map_err(|e| e.at(Location::new().with_layer(layer).with_operation("verify")))
     }
 
     /// For a followed file: `FileChanged` if it became shorter than it was, so that what was read from it may be gone.

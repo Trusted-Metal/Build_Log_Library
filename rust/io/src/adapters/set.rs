@@ -44,6 +44,10 @@ pub type ArchiveReaderFn = fn(Arc<FileArchive>) -> Result<Box<dyn BuildSource>, 
 pub type LiveReaderFn =
     fn(Arc<build_log_archive::LiveFile>) -> Result<Box<dyn crate::live::LiveSource>, Error>;
 
+/// The deep check of the content of an archive whose build is in members of its own (container version 2): every member's bytes, every leaf of the content digest recomputed,
+/// the root. Part of the done check.
+pub type ContentCheckFn = fn(&Arc<FileArchive>) -> Result<crate::digest::ContentCheck, Error>;
+
 /// A probe: does the structure under a mount look like this version? It runs only when the caller asks for it (decision D04-8), for a file that has no
 /// marker.
 pub type ProbeFn = fn(&Group) -> bool;
@@ -99,6 +103,7 @@ pub struct AdapterSet {
     reader: Surface<ReaderFn>,
     archive_reader: Option<ArchiveReaderFn>,
     live_reader: Option<LiveReaderFn>,
+    content_check: Option<ContentCheckFn>,
     writer: Surface<Infallible>,
     patcher: Surface<Infallible>,
     probe: Option<ProbeFn>,
@@ -120,6 +125,7 @@ impl AdapterSet {
             reader: None,
             archive_reader: None,
             live_reader: None,
+            content_check: None,
             writer: None,
             patcher: None,
             probe: None,
@@ -162,6 +168,11 @@ impl AdapterSet {
         self.live_reader
     }
 
+    /// The deep check of the content of an archive of container version 2, if the version has one.
+    pub fn content_check(&self) -> Option<ContentCheckFn> {
+        self.content_check
+    }
+
     pub fn writer(&self) -> &Surface<Infallible> {
         &self.writer
     }
@@ -186,6 +197,7 @@ pub struct AdapterSetBuilder {
     reader: Option<Surface<ReaderFn>>,
     archive_reader: Option<ArchiveReaderFn>,
     live_reader: Option<LiveReaderFn>,
+    content_check: Option<ContentCheckFn>,
     writer: Option<Surface<Infallible>>,
     patcher: Option<Surface<Infallible>>,
     probe: Option<ProbeFn>,
@@ -218,6 +230,12 @@ impl AdapterSetBuilder {
     /// The version also follows growing archives (container version 2) while their writer appends, with this follower. It needs ContainerKind::Archive.
     pub fn live_reader(mut self, reader: LiveReaderFn) -> Self {
         self.live_reader = Some(reader);
+        self
+    }
+
+    /// The version checks the content of its archives of container version 2 with this, in the done check. It needs ContainerKind::Archive.
+    pub fn content_check(mut self, check: ContentCheckFn) -> Self {
+        self.content_check = Some(check);
         self
     }
 
@@ -290,6 +308,11 @@ impl AdapterSetBuilder {
                 "a reader of archives is given to a version that does not live in an archive",
             ));
         }
+        if self.content_check.is_some() && self.container != ContainerKind::Archive {
+            violations.push(Violation::new(
+                "a check of archives' content is given to a version that does not live in an archive",
+            ));
+        }
         if self.live_reader.is_some() && self.container != ContainerKind::Archive {
             violations.push(Violation::new(
                 "a follower of growing archives is given to a version that does not live in an archive",
@@ -309,6 +332,7 @@ impl AdapterSetBuilder {
                     reader,
                     archive_reader: self.archive_reader,
                     live_reader: self.live_reader,
+                    content_check: self.content_check,
                     writer,
                     patcher,
                     probe: self.probe,

@@ -259,6 +259,8 @@ pub const INDEX_LAYER_ID_MAX: &str = "Layer_Id_Max";
 pub const INDEX_FOOTER: &str = "Parquet_Footer";
 /// A sensor chunk's places (its entry's `places`), as JSON.
 pub const INDEX_PLACES: &str = "Sensor_Places";
+/// The content digest's leaves of the member, as JSON: a laser member's by channel, a sensor chunk's one leaf as a JSON text; empty for the consolidated member.
+pub const INDEX_LEAVES: &str = "Content_Leaves";
 
 /// What a row of the index is about.
 pub const KIND_LASER: u8 = 0;
@@ -448,6 +450,9 @@ pub struct LaserEntry {
     pub on_rows: u64,
     /// The smallest and largest value of each position channel, by name.
     pub bbox: std::collections::BTreeMap<String, [i32; 2]>,
+    /// The content digest's leaf of each channel (`crate::digest::sample_key`), by the channel's name, in hex.
+    #[serde(default)]
+    pub leaves: std::collections::BTreeMap<String, String>,
 }
 
 /// A sensor chunk in a [`LayerRecord`] or in [`EndJson`].
@@ -467,6 +472,9 @@ pub struct ChunkEntry {
     /// How many records of each sensor carry each layer label, so that a reader knows the places of every sensor without reading a record.
     #[serde(default)]
     pub places: std::collections::BTreeMap<String, std::collections::BTreeMap<u32, u64>>,
+    /// The content digest's leaf of its records (`crate::digest::chunk_key`: the set of them, which has no order), in hex.
+    #[serde(default)]
+    pub leaf: String,
 }
 
 /// `build/end.json`: how the build ended. **Absent** after a crash.
@@ -479,6 +487,20 @@ pub struct EndJson {
     pub ended_utc: i64,
     /// The sensor chunks closed after the last layer record.
     pub sensor_chunks: Vec<ChunkEntry>,
+    /// The content digest of the build as it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<DigestJson>,
+}
+
+/// The content digest in [`EndJson`]: the build-level leaves and the root over every leaf of the build (`crate::digest`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DigestJson {
+    pub version: u32,
+    /// The leaf of the build's description.
+    pub meta: String,
+    /// The leaf of each attachment (the machine configuration, other members of the start, the lasers' correction files), by its member's name.
+    pub attachments: std::collections::BTreeMap<String, String>,
+    pub root: String,
 }
 
 /// Whether a member holds the build's data (a laser member or a sensor chunk): it belongs to the build only once a layer record (or `build/end.json`) lists it.

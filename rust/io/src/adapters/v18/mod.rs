@@ -63,6 +63,7 @@ pub fn adapter_set() -> AdapterSet {
         .reader(reader)
         .archive_reader(members_reader)
         .live_reader(members_follower)
+        .content_check(members::check_content)
         .without_writer("the V18 writer arrives with IP-08")
         .without_patcher("the V18 patcher arrives with IP-11")
         .build()

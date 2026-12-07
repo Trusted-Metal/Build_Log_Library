@@ -22,6 +22,7 @@ use parquet::schema::types::ColumnPath;
 
 use super::super::input::{LaserBlock, PositionChannels};
 use super::super::layout;
+use super::leaves::ChannelHashes;
 use super::pq::{base_properties, close, parquet_error, Closed};
 use super::Options;
 
@@ -31,17 +32,21 @@ pub(crate) struct LaserClosed {
     pub rows: u64,
     pub on_rows: u64,
     pub bbox: BTreeMap<String, [i32; 2]>,
+    /// The content digest's leaf of each channel, by name, in hex.
+    pub leaves: BTreeMap<String, String>,
 }
 
-/// The smallest and largest value of each position channel, and how many samples had the laser on.
+/// The smallest and largest value of each position channel, how many samples had the laser on, and the hash of each channel's values: of the samples encoded, in order.
 #[derive(Default)]
 struct Summary {
     on_rows: u64,
     bbox: [Option<[i32; 2]>; 6],
+    hashes: ChannelHashes,
 }
 
 impl Summary {
-    fn add(&mut self, positions: &[Option<&[i32]>; 6], state: &[u8]) {
+    fn add(&mut self, positions: &[Option<&[i32]>; 6], power: &[f32], state: &[u8]) {
+        self.hashes.add(positions, power, state);
         self.on_rows += state.iter().filter(|s| **s != 0).count() as u64;
         for (k, values) in positions.iter().enumerate() {
             let Some(values) = values else { continue };
@@ -182,7 +187,7 @@ impl LaserMember {
         let state: Vec<u8> = self.held_state.drain(..n).collect();
         let views: [Option<&[i32]>; 6] =
             std::array::from_fn(|k| self.channels.has(k).then_some(taken[k].as_slice()));
-        self.summary.add(&views, &state);
+        self.summary.add(&views, &power, &state);
         for (k, values) in taken.into_iter().enumerate() {
             if self.channels.has(k) {
                 columns.push(Arc::new(Int32Array::from(values)));
@@ -243,6 +248,7 @@ impl LaserMember {
             rows: rows as u64,
             on_rows: summary.on_rows,
             bbox,
+            leaves: summary.hashes.finish(),
         }))
     }
 }
@@ -288,7 +294,16 @@ fn rewrite(
             .and_then(|c| c.as_any().downcast_ref::<UInt8Array>())
             .map(|a| a.values().to_vec())
             .unwrap_or_default();
-        summary.add(&std::array::from_fn(|k| positions[k].as_deref()), &state);
+        let power = batch
+            .column_by_name(layout::POWER)
+            .and_then(|c| c.as_any().downcast_ref::<Float32Array>())
+            .map(|a| a.values().to_vec())
+            .unwrap_or_default();
+        summary.add(
+            &std::array::from_fn(|k| positions[k].as_deref()),
+            &power,
+            &state,
+        );
         writer
             .write(&batch)
             .map_err(|e| parquet_error("writing a trimmed laser member", e))?;

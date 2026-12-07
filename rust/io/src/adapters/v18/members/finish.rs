@@ -130,6 +130,7 @@ fn by_sensor(
             layer_id: [first, last],
             footer,
             places: String::new(),
+            leaves: String::new(),
         })
     })();
     remove_temps(path);

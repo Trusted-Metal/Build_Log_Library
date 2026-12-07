@@ -1,7 +1,9 @@
 //! A build that grows while it is read (V18 Phase 2d): the [`LiveSource`] that [`crate::dispatch::follow`] gives back, and what each [`LiveSource::refresh`] found. A live
 //! source is a [`BuildSource`], answered as for a finished file, so a consumer's code does not change when the build ends.
 
-use build_log_model::{BuildSource, Error, LayerId, Revision};
+use build_log_model::{BuildSource, Error, ErrorKind, LayerId, Revision};
+
+use crate::digest::LayerCheck;
 
 /// What a refresh found.
 // constructed-by: library
@@ -26,4 +28,14 @@ pub struct Refresh {
 pub trait LiveSource: BuildSource {
     /// Reads what the file holds now that was not there at the last refresh, and makes every layer that became complete visible.
     fn refresh(&self) -> Result<Refresh, Error>;
+
+    /// Checks the members of a visible layer: each one's bytes against its SHA-256, and each leaf of the content digest recomputed from the decoded values against the one its
+    /// layer record declares (what the central service confirms as each layer arrives). It reads the whole layer. A version that cannot answers `UnsupportedInVersion`.
+    fn verify_layer(&self, layer: LayerId) -> Result<LayerCheck, Error> {
+        let _ = layer;
+        Err(Error::new(ErrorKind::UnsupportedInVersion {
+            version: "this version".to_string(),
+            feature: "checking a layer's content".to_string(),
+        }))
+    }
 }

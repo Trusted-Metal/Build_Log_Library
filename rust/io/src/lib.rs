@@ -36,6 +36,9 @@ pub mod columns;
 /// The container of a build log (V18 on): which kind of file a path is (a bare HDF5 file or an `.lbl` archive), the guard of an archive's source, and the working file a writer creates, sealed into an archive when the build is done.
 /// The archive format itself is in the `build-log-archive` crate, which this layer uses and re-exports from here.
 pub mod container;
+/// The content digest of a build (version 0 of the live feed's contract, now owned by the library): leaves, the root and the deep check's report. Public: a consumer
+/// (the central service, the capture) computes and compares the same digest.
+pub mod digest;
 /// The dispatch core (IP-04): the marker reader, the registry and the choice of an adapter. Internal: the facade's `open` is the contract.
 #[doc(hidden)]
 pub mod dispatch;

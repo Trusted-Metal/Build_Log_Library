@@ -18,14 +18,24 @@ mod contents;
 mod finish;
 mod index;
 mod laser;
+mod leaves;
 mod live;
 mod pq;
 mod read;
 mod sensors;
 mod source;
+mod verify;
 mod walk;
 
 pub use source::MembersSource;
+
+/// The deep check of a finished archive of per-layer members: every member's bytes, every leaf of the content digest recomputed from the decoded values, the root, the index
+/// against the layer records and the consolidated sensor member against the chunks.
+pub fn check_content(
+    archive: &std::sync::Arc<build_log_archive::FileArchive>,
+) -> Result<crate::digest::ContentCheck, Error> {
+    verify::check_content(archive)
+}
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -189,6 +199,29 @@ fn append_source(archive: &mut GrowingArchive, member: &SealMember) -> Result<()
     }
 }
 
+/// The content digest's leaf of an attachment: the SHA-256 of its bytes, in hex.
+fn source_sha256(member: &SealMember) -> Result<String, Error> {
+    use sha2::Digest;
+    match &member.source {
+        MemberSource::Bytes(bytes) => Ok(sha256_hex(bytes)),
+        MemberSource::File(path) => {
+            let what = format!("reading `{}` to hash it", path.display());
+            let mut file = std::fs::File::open(path).map_err(|e| pq::parquet_error(&what, e))?;
+            let mut hash = sha2::Sha256::new();
+            let mut buffer = vec![0u8; 1 << 20];
+            loop {
+                let n = std::io::Read::read(&mut file, &mut buffer)
+                    .map_err(|e| pq::parquet_error(&what, e))?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+            }
+            Ok(crate::digest::to_hex(&hash.finalize().into()))
+        }
+    }
+}
+
 struct LaserSlot {
     number: u32,
     channels: PositionChannels,
@@ -202,6 +235,9 @@ pub struct BuildWriter {
     build_id: String,
     machine_config: Option<String>,
     attachments: Vec<String>,
+    /// The content digest's leaf of the build's description, and of each attachment by name (hex).
+    meta_leaf: crate::digest::Leaf,
+    attachment_leaves: std::collections::BTreeMap<String, String>,
     lasers: Vec<LaserSlot>,
     open_layer: Option<u32>,
     records: Vec<LayerRecord>,
@@ -252,10 +288,9 @@ impl BuildWriter {
             );
         }
         let mut archive = GrowingArchive::create(path, &header)?;
-        if let Some(m) = &start.machine_config {
-            append_source(&mut archive, m)?;
-        }
-        for m in &start.members {
+        let mut attachment_leaves = std::collections::BTreeMap::new();
+        for m in start.machine_config.iter().chain(&start.members) {
+            attachment_leaves.insert(m.name.clone(), source_sha256(m)?);
             append_source(&mut archive, m)?;
         }
         let mut lasers_json = Vec::new();
@@ -271,6 +306,7 @@ impl BuildWriter {
                     }
                     let file_member = layout::correction_file_member(laser.number);
                     archive.append(&file_member, &c.file)?;
+                    attachment_leaves.insert(file_member.clone(), sha256_hex(&c.file));
                     let inverse = if c.inverse.is_empty() {
                         None
                     } else {
@@ -278,6 +314,7 @@ impl BuildWriter {
                         let bytes: Vec<u8> =
                             c.inverse.iter().flat_map(|v| v.to_le_bytes()).collect();
                         archive.append(&member, &bytes)?;
+                        attachment_leaves.insert(member.clone(), sha256_hex(&bytes));
                         Some(layout::InverseJson {
                             member,
                             shape: c.inverse_shape,
@@ -332,10 +369,9 @@ impl BuildWriter {
                 })
                 .collect(),
         };
-        archive.append(
-            layout::BUILD_MEMBER,
-            &serde_json::to_vec_pretty(&build).expect("build.json always serializes"),
-        )?;
+        let build_bytes = serde_json::to_vec_pretty(&build).expect("build.json always serializes");
+        let meta_leaf = crate::digest::meta_leaf(&leaves::meta_of(&build_bytes)?);
+        archive.append(layout::BUILD_MEMBER, &build_bytes)?;
         archive.sync()?;
         Ok(BuildWriter {
             archive,
@@ -343,6 +379,8 @@ impl BuildWriter {
             build_id: info.build_id.clone(),
             machine_config: start.machine_config.as_ref().map(|m| m.name.clone()),
             attachments: start.members.iter().map(|m| m.name.clone()).collect(),
+            meta_leaf,
+            attachment_leaves,
             lasers: info
                 .lasers
                 .iter()
@@ -561,6 +599,7 @@ impl BuildWriter {
                 end_laser_time: w.end_us,
                 on_rows: closed.on_rows,
                 bbox: closed.bbox,
+                leaves: closed.leaves,
             });
         }
         self.close_chunk()?;
@@ -621,6 +660,7 @@ impl BuildWriter {
             source_ts: c.source_ts,
             layer_id: c.layer_id,
             places: c.places,
+            leaf: c.leaf,
         });
         Ok(())
     }
@@ -640,11 +680,20 @@ impl BuildWriter {
         }
         self.close_chunk()?;
         let layers = self.records.len() as u32;
+        let sensor_chunks = std::mem::take(&mut self.pending);
+        let mut all = leaves::declared_leaves(&self.records, &sensor_chunks)?;
+        leaves::add_build_leaves(&mut all, &self.meta_leaf, &self.attachment_leaves)?;
         let end = EndJson {
             layer_quantity: layers,
             build_complete: u8::from(complete),
             ended_utc: now_us(),
-            sensor_chunks: std::mem::take(&mut self.pending),
+            sensor_chunks,
+            digest: Some(layout::DigestJson {
+                version: crate::digest::VERSION,
+                meta: crate::digest::to_hex(&self.meta_leaf),
+                attachments: self.attachment_leaves.clone(),
+                root: crate::digest::to_hex(&crate::digest::root(&all)),
+            }),
         };
         let mut manifest = Manifest::new(CONTAINER_VERSION);
         manifest.machine_config = self.machine_config.clone();

@@ -16,7 +16,7 @@ use build_log_model::Error;
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use super::super::layout::{self, BuildJson, ColumnCrc, EndJson, LayerRecord};
+use super::super::layout::{self, BuildJson, ChunkEntry, ColumnCrc, EndJson, LayerRecord};
 use super::pq::{corrupt, parquet_error};
 
 /// The largest JSON member that is believed (the build level, a layer record, the end).
@@ -53,6 +53,8 @@ pub(crate) struct Place {
     pub size: u64,
     pub crcs: Vec<ColumnCrc>,
     pub footer: Option<Arc<Vec<u8>>>,
+    /// The SHA-256 of its bytes that was recorded, in hex (empty if none was).
+    pub sha256: String,
 }
 
 /// One laser's member in one layer.
@@ -62,13 +64,20 @@ pub(crate) struct LaserPart {
     pub rows: u64,
     pub start_us: i64,
     pub end_us: i64,
+    /// The content digest's leaf of each channel that was recorded, by name, in hex.
+    pub leaves: BTreeMap<String, String>,
 }
 
 /// One sensor chunk.
 #[derive(Debug, Clone)]
 pub(crate) struct ChunkPart {
+    pub chunk: u32,
+    /// The layer whose record lists it; 0 for a chunk that `build/end.json` lists.
+    pub listed_by: u32,
     pub place: Place,
     pub places: BTreeMap<String, BTreeMap<u32, u64>>,
+    /// The content digest's leaf of its records that was recorded, in hex.
+    pub leaf: String,
 }
 
 /// What the archive holds.
@@ -148,11 +157,11 @@ impl Contents {
         }
     }
 
-    /// Loads what a finished archive holds, whose members are `members` (its central directory) and whose index is called `index_name`.
+    /// Loads what a finished archive holds, whose members are `members` (its central directory), from its index called `index_name` if it has one, and otherwise (or for `None`) from its layer records.
     pub fn of_finished(
         bytes: &dyn ReadAt,
         members: &[Member],
-        index_name: &str,
+        index_name: Option<&str>,
     ) -> Result<Contents, Error> {
         let by_name = by_name(members);
         let build_member = by_name
@@ -166,7 +175,7 @@ impl Contents {
             .iter()
             .filter_map(|m| layout::layer_of_record(&m.name))
             .collect();
-        match by_name.get(index_name) {
+        match index_name.and_then(|n| by_name.get(n)) {
             Some(index) => contents.load_index(bytes, index, &by_name)?,
             None => contents.load_records(bytes, members, &by_name)?,
         }
@@ -179,6 +188,7 @@ impl Contents {
         name: &str,
         crcs: Vec<ColumnCrc>,
         footer: Option<Arc<Vec<u8>>>,
+        sha256: &str,
     ) -> Result<Place, Error> {
         let m = by_name
             .find(name)
@@ -189,6 +199,7 @@ impl Contents {
             size: m.size,
             crcs,
             footer,
+            sha256: sha256.to_string(),
         })
     }
 
@@ -196,7 +207,7 @@ impl Contents {
     pub fn add_record(&mut self, record: LayerRecord, by_name: &dyn Find) -> Result<(), Error> {
         self.layers.insert(record.layer);
         for e in record.lasers {
-            let place = Self::place(by_name, &e.member, e.crcs, None)?;
+            let place = Self::place(by_name, &e.member, e.crcs, None, &e.sha256)?;
             self.lasers.insert(
                 (record.layer, e.laser),
                 LaserPart {
@@ -204,15 +215,12 @@ impl Contents {
                     rows: e.rows,
                     start_us: e.start_laser_time,
                     end_us: e.end_laser_time,
+                    leaves: e.leaves,
                 },
             );
         }
         for c in record.sensor_chunks {
-            let place = Self::place(by_name, &c.member, c.crcs, None)?;
-            self.chunks.push(ChunkPart {
-                place,
-                places: c.places,
-            });
+            self.add_chunk(c, record.layer, by_name)?;
         }
         Ok(())
     }
@@ -226,12 +234,25 @@ impl Contents {
 
     fn add_end_chunks(&mut self, end: &EndJson, by_name: &dyn Find) -> Result<(), Error> {
         for c in end.sensor_chunks.clone() {
-            let place = Self::place(by_name, &c.member, c.crcs, None)?;
-            self.chunks.push(ChunkPart {
-                place,
-                places: c.places,
-            });
+            self.add_chunk(c, 0, by_name)?;
         }
+        Ok(())
+    }
+
+    fn add_chunk(
+        &mut self,
+        c: ChunkEntry,
+        listed_by: u32,
+        by_name: &dyn Find,
+    ) -> Result<(), Error> {
+        let place = Self::place(by_name, &c.member, c.crcs, None, &c.sha256)?;
+        self.chunks.push(ChunkPart {
+            chunk: c.chunk,
+            listed_by,
+            place,
+            places: c.places,
+            leaf: c.leaf,
+        });
         Ok(())
     }
 
@@ -243,6 +264,7 @@ impl Contents {
             size: member.size,
             crcs: Vec::new(),
             footer: None,
+            sha256: String::new(),
         });
     }
     fn load_index(
@@ -285,6 +307,9 @@ impl Contents {
             let end = column!(layout::INDEX_END, Int64Array);
             let footer = column!(layout::INDEX_FOOTER, BinaryArray);
             let places = column!(layout::INDEX_PLACES, StringArray);
+            let sha = column!(layout::INDEX_SHA256, StringArray);
+            let chunk = column!(layout::INDEX_CHUNK, UInt32Array);
+            let leaves = column!(layout::INDEX_LEAVES, StringArray);
             for i in 0..batch.num_rows() {
                 let crc_list: Vec<ColumnCrc> =
                     serde_json::from_str(crcs.value(i)).map_err(|e| {
@@ -292,7 +317,10 @@ impl Contents {
                     })?;
                 let kept = footer.value(i);
                 let kept = (!kept.is_empty()).then(|| Arc::new(kept.to_vec()));
-                let place = Self::place(by_name, name.value(i), crc_list, kept)?;
+                let place = Self::place(by_name, name.value(i), crc_list, kept, sha.value(i))?;
+                let declared = |what: &str| {
+                    corrupt(format!("the index's leaves of `{}`: {what}", name.value(i)))
+                };
                 match kind.value(i) {
                     layout::KIND_LASER => {
                         self.lasers.insert(
@@ -302,6 +330,8 @@ impl Contents {
                                 rows: rows.value(i),
                                 start_us: start.value(i),
                                 end_us: end.value(i),
+                                leaves: serde_json::from_str(leaves.value(i))
+                                    .map_err(|e| declared(&e.to_string()))?,
                             },
                         );
                     }
@@ -309,7 +339,14 @@ impl Contents {
                         let places = serde_json::from_str(places.value(i)).map_err(|e| {
                             corrupt(format!("the index's places of `{}`: {e}", name.value(i)))
                         })?;
-                        self.chunks.push(ChunkPart { place, places });
+                        self.chunks.push(ChunkPart {
+                            chunk: chunk.value(i),
+                            listed_by: layer.value(i),
+                            place,
+                            places,
+                            leaf: serde_json::from_str(leaves.value(i))
+                                .map_err(|e| declared(&e.to_string()))?,
+                        });
                     }
                     layout::KIND_BY_SENSOR => self.by_sensor = Some(place),
                     other => {
