@@ -10,7 +10,7 @@ use build_log_archive::{FileState, Walker};
 use build_log_io::adapters::v18::input::{
     BuildInfo, LaserBlock, LaserInfo, LaserWindow, PositionChannels, RecordValue, SensorRecord,
 };
-use build_log_io::adapters::v18::members::{self, Finish, Start};
+use build_log_io::adapters::v18::write::{self as members, Finish, Start};
 use build_log_io::dispatch::{follow, open, production, Following};
 use build_log_model::{
     BuildSource, ChannelKey, ColumnRequest, ErrorKind, EventPlace, EventRequest, LaserKey, LayerId,

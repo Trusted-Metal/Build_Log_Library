@@ -1,6 +1,6 @@
 # testdata: the committed miniatures
 
-Eight small HDF5 files cut from real Build Log files, so that tests run on any machine and in CI without the large fixtures. Each keeps the **structure** of the file it was cut from (a structure-fingerprint check showed this for every file) and drops most of the data. The repository owner approved them by hash: `special_layers_v17.h5`, `v16.h5`, `v17_march.h5`, `v17_mock.h5`, `v17_oct15.h5`, `v18.h5` on 2026-10-19; `v17_triggered_2026_10_19.h5` on 2026-10-20; `v17_2026_08_18_images.h5` on 2026-10-21. They were copied here on 2026-10-21.
+Eight small HDF5 files cut from real Build Log files (and one synthetic V18 archive, `v18_members.lbl`, below), so that tests run on any machine and in CI without the large fixtures. Each keeps the **structure** of the file it was cut from (a structure-fingerprint check showed this for every file) and drops most of the data. The repository owner approved them by hash: `special_layers_v17.h5`, `v16.h5`, `v17_march.h5`, `v17_mock.h5`, `v17_oct15.h5`, `v18.h5` on 2026-10-19; `v17_triggered_2026_10_19.h5` on 2026-10-20; `v17_2026_08_18_images.h5` on 2026-10-21. They were copied here on 2026-10-21.
 
 ## Files
 
@@ -14,7 +14,8 @@ Eight small HDF5 files cut from real Build Log files, so that tests run on any m
 | `v17_oct15.h5` | V17 of 2026-10-15, a real machine build with an empty Laser_2 | `XXXXXXXXXXXXXXXXXXXX_2026-10-15T18-13-06.h5` | 1 of 1 | 8.27 MB | `1b0dffad23bc04dc69570c16d503c03881c610326e53d76a811ed6d346125f00` |
 | `v17_triggered_2026_10_19.h5` | V17 of 2026-10-19 with the OPC UA join output (Global_Sensors, Build_Status): one layer, both lasers recorded | `V17_triggered_2026_10_19.h5` | 1 of 1 | 8.63 MB | `02bcee2da612064acfefbf7dd9808e7976c59d3780453637059a805325483d01` |
 | `v18.h5` | V18 (provisional), the cleaned reference with the version marker | `V18_fixture.h5` | 1-2 of 1-2 | 6.60 MB | `342f0d542159b1f4d626cef6de711b2f110eaf58c872b38afc22a2ec114f566c` |
-| **Total** | | | | **68.02 MB** | |
+| `v18_members.lbl` | V18 (provisional) as an `.lbl` archive of per-layer members: **synthetic**, written by `cargo run -p build-log-io --example v18_sample -- testdata/v18_members.lbl --layers 3 --exposure-ms 50` (two lasers, eleven OPC UA sensors, images streamed in during the build, logs appended after the end). **Pending the owner's approval of its hash** (added 2026-12-07, Phase 2f). | (none: made-up data) | 3 of 3 | 3.47 MB | `b70fc28b7da732b5ef26ec325993e2c09127e4f87e619a92e7ab4d4809ed3316` |
+| **Total** | | | | **71.49 MB** | |
 
 Beside every `.h5` is a `.sidecar.json`: what it was cut from (name and hash), the parameters, the layers kept, the structure fingerprint of the source and of the miniature (equal), and the redactions by attribute, path and length. A sidecar holds no original value, and the names of the source files, here and in the sidecars, have the same redaction: a name that held a build id shows it as `X` characters.
 
@@ -42,4 +43,4 @@ Beside every `.h5` is a `.sidecar.json`: what it was cut from (name and hash), t
 2. **Check them:** `sha256sum -c SHA256SUMS` inside this folder. `.gitattributes` marks `*.h5` as binary and `SHA256SUMS` as LF text, so a checkout on Windows does not change a byte. A Rust test in the test kit (`testdata_matches_checksums`) makes the same check in CI.
 3. **The tools that made these files are not in this repository.** They are kept on the maintainer's machine; the sidecars and this table are the record of what each file is and where it came from.
 4. **Size budget:** at most 12 MB a file and 75 MB in all; this set is 68.02 MB, and its largest file is 11.48 MB.
-5. **V18 is provisional.** `v18.h5` follows the V18 fixture, which is still being finalized; if V18 changes, the miniature is cut again and approved again.
+5. **V18 is provisional.** `v18.h5` is V18's first form (one HDF5 file, replaced before release by per-layer members): the library no longer opens it, and keeps it as an HDF5 file for the primitives' tests. `v18_members.lbl` is V18 as it is now; if V18 changes, it is written again and approved again.

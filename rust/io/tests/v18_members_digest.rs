@@ -14,7 +14,7 @@ use build_log_io::adapters::v18::input::{
     PositionChannels, RecordValue, SensorRecord,
 };
 use build_log_io::adapters::v18::layout::{self, EndJson, LayerRecord};
-use build_log_io::adapters::v18::members::{self, recover, BuildWriter, Finish, Start};
+use build_log_io::adapters::v18::write::{self as members, recover, BuildWriter, Finish, Start};
 use build_log_io::digest::{self, Combine, Leaves};
 use build_log_io::dispatch::{follow, open, production};
 use build_log_model::LayerId;

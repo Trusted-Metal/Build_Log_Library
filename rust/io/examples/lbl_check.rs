@@ -107,7 +107,7 @@ fn run(dir: &Path, gib: f64) -> Res<()> {
     );
 
     println!("\n== 2. A real V18 miniature, packed into an .lbl archive and read from inside it");
-    let v18 = miniature_path(miniature::V18);
+    let v18 = miniature_path(miniature::V18_FIRST_FORM);
     let lbl = dir.join("v18.lbl");
     let t = Instant::now();
     let report = pack(

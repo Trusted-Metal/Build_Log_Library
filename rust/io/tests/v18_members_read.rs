@@ -1,5 +1,6 @@
-//! The V18 reader of per-layer members (`docs/layouts/v18-members.md`), held to V18 as HDF5: **the same capture, written by both writers, reads the same through the library**: the
-//! metadata, every sample of every channel, every sensor record, and the errors. V18 is provisional (decision F15).
+//! The V18 reader of per-layer members (`docs/layouts/v18-members.md`), held to V18 as HDF5: **the capture reads as V18's first form (one HDF5 member) read it**: the metadata,
+//! every sample of every channel, every sensor record, and the errors, as the golden snapshot `tests/data/v18-parity-golden.json` recorded them from that reader before it was
+//! removed (Phase 2f, commit 4021cc3, where `record_the_golden_snapshot_from_v18_as_hdf5` wrote it). V18 is provisional (decision F15).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,9 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use build_log_io::adapters::v18::input::{
     BuildInfo, LaserBlock, LaserInfo, LaserWindow, PositionChannels, RecordValue, SensorRecord,
 };
-use build_log_io::adapters::v18::members::{self, Finish, Start};
-use build_log_io::adapters::v18::write as h5;
-use build_log_io::container::{seal, SealOptions};
+use build_log_io::adapters::v18::write::{self as members, Finish, Start};
 use build_log_io::digest;
 use build_log_io::dispatch::{open, production};
 use build_log_model::{
@@ -157,24 +156,6 @@ fn record(sensor: &'static str, layer: u32, ts: u64, value: f64) -> SensorRecord
         source_ts_ns: ts,
         value: RecordValue::F64(value),
     }
-}
-
-/// The capture as V18 HDF5, sealed.
-fn write_h5(path: &Path) {
-    let mut w = h5::BuildWriter::create(path, &info(), h5::Options::default()).unwrap();
-    for call in capture() {
-        match call {
-            Call::Begin(l) => w.begin_layer(l).unwrap(),
-            Call::Samples(laser, layer, n) => blocks(laser, layer, n, channels_of(laser), |b| {
-                w.append_laser(laser, b).unwrap()
-            }),
-            Call::Trim(laser, n) => w.discard_trailing(laser, n).unwrap(),
-            Call::End(l, windows) => w.end_layer_windows(l, &windows).unwrap(),
-            Call::Record(s, l, ts, v) => w.record(&record(s, l, ts, v)).unwrap(),
-        }
-    }
-    let working = w.finish(true).unwrap();
-    seal(&working, &SealOptions::new().with_schema_version(18)).unwrap();
 }
 
 /// The capture as per-layer members; `options` lets a test make chunks small.
@@ -517,26 +498,6 @@ fn a_cancelled_read_is_cancelled() {
     ));
 }
 
-/// Records the golden snapshot from V18 as HDF5 (run once, with `--ignored`, before its reader is removed).
-#[test]
-#[ignore]
-fn record_the_golden_snapshot_from_v18_as_hdf5() {
-    let dir = TempDir::new("record");
-    let path = dir.path("h5.lbl");
-    write_h5(&path);
-    let got = snapshot(open(production(), &path).unwrap().source());
-    fs::write(golden_path(), serde_json::to_string_pretty(&got).unwrap()).unwrap();
-}
-
-#[test]
-fn the_golden_snapshot_is_what_v18_as_hdf5_answers() {
-    let dir = TempDir::new("h5");
-    let path = dir.path("h5.lbl");
-    write_h5(&path);
-    let got = snapshot(open(production(), &path).unwrap().source());
-    let diff = differences(&got, &golden());
-    assert!(diff.is_empty(), "{}", diff.join("\n"));
-}
 #[test]
 fn a_recovered_build_reads_as_one_in_progress_with_the_samples_and_records_of_its_kept_layers() {
     let dir = TempDir::new("recovered");

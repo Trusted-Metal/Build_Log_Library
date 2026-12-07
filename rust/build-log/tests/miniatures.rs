@@ -13,7 +13,7 @@
 //!
 //! * Every named miniature is a file in the folder that `testing::miniature_dir` finds, and the names are the testkit's (the library's own tests use the testkit, so the two lists
 //!   cannot drift apart without this test failing).
-//! * A consumer can open every miniature but the V18 draft through the facade, by the path that `testing::miniature_path` gives.
+//! * A consumer can open every miniature but V18's first form through the facade, by the path that `testing::miniature_path` gives.
 
 use build_log::testing::{miniature, miniature_dir, miniature_path};
 
@@ -43,6 +43,7 @@ fn the_names_are_the_testkits_and_all_lists_them_once() {
         kit::V17_2026_08_18_IMAGES,
         kit::V17_SPECIAL_LAYERS,
         kit::V18,
+        kit::V18_FIRST_FORM,
     ];
     ours.sort_unstable();
     theirs.sort_unstable();
@@ -51,15 +52,15 @@ fn the_names_are_the_testkits_and_all_lists_them_once() {
         "the facade's miniatures and the testkit's differ"
     );
     ours.dedup();
-    assert_eq!(ours.len(), 8, "a name is listed twice");
+    assert_eq!(ours.len(), 9, "a name is listed twice");
     // the folder is the testkit's too
     assert_eq!(miniature_dir(), build_log_testkit::testdata_dir());
 }
 
 #[test]
-fn a_consumer_opens_every_miniature_but_the_draft_by_its_path() {
+fn a_consumer_opens_every_miniature_but_the_first_form_of_v18_by_its_path() {
     for name in miniature::ALL {
-        if name == miniature::V18 {
+        if name == miniature::V18_FIRST_FORM {
             continue;
         }
         let opened = build_log::open(miniature_path(name))

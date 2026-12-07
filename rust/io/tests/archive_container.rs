@@ -569,7 +569,7 @@ fn a_bare_hdf5_file_packed_into_an_archive_reads_the_same_through_the_registry()
 #[test]
 fn the_v18_miniature_packed_into_an_archive_is_read_from_inside_it_and_its_marker_is_found() {
     // V18 is provisional (testdata/README.md): the facts used are the marker's place and the first laser's first channel, and the file is only read. The miniature is copied, never changed.
-    let miniature = build_log_testkit::miniature_path(build_log_testkit::miniature::V18);
+    let miniature = build_log_testkit::miniature_path(build_log_testkit::miniature::V18_FIRST_FORM);
     build_log_testkit::skip_unless!(miniature.is_file(), "{} is not there", miniature.display());
     let dir = Dir::new("v18");
     let lbl = dir.path("v18.lbl");

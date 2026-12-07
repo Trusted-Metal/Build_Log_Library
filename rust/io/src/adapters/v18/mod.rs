@@ -9,47 +9,31 @@
 //
 // See the accompanying LICENSE file for the full terms of this agreement.
 
-//! The V18 adapter (IP-05): the version whose file is an **`.lbl` archive** with the build log as its HDF5 member, key `"18"`.
+//! The V18 adapter: the version whose file is an **`.lbl` archive of per-layer members** (container version 2, `docs/layouts/v18-members.md`), key `"18"`.
 //!
-//! * **V18 is being established** (decision F15: there is no V19, V18 is amended in place). This adapter reads the layout that [`layout`] describes, which follows the fixture and the
-//!   decisions of the V18 format notes: the lasers hold their layers, the coordinates may be in the delta coding, and **every sensor is one set of columns for the whole build**, sorted
-//!   by time (decision F29), with a per-layer label that is kept as recorded.
-//! * **One folder, one reader.** [`layout`] holds every name of the version, and no other file of this folder spells one (BL-ST-13); every path is relative to the mount.
-//! * **The toolkit does what versions share** ([`crate::toolkit`]): the lasers and their channels (here the other way round from V17, which the toolkit's layout says), the
-//!   source that the registry hands to a consumer, and the column engine, which decodes a coded column. **This folder says what V18 holds**: [`read`] builds the build level, [`layers`] the
-//!   layers, [`events`] the sensors as series, and [`event_columns`] reads their records, by layer or by time.
-//! * **What it reads:** the build level, the layers, the lasers with their channels and **the samples** (through [`columns`] and the engine), and the sensors' records. **What it does not,
-//!   yet:** the correction grids and the power calibration under a laser's `Corrections`, and a sensor's `Calibration_Data` (all kept in `extra`, never dropped, as is anything else that the
-//!   reader does not read). The images are archive
-//!   members and are not in the HDF5 file at all.
-//!   The writer is [`write`]'s, and is not registered: the registry's writer is declared unsupported until IP-08.
+//! * **V18 is being established** (decision F15: there is no V19, V18 is amended in place). Its first form, a sealed archive whose build log was one HDF5 member
+//!   (`docs/layouts/v18.md`, superseded), was replaced before release by per-layer Parquet members that can be read while the build is written (Phase 2 of the live data feed).
+//! * **One folder, one reader.** [`layout`] holds every name of the version, and no other file of this folder spells one (BL-ST-13).
+//! * **What it does:** writes a build as it is captured ([`write`]), reads a finished one (`members::MembersSource`, through the registry's archive reader), follows a growing one
+//!   (`crate::dispatch::follow`), and checks its content (the content digest, `crate::digest`). An HDF5 file that carries V18's marker is not read: it is refused as unsupported.
 //! * **It never names another version's module** (BL-VA-05; `tests/adapter_isolation.rs`).
 
-pub mod columns;
-mod event_columns;
-mod events;
 pub mod input;
-pub mod lasers;
-pub mod layers;
 pub mod layout;
-pub mod members;
-pub mod read;
-pub mod source;
-mod walk;
+mod members;
 pub mod write;
 
 use build_log_model::{BuildSource, Capabilities, ContainerKind, Direction, Error, Feature};
-use hdf5::Group;
 
 use super::{AdapterSet, MarkerPlace};
-use source::V18Source;
 
 /// The version this adapter reads.
 pub const KEY: &str = "18";
 /// The adapter's name in a version report.
 pub const NAME: &str = "v18";
 
-/// The registration unit of V18: the place of its marker, that its file is an archive, what it can do, and its reader.
+/// The registration unit of V18: that its file is an archive of members, what it can do, and its readers. The marker is declared because every version has one; an HDF5 file that
+/// carries it is V18's first form, which this library no longer reads.
 pub fn adapter_set() -> AdapterSet {
     AdapterSet::builder(KEY, NAME, MarkerPlace::new(layout::MOUNT, layout::MARKER))
         .container(ContainerKind::Archive)
@@ -60,23 +44,19 @@ pub fn adapter_set() -> AdapterSet {
                 .with(Direction::Read, Feature::Samples)
                 .with(Direction::Read, Feature::EventColumns),
         )
-        .reader(reader)
+        .without_reader(
+            "V18 is read from archives of per-layer members; its first form, one HDF5 member in a sealed archive, was replaced before release",
+        )
         .archive_reader(members_reader)
         .live_reader(members_follower)
         .content_check(members::check_content)
-        .without_writer("the V18 writer arrives with IP-08")
+        .without_writer("the registry's writer surface arrives with IP-08; V18's writer is `adapters::v18::write::BuildWriter`")
         .without_patcher("the V18 patcher arrives with IP-11")
         .build()
         .expect("the V18 adapter set is whole")
 }
 
-/// The reader: the build of the mount, as a source of metadata, samples and sensor records. **It reads the build's own level and lists the layers, and no layer**: a layer is read
-/// when it is asked for, and the whole build when `build()` is first called.
-fn reader(mount: &Group) -> Result<Box<dyn BuildSource>, Error> {
-    Ok(Box::new(V18Source::open(mount)?))
-}
-
-/// The reader of an archive of per-layer members (container version 2, [`members`]): it loads the build level and the index, and reads no layer.
+/// The reader of an archive of per-layer members (container version 2): it loads the build level and the index, and reads no layer.
 fn members_reader(
     archive: std::sync::Arc<crate::container::FileArchive>,
 ) -> Result<Box<dyn BuildSource>, Error> {

@@ -1,0 +1,13 @@
+{
+  "sidecar_version": 1,
+  "miniature": {
+    "name": "v18_members.lbl",
+    "size_bytes": 3465583,
+    "sha256": "b70fc28b7da732b5ef26ec325993e2c09127e4f87e619a92e7ab4d4809ed3316"
+  },
+  "source": {
+    "synthetic": true,
+    "generator": "cargo run -p build-log-io --example v18_sample -- testdata/v18_members.lbl --layers 3 --exposure-ms 50"
+  },
+  "notes": "Made-up data (no capture, nothing to redact): two lasers with XYZ, eleven OPC UA sensors, two cameras' images streamed in during the build, logs appended after the end. Regenerating it gives other bytes (its times are when it was written), so it is committed and never rebuilt, as the other miniatures are."
+}

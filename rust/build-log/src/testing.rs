@@ -43,10 +43,12 @@ pub mod miniature {
     pub const V17_2026_08_18_IMAGES: &str = "v17_2026_08_18_images.h5";
     /// Layers 1964 to 1967 and 2006 to 2008 of the 2,110-layer V17 original: gaps in the layer ids, a long pause and a laser that did not fire.
     pub const V17_SPECIAL_LAYERS: &str = "special_layers_v17.h5";
-    /// V18, which is provisional: its structure is still being decided, so the library does not open it yet.
-    pub const V18: &str = "v18.h5";
-    /// Every miniature, in a stable order. **The library opens every one except [`V18`].**
-    pub const ALL: [&str; 8] = [
+    /// V18 (provisional): an `.lbl` archive of per-layer members, with images streamed in during the build and logs appended after the end.
+    pub const V18: &str = "v18_members.lbl";
+    /// V18's first form, one HDF5 file, which was replaced before release: **the library does not open it**.
+    pub const V18_FIRST_FORM: &str = "v18.h5";
+    /// Every miniature, in a stable order. **The library opens every one except [`V18_FIRST_FORM`].**
+    pub const ALL: [&str; 9] = [
         V16,
         V17_MARCH,
         V17_MOCK,
@@ -55,6 +57,7 @@ pub mod miniature {
         V17_2026_08_18_IMAGES,
         V17_SPECIAL_LAYERS,
         V18,
+        V18_FIRST_FORM,
     ];
 }
 

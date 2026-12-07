@@ -146,11 +146,6 @@ impl MembersSource {
         Arc::clone(&self.state.read().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The metadata of the snapshot that queries answer from now.
-    pub fn meta(&self) -> Arc<Meta> {
-        Arc::clone(&self.state().meta)
-    }
-
     /// Checks the members of `layer`, as of the snapshot queries answer from now: each one's bytes against its SHA-256, and each leaf of the content digest recomputed from the
     /// decoded values against the one recorded. It reads the whole layer. `InvalidIndex` for a layer the build does not hold (yet).
     pub fn verify_layer(&self, layer: LayerId) -> Result<crate::digest::LayerCheck, Error> {

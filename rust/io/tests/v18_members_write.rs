@@ -17,7 +17,7 @@ use build_log_io::adapters::v18::input::{
     PositionChannels, PowerCalibration, RecordValue, SensorRecord,
 };
 use build_log_io::adapters::v18::layout::{self, ChunkEntry, EndJson, LayerRecord};
-use build_log_io::adapters::v18::members::{recover, BuildWriter, Finish, Options, Start};
+use build_log_io::adapters::v18::write::{recover, BuildWriter, Finish, Options, Start};
 use build_log_model::ErrorKind;
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;

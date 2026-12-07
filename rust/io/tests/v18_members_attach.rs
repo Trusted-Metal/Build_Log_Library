@@ -10,7 +10,7 @@ use build_log_io::adapters::v18::input::{
     BuildInfo, LaserBlock, LaserInfo, LaserWindow, PositionChannels, RecordValue, SensorRecord,
 };
 use build_log_io::adapters::v18::layout::EndJson;
-use build_log_io::adapters::v18::members::{self, recover, BuildWriter, Finish, Start};
+use build_log_io::adapters::v18::write::{self as members, recover, BuildWriter, Finish, Start};
 use build_log_io::digest;
 use build_log_io::dispatch::{follow, open, production};
 use build_log_model::{ErrorKind, LayerId};
