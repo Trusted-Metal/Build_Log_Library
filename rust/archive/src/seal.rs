@@ -259,7 +259,7 @@ fn validation(message: String) -> Error {
 }
 
 /// Whether `name` cannot be a member's name: it needs text, with no leading slash, no backslash, no `..` and no trailing slash.
-fn bad_name(name: &str) -> bool {
+pub(crate) fn bad_name(name: &str) -> bool {
     name.is_empty()
         || name.starts_with('/')
         || name.contains('\\')
@@ -435,6 +435,21 @@ fn append_member(
     stamp: (u16, u16),
     progress: &mut Progress<'_>,
 ) -> Result<Written, Error> {
+    append_member_aligned(file, pos, name, source, zip64, stamp, progress, ALIGN)
+}
+
+/// [`append_member`] with the data at a multiple of `align` (1: right after the header, as in an archive of container version 2).
+#[allow(clippy::too_many_arguments)]
+fn append_member_aligned(
+    file: &mut File,
+    pos: &mut u64,
+    name: &str,
+    source: &MemberSource,
+    zip64: bool,
+    stamp: (u16, u16),
+    progress: &mut Progress<'_>,
+    align: u64,
+) -> Result<Written, Error> {
     let what = format!("writing the member `{name}`");
     let (size, known_crc) = match source {
         MemberSource::Bytes(bytes) => (bytes.len() as u64, Some(crc_of(bytes))),
@@ -452,7 +467,7 @@ fn append_member(
         size,
         crc32: known_crc.unwrap_or(0),
         force_zip64: zip64,
-        align: ALIGN,
+        align,
         dos_time: stamp.0,
         dos_date: stamp.1,
     });
@@ -1171,6 +1186,8 @@ pub fn append_members(path: &Path, options: &AppendOptions) -> Result<AppendRepo
             path.display()
         )));
     }
+    // container version 2 has no alignment padding: its members start right after their headers
+    let align = if old.container_version >= 2 { 1 } else { ALIGN };
     let taken: Vec<&str> = options
         .members
         .iter()
@@ -1213,7 +1230,7 @@ pub fn append_members(path: &Path, options: &AppendOptions) -> Result<AppendRepo
         let mut pos = valid_len;
         let mut written = Vec::new();
         for member in &options.members {
-            written.push(append_member(
+            written.push(append_member_aligned(
                 &mut file,
                 &mut pos,
                 &member.name,
@@ -1221,6 +1238,7 @@ pub fn append_members(path: &Path, options: &AppendOptions) -> Result<AppendRepo
                 options.zip64,
                 stamp,
                 &mut progress,
+                align,
             )?);
         }
         let mut manifest = old.clone();
@@ -1232,7 +1250,7 @@ pub fn append_members(path: &Path, options: &AppendOptions) -> Result<AppendRepo
         }
         let is_final = options.finalize.unwrap_or(false);
         manifest.final_state = Some(is_final);
-        written.push(append_member(
+        written.push(append_member_aligned(
             &mut file,
             &mut pos,
             MANIFEST_MEMBER,
@@ -1240,6 +1258,7 @@ pub fn append_members(path: &Path, options: &AppendOptions) -> Result<AppendRepo
             options.zip64,
             stamp,
             &mut progress,
+            align,
         )?);
         let mut directory: Vec<u8> = raw.iter().flat_map(|(_, entry)| entry.clone()).collect();
         for w in &written {

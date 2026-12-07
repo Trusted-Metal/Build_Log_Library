@@ -17,8 +17,11 @@ use serde_json::{json, Map, Value};
 /// The name of the manifest member.
 pub const MANIFEST_MEMBER: &str = "lbl-manifest.json";
 
-/// The version of the archive format that this crate reads and writes. A reader refuses an archive of a newer one.
-pub const CONTAINER_VERSION: u64 = 1;
+/// The newest version of the archive format that this crate reads and writes: 2, the archive of per-layer members that grows as the build runs (docs/layouts/v18-members.md). A reader refuses an archive of a newer one.
+pub const CONTAINER_VERSION: u64 = 2;
+
+/// The first version, whose build is one HDF5 member sealed in at the end, and what a manifest without a version is. It goes when the HDF5-based V18 does.
+pub(crate) const CONTAINER_VERSION_1: u64 = 1;
 
 /// What the manifest says. Every key is optional but the version; keys that are not known are ignored by a reader and are not kept.
 // constructed-by: library
@@ -29,6 +32,8 @@ pub struct Manifest {
     pub container_version: u64,
     /// The member that holds the build's HDF5 file (`primary`). Absent: the first `*.h5` member that is not the machine configuration.
     pub primary: Option<String>,
+    /// The member that holds the build's index (`index`), in container version 2.
+    pub index: Option<String>,
     /// The member that holds the machine configuration file (`machine_config`). Absent: a member named `machine_config.h5`. This library never reads it.
     pub machine_config: Option<String>,
     /// The version of the build's file, as a hint (`schema_version`): the authority is the HDF5 file's own marker.
@@ -86,8 +91,9 @@ impl ExpectedMember {
 impl Default for Manifest {
     fn default() -> Self {
         Manifest {
-            container_version: CONTAINER_VERSION,
+            container_version: CONTAINER_VERSION_1,
             primary: None,
+            index: None,
             machine_config: None,
             schema_version: None,
             attachments: Vec::new(),
@@ -106,6 +112,14 @@ fn corrupt(detail: impl Into<String>) -> Error {
 }
 
 impl Manifest {
+    /// An empty manifest of `container_version`.
+    pub fn new(container_version: u64) -> Self {
+        Manifest {
+            container_version,
+            ..Manifest::default()
+        }
+    }
+
     /// Reads a manifest from its JSON. A manifest that is not an object, or whose known keys have the wrong type, is `Corrupt`.
     pub fn from_json(bytes: &[u8]) -> Result<Manifest, Error> {
         let value: Value = serde_json::from_slice(bytes)
@@ -121,7 +135,7 @@ impl Manifest {
             }
         };
         let container_version = match map.get("lbl_container_version") {
-            None => CONTAINER_VERSION,
+            None => CONTAINER_VERSION_1,
             Some(v) => v.as_u64().filter(|n| *n > 0).ok_or_else(|| {
                 corrupt("the manifest's `lbl_container_version` is not a whole number above zero")
             })?,
@@ -183,6 +197,7 @@ impl Manifest {
         Ok(Manifest {
             container_version,
             primary: text("primary")?,
+            index: text("index")?,
             machine_config: text("machine_config")?,
             schema_version,
             attachments,
@@ -203,6 +218,9 @@ impl Manifest {
         map.insert("schema".into(), json!("lbl.buildlog"));
         if let Some(v) = &self.primary {
             map.insert("primary".into(), json!(v));
+        }
+        if let Some(v) = &self.index {
+            map.insert("index".into(), json!(v));
         }
         if let Some(v) = &self.machine_config {
             map.insert("machine_config".into(), json!(v));
@@ -245,6 +263,7 @@ mod tests {
     fn a_manifest_reads_back_what_it_wrote() {
         let manifest = Manifest {
             primary: Some("build.h5".into()),
+            index: Some("build/index.parquet".into()),
             machine_config: Some("machine_config.h5".into()),
             schema_version: Some(18),
             attachments: vec!["logs/capture.log".into()],

@@ -38,19 +38,37 @@
 //! reader has it), and on every system [`FileArchive::check`] says whether the path still names the same, unmodified file: `Unchanged`, `Superseded` (replaced by a new version; what is open stays consistent), `Removed` or `Modified`.
 //!
 //! The format is documented in `docs/archive.md`.
+//!
+//! # Container version 2: an archive that grows as the build runs
+//!
+//! From container version 2 (`docs/layouts/v18-members.md`) the build is not one HDF5 member sealed in at the end but many members, each appended whole when it is complete and
+//! never changed, so the file can be read while it is written:
+//!
+//! * **[`GrowingArchive`]** creates the file with `mimetype` (its data at byte 38) and [`LblHeader`] (`lbl-header.json`), appends members, syncs, and at the end writes the manifest
+//!   and the central directory. After an interruption, [`GrowingArchive::recover`] keeps the prefix the caller's format calls complete and continues from there.
+//! * **[`Walker`]** reads a growing (or interrupted) file by its local headers, as far as its members are whole, and continues from where it stopped; it builds for `wasm32`.
+//! * **[`member_at`]** checks an offset that the file records (in an index, or a layer record) against the local header before it, since an offset is only a hint.
+//! * A finished archive of version 2 opens with [`Archive::open`] like any other; it has a [`Archive::header`] and no HDF5 member. [`append_members`] adds members after the end
+//!   (no alignment padding in version 2).
+//!
+//! Version 1 (the HDF5 member, the working file, seal and unseal) stays readable and writable until the HDF5-based V18 is removed.
 
 #![forbid(unsafe_code)]
 
 mod archive;
+mod header;
 mod manifest;
 mod member;
 mod read_at;
 #[cfg(not(target_arch = "wasm32"))]
 mod time;
+mod walk;
 mod zip;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
+#[cfg(not(target_arch = "wasm32"))]
+mod growing;
 #[cfg(not(target_arch = "wasm32"))]
 mod seal;
 
@@ -60,6 +78,9 @@ pub use archive::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{FileArchive, FileState, GuardedFile};
+#[cfg(not(target_arch = "wasm32"))]
+pub use growing::{FinishReport, GrowingArchive, Recovered};
+pub use header::{LblHeader, HEADER_MEMBER};
 pub use manifest::{ExpectedMember, Manifest, CONTAINER_VERSION, MANIFEST_MEMBER};
 pub use member::Member;
 pub use read_at::ReadAt;
@@ -68,3 +89,4 @@ pub use seal::{
     append_members, pack, recover_append, seal, unseal, AppendOptions, AppendReport, Detached,
     MemberSource, Recovery, SealMember, SealOptions, SealReport,
 };
+pub use walk::{member_at, Tail, Walker};

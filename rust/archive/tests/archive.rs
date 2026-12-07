@@ -597,7 +597,7 @@ fn a_damaged_directory_is_corrupt_and_a_zip_that_is_not_an_lbl_is_refused() {
     let at = manifest.data_offset as usize
         + json.find("\"lbl_container_version\": 1").unwrap()
         + "\"lbl_container_version\": ".len();
-    newer[at] = b'2';
+    newer[at] = b'3';
     fs::write(&path, &newer).unwrap();
     let kind = error_kind(FileArchive::open_path(&path));
     assert!(

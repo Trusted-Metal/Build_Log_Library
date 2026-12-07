@@ -15,6 +15,7 @@ use std::io;
 
 use build_log_model::{Error, ErrorKind, Violation};
 
+use crate::header::{LblHeader, HEADER_LIMIT, HEADER_MEMBER};
 use crate::manifest::{Manifest, CONTAINER_VERSION, MANIFEST_MEMBER};
 use crate::member::Member;
 use crate::read_at::ReadAt;
@@ -77,14 +78,15 @@ pub struct Archive<R: ReadAt> {
     reader: R,
     members: Vec<Member>,
     manifest: Manifest,
-    primary: usize,
+    header: Option<LblHeader>,
+    primary: Option<usize>,
 }
 
 impl<R: ReadAt> std::fmt::Debug for Archive<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Archive")
             .field("members", &self.members.len())
-            .field("primary", &self.members[self.primary].name)
+            .field("primary", &self.primary.map(|i| &self.members[i].name))
             .finish_non_exhaustive()
     }
 }
@@ -98,6 +100,9 @@ impl<R: ReadAt> Archive<R> {
                 Sniff::WorkingFile => Error::new(ErrorKind::Unsealed {
                     detail: format!("the file holds an HDF5 file at byte {USERBLOCK} and no archive directory: it is the working file of a build"),
                 }),
+                Sniff::Archive if crate::walk::is_growing(&reader) => Error::new(ErrorKind::Unsealed {
+                    detail: "the file is an archive that is still being written, or whose writing was interrupted: it has no end records yet. Follow it as a growing file, or recover it".to_string(),
+                }),
                 Sniff::Archive => Error::new(ErrorKind::Unsealed {
                     detail: "the file starts like an archive and has no end records: sealing it was interrupted".to_string(),
                 }),
@@ -109,7 +114,8 @@ impl<R: ReadAt> Archive<R> {
             reader,
             members,
             manifest: Manifest::default(),
-            primary: 0,
+            header: None,
+            primary: None,
         };
         if let Some(mime) = archive.find(MIMETYPE_MEMBER).cloned() {
             let text = archive.read_member(&mime, 256)?;
@@ -129,8 +135,27 @@ impl<R: ReadAt> Archive<R> {
                 feature: format!("reading an archive newer than the format {CONTAINER_VERSION} this library reads"),
             }));
         }
-        archive.primary = archive.choose_primary()?;
-        let primary = &archive.members[archive.primary];
+        if archive.manifest.container_version >= 2 {
+            // the build is in members of its own, and the header says what the file is
+            let entry = archive.find(HEADER_MEMBER).cloned().ok_or_else(|| {
+                corrupt(format!(
+                    "the archive is of container version {} and has no `{HEADER_MEMBER}`",
+                    archive.manifest.container_version
+                ))
+            })?;
+            let header = LblHeader::from_json(&archive.read_member(&entry, HEADER_LIMIT)?)?;
+            if header.container_version != archive.manifest.container_version {
+                return Err(corrupt(format!(
+                    "the header says container version {} and the manifest {}",
+                    header.container_version, archive.manifest.container_version
+                )));
+            }
+            archive.header = Some(header);
+            return Ok(archive);
+        }
+        let primary = archive.choose_primary()?;
+        archive.primary = Some(primary);
+        let primary = &archive.members[primary];
         if !primary.stored {
             return Err(Error::new(ErrorKind::UnsupportedInVersion {
                 version: format!("archive format {}", archive.manifest.container_version),
@@ -181,15 +206,30 @@ impl<R: ReadAt> Archive<R> {
         &self.manifest
     }
 
-    /// The member that holds the build's HDF5 file.
+    /// The member that holds the build's HDF5 file, in an archive of container version 1.
+    ///
+    /// # Panics
+    ///
+    /// For an archive of container version 2, which has none ([`Self::primary_member`] says so without panicking). It goes with container version 1.
     pub fn primary(&self) -> &Member {
-        &self.members[self.primary]
+        self.primary_member()
+            .expect("an archive of container version 2 has no HDF5 member")
+    }
+
+    /// The member that holds the build's HDF5 file: `None` in an archive of container version 2, whose build is in members of its own.
+    pub fn primary_member(&self) -> Option<&Member> {
+        self.primary.map(|i| &self.members[i])
+    }
+
+    /// What the file says it is (`lbl-header.json`), in an archive of container version 2.
+    pub fn header(&self) -> Option<&LblHeader> {
+        self.header.as_ref()
     }
 
     /// Where HDF5 finds the superblock of the primary member **by itself**, with no help from this library, if it does: `Some(offset)` when the member starts at byte 0 or at a power of two of 512 or more, the offsets at which
-    /// HDF5 looks. The members of an archive this library sealed start at [`USERBLOCK`]. `None`: only a reader that maps the member (a virtual file driver) can open it.
+    /// HDF5 looks. The members of an archive this library sealed start at [`USERBLOCK`]. `None`: only a reader that maps the member (a virtual file driver) can open it, or the archive has no HDF5 member.
     pub fn primary_userblock(&self) -> Option<u64> {
-        let at = self.primary().data_offset;
+        let at = self.primary_member()?.data_offset;
         (at == 0 || (at >= 512 && at.is_power_of_two())).then_some(at)
     }
 
