@@ -77,7 +77,7 @@ pub use archive::{
     USERBLOCK,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use file::{FileArchive, FileState, GuardedFile};
+pub use file::{FileArchive, FileState, GuardedFile, LiveFile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use growing::{FinishReport, GrowingArchive, Recovered};
 pub use header::{LblHeader, HEADER_MEMBER};

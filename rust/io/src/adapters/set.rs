@@ -39,6 +39,11 @@ pub type ReaderFn = fn(&Group) -> Result<Box<dyn BuildSource>, Error>;
 /// mount: the dispatcher finds its version in the archive's header (`lbl-header.json`), not in a marker.
 pub type ArchiveReaderFn = fn(Arc<FileArchive>) -> Result<Box<dyn BuildSource>, Error>;
 
+/// A follower of a growing archive (container version 2) whose writer is still appending: given the file, the build as of now, which grows with each refresh. The dispatcher finds
+/// the version in the archive's header, as for [`ArchiveReaderFn`].
+pub type LiveReaderFn =
+    fn(Arc<build_log_archive::LiveFile>) -> Result<Box<dyn crate::live::LiveSource>, Error>;
+
 /// A probe: does the structure under a mount look like this version? It runs only when the caller asks for it (decision D04-8), for a file that has no
 /// marker.
 pub type ProbeFn = fn(&Group) -> bool;
@@ -93,6 +98,7 @@ pub struct AdapterSet {
     capabilities: Capabilities,
     reader: Surface<ReaderFn>,
     archive_reader: Option<ArchiveReaderFn>,
+    live_reader: Option<LiveReaderFn>,
     writer: Surface<Infallible>,
     patcher: Surface<Infallible>,
     probe: Option<ProbeFn>,
@@ -113,6 +119,7 @@ impl AdapterSet {
             capabilities: Capabilities::new(),
             reader: None,
             archive_reader: None,
+            live_reader: None,
             writer: None,
             patcher: None,
             probe: None,
@@ -150,6 +157,11 @@ impl AdapterSet {
         self.archive_reader
     }
 
+    /// The follower of a growing archive (container version 2), if the version has one.
+    pub fn live_reader(&self) -> Option<LiveReaderFn> {
+        self.live_reader
+    }
+
     pub fn writer(&self) -> &Surface<Infallible> {
         &self.writer
     }
@@ -173,6 +185,7 @@ pub struct AdapterSetBuilder {
     capabilities: Capabilities,
     reader: Option<Surface<ReaderFn>>,
     archive_reader: Option<ArchiveReaderFn>,
+    live_reader: Option<LiveReaderFn>,
     writer: Option<Surface<Infallible>>,
     patcher: Option<Surface<Infallible>>,
     probe: Option<ProbeFn>,
@@ -199,6 +212,12 @@ impl AdapterSetBuilder {
     /// The version also reads archives whose build is in members of its own (container version 2), with this reader. It needs ContainerKind::Archive.
     pub fn archive_reader(mut self, reader: ArchiveReaderFn) -> Self {
         self.archive_reader = Some(reader);
+        self
+    }
+
+    /// The version also follows growing archives (container version 2) while their writer appends, with this follower. It needs ContainerKind::Archive.
+    pub fn live_reader(mut self, reader: LiveReaderFn) -> Self {
+        self.live_reader = Some(reader);
         self
     }
 
@@ -271,6 +290,11 @@ impl AdapterSetBuilder {
                 "a reader of archives is given to a version that does not live in an archive",
             ));
         }
+        if self.live_reader.is_some() && self.container != ContainerKind::Archive {
+            violations.push(Violation::new(
+                "a follower of growing archives is given to a version that does not live in an archive",
+            ));
+        }
         declared(&self.reader, "reader", &mut violations);
         declared(&self.writer, "writer", &mut violations);
         declared(&self.patcher, "patcher", &mut violations);
@@ -284,6 +308,7 @@ impl AdapterSetBuilder {
                     capabilities: self.capabilities,
                     reader,
                     archive_reader: self.archive_reader,
+                    live_reader: self.live_reader,
                     writer,
                     patcher,
                     probe: self.probe,

@@ -42,6 +42,8 @@ pub mod dispatch;
 /// The HDF5 primitives (IP-03). Internal: the adapters of this crate and its tests use them; they are not part of the facade's contract.
 #[doc(hidden)]
 pub mod hdf5;
+/// A build that grows while it is read (V18 on): the live source that `dispatch::follow` gives back, and what a refresh found. The facade re-exports both.
+pub mod live;
 /// The toolkit of the adapters (IP-12): the code that more than one version uses, which names no attribute, no group and no version. Internal: the adapters of this crate use it.
 #[doc(hidden)]
 pub mod toolkit;

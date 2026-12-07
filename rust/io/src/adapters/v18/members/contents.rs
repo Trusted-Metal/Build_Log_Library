@@ -1,7 +1,9 @@
-//! What a finished archive of per-layer members holds, loaded once when it is opened: `build/build.json`, `build/end.json` if the build ended, and from the index every data member's
-//! place, its CRCs and its footer. **The central directory is the authority on where a member is**: an offset the index records is a hint, and the directory's is used.
+//! What an archive of per-layer members holds: `build/build.json`, `build/end.json` if the build ended, and every data member's place, its CRCs and (from the index) its footer.
+//! **The archive's own list of members is the authority on where a member is** (the central directory of a finished file, the local headers of a growing one): an offset that
+//! the index or a layer record holds is a hint, and is not used.
 //!
-//! A file without an index (a recovery that was itself interrupted) is read from its layer records instead.
+//! * A finished file is loaded at once, from its index ([`Contents::of_finished`]); one without an index (a recovery that was itself interrupted) from its layer records.
+//! * A growing file is loaded as it grows ([`Contents::started`], then [`Contents::add_record`] for every layer record and [`Contents::add_end`]); see `super::live`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -9,7 +11,7 @@ use std::sync::Arc;
 use arrow_array::{
     Array, BinaryArray, Int64Array, StringArray, UInt32Array, UInt64Array, UInt8Array,
 };
-use build_log_archive::{FileArchive, Member};
+use build_log_archive::{Member, ReadAt};
 use build_log_model::Error;
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -18,9 +20,30 @@ use super::super::layout::{self, BuildJson, ColumnCrc, EndJson, LayerRecord};
 use super::pq::{corrupt, parquet_error};
 
 /// The largest JSON member that is believed (the build level, a layer record, the end).
-const JSON_LIMIT: u64 = 64 << 20;
+pub(crate) const JSON_LIMIT: u64 = 64 << 20;
 /// The largest index that is believed.
 const INDEX_LIMIT: u64 = 1 << 32;
+
+/// The bytes of the file a build is read from: a finished archive or a growing one.
+pub(crate) type FileBytes = Arc<dyn ReadAt>;
+
+/// The members of the file, by name.
+pub(crate) type ByName<'a> = HashMap<&'a str, &'a Member>;
+
+pub(crate) fn by_name(members: &[Member]) -> ByName<'_> {
+    members.iter().map(|m| (m.name.as_str(), m)).collect()
+}
+
+/// Finds a member of the file by name.
+pub(crate) trait Find {
+    fn find(&self, name: &str) -> Option<&Member>;
+}
+
+impl Find for ByName<'_> {
+    fn find(&self, name: &str) -> Option<&Member> {
+        self.get(name).copied()
+    }
+}
 
 /// A Parquet member: where its data is, its column chunks' CRCs, and its footer if the index kept it.
 #[derive(Debug, Clone)]
@@ -49,7 +72,7 @@ pub(crate) struct ChunkPart {
 }
 
 /// What the archive holds.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Contents {
     pub build: BuildJson,
     pub end: Option<EndJson>,
@@ -61,65 +84,104 @@ pub(crate) struct Contents {
     pub by_sensor: Option<Place>,
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(
-    archive: &FileArchive,
+/// The bytes of a stored member, if they are the bytes its local header's CRC-32 says (`None` if not). `limit` bounds what is believed.
+pub(crate) fn read_checked(
+    bytes: &dyn ReadAt,
     member: &Member,
-) -> Result<T, Error> {
-    let bytes = archive.read_member(member, JSON_LIMIT)?;
-    serde_json::from_slice(&bytes)
+    limit: u64,
+) -> Result<Option<Vec<u8>>, Error> {
+    if !member.stored || member.size != member.compressed_size {
+        return Err(corrupt(format!(
+            "`{}` is not stored uncompressed",
+            member.name
+        )));
+    }
+    if member.size > limit {
+        return Err(corrupt(format!(
+            "`{}` holds {} bytes, more than the {limit} it may",
+            member.name, member.size
+        )));
+    }
+    let mut buffer = vec![0u8; member.size as usize];
+    bytes
+        .read_exact_at(member.data_offset, &mut buffer)
+        .map_err(|e| parquet_error(&format!("reading `{}`", member.name), e))?;
+    Ok((crc32fast::hash(&buffer) == member.crc32).then_some(buffer))
+}
+
+/// A JSON member, checked against its CRC-32: `Ok(None)` if its bytes are not (or not yet) the ones that were written.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
+    bytes: &dyn ReadAt,
+    member: &Member,
+) -> Result<Option<T>, Error> {
+    let Some(raw) = read_checked(bytes, member, JSON_LIMIT)? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&raw)
+        .map(Some)
         .map_err(|e| corrupt(format!("`{}` is not what it should hold: {e}", member.name)))
 }
 
+/// A JSON member of a finished file, which must match its CRC-32.
+fn read_json_finished<T: serde::de::DeserializeOwned>(
+    bytes: &dyn ReadAt,
+    member: &Member,
+) -> Result<T, Error> {
+    read_json(bytes, member)?.ok_or_else(|| {
+        corrupt(format!(
+            "`{}` does not match its CRC-32: the member is damaged",
+            member.name
+        ))
+    })
+}
+
 impl Contents {
-    /// Loads what a finished archive holds.
-    pub fn of_archive(archive: &FileArchive) -> Result<Contents, Error> {
-        let by_name: HashMap<&str, &Member> = archive
-            .members()
-            .iter()
-            .map(|m| (m.name.as_str(), m))
-            .collect();
-        let build_member = by_name
-            .get(layout::BUILD_MEMBER)
-            .ok_or_else(|| corrupt(format!("the archive has no `{}`", layout::BUILD_MEMBER)))?;
-        let build: BuildJson = read_json(archive, build_member)?;
-        let end: Option<EndJson> = match by_name.get(layout::END_MEMBER) {
-            Some(m) => Some(read_json(archive, m)?),
-            None => None,
-        };
-        let layers: BTreeSet<u32> = archive
-            .members()
-            .iter()
-            .filter_map(|m| layout::layer_of_record(&m.name))
-            .collect();
-        let index_name = archive
-            .manifest()
-            .index
-            .clone()
-            .unwrap_or_else(|| layout::INDEX_MEMBER.to_string());
-        let mut contents = Contents {
+    /// A build that has started: its build level, and nothing else yet.
+    pub fn started(build: BuildJson) -> Contents {
+        Contents {
             build,
-            end,
-            layers,
+            end: None,
+            layers: BTreeSet::new(),
             lasers: BTreeMap::new(),
             chunks: Vec::new(),
             by_sensor: None,
-        };
-        match by_name.get(index_name.as_str()) {
-            Some(index) => contents.load_index(archive, index, &by_name)?,
-            None => contents.load_records(archive, &by_name)?,
+        }
+    }
+
+    /// Loads what a finished archive holds, whose members are `members` (its central directory) and whose index is called `index_name`.
+    pub fn of_finished(
+        bytes: &dyn ReadAt,
+        members: &[Member],
+        index_name: &str,
+    ) -> Result<Contents, Error> {
+        let by_name = by_name(members);
+        let build_member = by_name
+            .get(layout::BUILD_MEMBER)
+            .ok_or_else(|| corrupt(format!("the archive has no `{}`", layout::BUILD_MEMBER)))?;
+        let mut contents = Contents::started(read_json_finished(bytes, build_member)?);
+        if let Some(m) = by_name.get(layout::END_MEMBER) {
+            contents.end = Some(read_json_finished(bytes, m)?);
+        }
+        contents.layers = members
+            .iter()
+            .filter_map(|m| layout::layer_of_record(&m.name))
+            .collect();
+        match by_name.get(index_name) {
+            Some(index) => contents.load_index(bytes, index, &by_name)?,
+            None => contents.load_records(bytes, members, &by_name)?,
         }
         Ok(contents)
     }
 
-    /// A member's place: the directory's offset and size, with the CRCs and the footer that were recorded for it.
+    /// A member's place: the archive's offset and size, with the CRCs and the footer that were recorded for it.
     fn place(
-        by_name: &HashMap<&str, &Member>,
+        by_name: &dyn Find,
         name: &str,
         crcs: Vec<ColumnCrc>,
         footer: Option<Arc<Vec<u8>>>,
     ) -> Result<Place, Error> {
         let m = by_name
-            .get(name)
+            .find(name)
             .ok_or_else(|| corrupt(format!("`{name}` is listed and is not in the archive")))?;
         Ok(Place {
             member: name.to_string(),
@@ -130,14 +192,72 @@ impl Contents {
         })
     }
 
+    /// Adds a layer and what its record lists. Every member it lists must be in `by_name`.
+    pub fn add_record(&mut self, record: LayerRecord, by_name: &dyn Find) -> Result<(), Error> {
+        self.layers.insert(record.layer);
+        for e in record.lasers {
+            let place = Self::place(by_name, &e.member, e.crcs, None)?;
+            self.lasers.insert(
+                (record.layer, e.laser),
+                LaserPart {
+                    place,
+                    rows: e.rows,
+                    start_us: e.start_laser_time,
+                    end_us: e.end_laser_time,
+                },
+            );
+        }
+        for c in record.sensor_chunks {
+            let place = Self::place(by_name, &c.member, c.crcs, None)?;
+            self.chunks.push(ChunkPart {
+                place,
+                places: c.places,
+            });
+        }
+        Ok(())
+    }
+
+    /// Adds the end of the build, and the sensor chunks that were closed after its last layer. Every member it lists must be in `by_name`.
+    pub fn add_end(&mut self, end: EndJson, by_name: &dyn Find) -> Result<(), Error> {
+        self.add_end_chunks(&end, by_name)?;
+        self.end = Some(end);
+        Ok(())
+    }
+
+    fn add_end_chunks(&mut self, end: &EndJson, by_name: &dyn Find) -> Result<(), Error> {
+        for c in end.sensor_chunks.clone() {
+            let place = Self::place(by_name, &c.member, c.crcs, None)?;
+            self.chunks.push(ChunkPart {
+                place,
+                places: c.places,
+            });
+        }
+        Ok(())
+    }
+
+    /// Adds the consolidated sensor member, which a growing file has once its writer has finished it.
+    pub fn add_by_sensor(&mut self, member: &Member) {
+        self.by_sensor = Some(Place {
+            member: member.name.clone(),
+            offset: member.data_offset,
+            size: member.size,
+            crcs: Vec::new(),
+            footer: None,
+        });
+    }
     fn load_index(
         &mut self,
-        archive: &FileArchive,
+        bytes: &dyn ReadAt,
         index: &Member,
-        by_name: &HashMap<&str, &Member>,
+        by_name: &ByName<'_>,
     ) -> Result<(), Error> {
-        let bytes = archive.read_member(index, INDEX_LIMIT)?;
-        let reader = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(bytes))
+        let raw = read_checked(bytes, index, INDEX_LIMIT)?.ok_or_else(|| {
+            corrupt(format!(
+                "`{}` does not match its CRC-32: the member is damaged",
+                index.name
+            ))
+        })?;
+        let reader = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(raw))
             .and_then(|b| b.with_batch_size(1 << 16).build())
             .map_err(|e| parquet_error("reading the index", e))?;
         for batch in reader {
@@ -205,51 +325,22 @@ impl Contents {
 
     fn load_records(
         &mut self,
-        archive: &FileArchive,
-        by_name: &HashMap<&str, &Member>,
+        bytes: &dyn ReadAt,
+        members: &[Member],
+        by_name: &ByName<'_>,
     ) -> Result<(), Error> {
-        for m in archive.members() {
+        for m in members {
             if layout::layer_of_record(&m.name).is_none() {
                 continue;
             }
-            let record: LayerRecord = read_json(archive, m)?;
-            for e in record.lasers {
-                let place = Self::place(by_name, &e.member, e.crcs, None)?;
-                self.lasers.insert(
-                    (record.layer, e.laser),
-                    LaserPart {
-                        place,
-                        rows: e.rows,
-                        start_us: e.start_laser_time,
-                        end_us: e.end_laser_time,
-                    },
-                );
-            }
-            for c in record.sensor_chunks {
-                let place = Self::place(by_name, &c.member, c.crcs, None)?;
-                self.chunks.push(ChunkPart {
-                    place,
-                    places: c.places,
-                });
-            }
+            let record: LayerRecord = read_json_finished(bytes, m)?;
+            self.add_record(record, by_name)?;
         }
-        if let Some(end) = &self.end {
-            for c in end.sensor_chunks.clone() {
-                let place = Self::place(by_name, &c.member, c.crcs, None)?;
-                self.chunks.push(ChunkPart {
-                    place,
-                    places: c.places,
-                });
-            }
+        if let Some(end) = self.end.clone() {
+            self.add_end_chunks(&end, by_name)?;
         }
         if let Some(m) = by_name.get(layout::BY_SENSOR_MEMBER) {
-            self.by_sensor = Some(Place {
-                member: m.name.clone(),
-                offset: m.data_offset,
-                size: m.size,
-                crcs: Vec::new(),
-                footer: None,
-            });
+            self.add_by_sensor(m);
         }
         Ok(())
     }

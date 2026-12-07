@@ -36,6 +36,13 @@
 //! adapter from the file's own version marker, so **a consumer holds no code that depends on a version, and a new version needs no change in it**. Nothing here
 //! reaches an adapter or a group name: the adapters are not part of this crate's surface, and a guard test checks that.
 //!
+//! # Following a build while it is written
+//!
+//! A V18 build is written as a growing archive: each layer is appended whole as it ends. [`follow`] opens such a file while its writer is still appending and gives back a
+//! [`Following`], whose source is a [`LiveSource`]: a [`BuildSource`] that holds every layer complete at its last [`LiveSource::refresh`], answered exactly as [`open`] answers
+//! for the finished file. Refresh when you want to see more (a [`Refresh`] says which layers were added, and whether the build ended or the file is finished); the source's
+//! [`Revision`] changes when it grows. On Linux the file is read as it is written; on Windows it is opened in a mode that lets the writer go on.
+//!
 //! # Where a build lives
 //!
 //! A build of V17 or earlier is a bare HDF5 file (`.h5`, `.hdf5`); a build of V18 or later is an **`.lbl` archive** (see `docs/archive.md`). [`open`] takes either, tells which it is from the content, and refuses a file that is the wrong kind for its version
@@ -72,9 +79,11 @@ pub use build_log_io::container::Done;
 #[cfg(feature = "hdf5")]
 pub use build_log_io::dispatch::{Registry, VersionKey};
 #[cfg(feature = "hdf5")]
+pub use build_log_io::live::{LiveSource, Refresh};
+#[cfg(feature = "hdf5")]
 pub use open::{
-    library_versions, open, open_at, open_at_with, open_with, supported_versions, LibraryVersions,
-    Opened,
+    follow, follow_with, library_versions, open, open_at, open_at_with, open_with,
+    supported_versions, Following, LibraryVersions, Opened,
 };
 
 /// The part of the IO layer that a consumer sees: which libhdf5 is linked and whether it is new enough, and the working file that a writer of a version that lives in an archive starts with. The adapters and the dispatch core are not here:

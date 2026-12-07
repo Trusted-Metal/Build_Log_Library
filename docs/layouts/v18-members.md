@@ -219,9 +219,17 @@ that is still being written.
   (the layer record's `crcs`, as JSON), `Start_Laser_Time_Us`, `End_Laser_Time_Us`, `Source_Ts_Min`, `Source_Ts_Max`, `Layer_Id_Min`, `Layer_Id_Max`, `Sensor_Places` (a sensor chunk's `places`, as JSON; empty for other members) and `Parquet_Footer`. **proposed**
 - **Offsets are hints.** An offset in the index or a layer record is where the member was in the file that wrote it. A copy with members removed (section 11), or one whose members were appended in
   another order, has other offsets. Before using an offset the reader checks that the local header just before it names the expected member (one small read); if not, it finds the member by name in
-  the central directory, or by walking a growing file. **proposed**
+  the central directory, or by walking a growing file. **proposed** As implemented (Phases 2c and 2d), the library never uses a recorded offset: a finished file's members are placed by
+  its central directory and a growing file's by its local headers, which it reads anyway. `member_at` remains for a reader that has neither (for example one that reads a member by
+  its index entry alone).
 - **A growing file** has no central directory yet. The library walks the local headers from the start (or from the last place it knew), reads each layer record it meets, and exposes the complete
   layers; `refresh` continues from where it stopped. A live source and a finished source return the same model types, so a consumer's code does not change when the build ends.
+  **Implemented** (Phase 2d): `build_log::follow(path)` gives a `Following` whose source is a `LiveSource` (a `BuildSource` with `refresh`). A layer is **committed**, and visible, when its
+  record is whole, its bytes match the CRC-32 in its local header, it parses, and every member it lists was walked before it with the size it lists; `build/end.json` likewise. Members
+  after the last commit are walked again at the next refresh, so a header or record read while it was being written is read again and never taken for damage; if bytes stay wrong,
+  `Refresh::stalled` says where. Each refresh that commits something makes a new snapshot and bumps the source's `Revision`; a query keeps the snapshot it started with. When the walk
+  meets the central directory the file is finished: the source loads it from its index as `open` does, and follows nothing more (members appended later, such as images, need `open`).
+  A file that becomes shorter than it was (a recovery cut it) answers `FileChanged`.
 - **Filters.** A request names layers, lasers, channels and a range of samples or a time window (the library's existing `ColumnRequest` shape). Lasers and layers select members (nothing else is read);
   channels select column chunks; a sample range or time window selects pages through the offset index; statistics skip members, chunks or pages that cannot match.
 - **Column chunks are read whole and checked.** For each member it reads, the library reads every column chunk it needs in one request, checks its CRC-32 (section 6) and decodes it from memory.
@@ -234,7 +242,11 @@ that is still being written.
   is the central directory's; the offsets the index records are not used for a finished file. Metadata, samples, sensor records and errors are those of V18 as HDF5 for the same capture
   (`rust/io/tests/v18_members_read.rs` compares them). A sample range still reads and checks its whole column chunks and then slices them; reading only its pages is to come. Sensor places are found
   from `places`, then read from the consolidated member's row groups whose statistics hold the sensor and the label, or from the chunks that hold them. **implemented**
-- **Sharing.** A reader opens the file for shared read while the writer appends. The library's file guard (which today excludes writers on Windows) gains a live mode for this. Measured on Windows:
+- **Sharing.** A reader opens the file for shared read while the writer appends. The library's file guard (which excludes writers on Windows) has a live counterpart for this, `LiveFile`
+  (**implemented**): on Windows it shares read, write and delete, so the writer goes on; on **Linux**, the production platform, there are no sharing modes, and what the writer has
+  written is visible to a reader on the same machine as soon as its `write` returns, without an `fsync` (which is about power cuts, not other processes). A network file system (NFS,
+  SMB) can show a reader a length or bytes late, depending on how it is mounted: follow the file on the machine that writes it. `open` still refuses a file that is being written
+  (it has no central directory; on Windows the finished reader also keeps writers out). Measured on Windows:
   16 readers, each reading and checking every layer as its record appeared, had the layer 0.26 s (p50; 0.66 s p99) after it ended and saw its record within 25 ms; the writer kept real time (worst lag
   53 ms). **measured** (Linux: the benchmark README.)
 

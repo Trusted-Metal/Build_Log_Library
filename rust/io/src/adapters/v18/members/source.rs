@@ -1,11 +1,14 @@
-//! The source of a finished build of per-layer members: its metadata (read lazily through [`super::walk`]), its samples and its sensors' records, with **the answers and the errors
-//! of V18 as HDF5** for the same requests: a column the build does not have is `NotPresent` with the same words, a range outside a column `InvalidIndex` with its length, a time range
-//! `UnsupportedInVersion`, and every error carries the request's location.
+//! The source of a build of per-layer members, finished or growing: its metadata (read lazily through [`super::walk`]), its samples and its sensors' records, with **the answers
+//! and the errors of V18 as HDF5** for the same requests: a column the build does not have is `NotPresent` with the same words, a range outside a column `InvalidIndex` with its
+//! length, a time range `UnsupportedInVersion`, and every error carries the request's location.
+//!
+//! **Snapshots.** What the source answers comes from one [`Snapshot`]: the contents, the metadata over them and the reports, all of one moment of the file. A finished file has one;
+//! a growing one gets a new one each time [`MembersSource::refresh`] finds more (`super::live`), and a query that is running keeps the one it started with.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use arrow_array::{Array, Float32Array, Int32Array, RecordBatch, UInt8Array};
-use build_log_archive::FileArchive;
+use build_log_archive::{FileArchive, ReadAt};
 use build_log_model::{
     availability_of, validate_build, AvailabilityReport, BuildMeta, BuildOverview, BuildSource,
     ColumnData, ColumnRange, ColumnRequest, ColumnSource, Error, ErrorKind, EventColumns,
@@ -15,7 +18,8 @@ use build_log_model::{
 
 use super::super::layout;
 use super::super::KEY;
-use super::contents::{Contents, LaserPart};
+use super::contents::{Contents, FileBytes, LaserPart};
+use super::live::Follow;
 use super::read::read_columns;
 use super::walk::MembersWalk;
 use crate::toolkit::meta::Meta;
@@ -24,32 +28,54 @@ fn not_present(what: impl Into<String>) -> Error {
     Error::new(ErrorKind::NotPresent { what: what.into() })
 }
 
-/// A build of members, read from its finished archive.
-pub struct MembersSource {
-    archive: Arc<FileArchive>,
-    contents: Arc<Contents>,
+/// The bytes of a finished archive, read through its guarded file.
+struct ArchiveBytes(Arc<FileArchive>);
+
+impl ReadAt for ArchiveBytes {
+    fn len(&self) -> std::io::Result<u64> {
+        self.0.reader().len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.reader().read_at(offset, buf)
+    }
+
+    fn is_modified(&self) -> bool {
+        self.0.is_modified()
+    }
+}
+
+/// What the source answers from: one moment of the file.
+pub(super) struct Snapshot {
+    pub contents: Arc<Contents>,
     meta: Arc<Meta>,
+    pub revision: Revision,
     validation: OnceLock<Arc<ValidationReport>>,
     availability: OnceLock<Arc<AvailabilityReport>>,
 }
 
-impl MembersSource {
-    /// Opens the build in `archive`: loads its build level and its index, and reads no layer.
-    pub fn open(archive: Arc<FileArchive>) -> Result<Self, Error> {
-        let contents = Arc::new(Contents::of_archive(&archive)?);
+impl Snapshot {
+    pub fn new(contents: Contents, revision: Revision) -> Result<Arc<Snapshot>, Error> {
+        let contents = Arc::new(contents);
         let meta = Meta::lazy(Arc::new(MembersWalk::new(Arc::clone(&contents))))?;
-        Ok(MembersSource {
-            archive,
+        Ok(Arc::new(Snapshot {
             contents,
             meta,
+            revision,
             validation: OnceLock::new(),
             availability: OnceLock::new(),
-        })
+        }))
     }
 
-    /// The metadata, with what has been read of it.
-    pub fn meta(&self) -> &Arc<Meta> {
-        &self.meta
+    fn validation(&self) -> Result<Arc<ValidationReport>, Error> {
+        if let Some(report) = self.validation.get() {
+            return Ok(Arc::clone(report));
+        }
+        let build = self.meta.build()?;
+        Ok(Arc::clone(
+            self.validation
+                .get_or_init(|| Arc::new(validate_build(&build))),
+        ))
     }
 
     /// Where the column a request names is: its channel's name, and the laser's member in the layer (`None` for a laser that stored nothing there, whose channels are recorded and
@@ -90,6 +116,51 @@ impl MembersSource {
     }
 }
 
+/// A build of members, read from its finished archive, or followed while its writer appends to it.
+pub struct MembersSource {
+    pub(super) bytes: FileBytes,
+    pub(super) state: RwLock<Arc<Snapshot>>,
+    /// How a growing file is followed; `None` for a finished one, which does not change.
+    pub(super) follow: Option<Mutex<Follow>>,
+}
+
+impl MembersSource {
+    /// Opens the build in a finished `archive`: loads its build level and its index, and reads no layer.
+    pub fn open(archive: Arc<FileArchive>) -> Result<Self, Error> {
+        let index = archive
+            .manifest()
+            .index
+            .clone()
+            .unwrap_or_else(|| layout::INDEX_MEMBER.to_string());
+        let contents = Contents::of_finished(archive.reader(), archive.members(), &index)?;
+        let bytes: FileBytes = Arc::new(ArchiveBytes(archive));
+        Ok(MembersSource {
+            bytes,
+            state: RwLock::new(Snapshot::new(contents, Revision::default())?),
+            follow: None,
+        })
+    }
+
+    /// The snapshot that queries answer from now.
+    pub(super) fn state(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.state.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The metadata of the snapshot that queries answer from now.
+    pub fn meta(&self) -> Arc<Meta> {
+        Arc::clone(&self.state().meta)
+    }
+
+    /// For a followed file: `FileChanged` if it became shorter than it was, so that what was read from it may be gone.
+    pub(super) fn check_file(&self) -> Result<(), Error> {
+        if self.follow.is_some() && self.bytes.is_modified() {
+            return Err(Error::new(ErrorKind::FileChanged {
+                detail: "the file being followed became shorter than it was: it was cut or written over; follow it again".to_string(),
+            }));
+        }
+        Ok(())
+    }
+}
 /// An empty column of the type a channel is stored as.
 fn empty(name: &str) -> ColumnData {
     if name == layout::POWER {
@@ -161,14 +232,15 @@ impl ColumnSource for MembersSource {
     fn read(&self, request: &ColumnRequest, context: &ReadContext) -> Result<ColumnData, Error> {
         (|| {
             context.check_cancelled()?;
-            let (name, part) = self.locate(request)?;
+            self.check_file()?;
+            let state = self.state();
+            let (name, part) = state.locate(request)?;
             let length = part.map_or(0, |p| p.rows) as usize;
             let range = resolve(&request.range, length)?;
             let Some(part) = part else {
                 return empty(&name).with_precision(request.precision);
             };
-            let batches =
-                read_columns(&self.archive, &part.place, &[name.as_str()], None, context)?;
+            let batches = read_columns(&self.bytes, &part.place, &[name.as_str()], None, context)?;
             let whole = gather(&batches, &name)?.unwrap_or_else(|| empty(&name));
             if whole.len() != length {
                 return Err(Error::new(ErrorKind::Corrupt {
@@ -193,32 +265,36 @@ impl ColumnSource for MembersSource {
         })()
         .map_err(|error| error.at(request.location()))
     }
+
     fn read_events(
         &self,
         request: &EventRequest,
         context: &ReadContext,
     ) -> Result<EventColumns, Error> {
-        super::sensors::read_events(&self.archive, &self.contents, request, context)
-            .map_err(|error| error.at(request.location()))
+        (|| {
+            self.check_file()?;
+            let state = self.state();
+            super::sensors::read_events(&self.bytes, &state.contents, request, context)
+        })()
+        .map_err(|error| error.at(request.location()))
     }
 }
 
 impl BuildSource for MembersSource {
     fn build(&self) -> Result<Arc<BuildMeta>, Error> {
-        self.meta.build()
+        self.state().meta.build()
     }
 
     fn revision(&self) -> Result<Revision, Error> {
-        // a finished file does not grow
-        Ok(Revision::default())
+        Ok(self.state().revision)
     }
 
     fn overview(&self) -> Result<Arc<BuildOverview>, Error> {
-        Ok(self.meta.overview())
+        Ok(self.state().meta.overview())
     }
 
     fn layer_meta(&self, layer: LayerId) -> Result<Arc<LayerDetail>, Error> {
-        match self.meta.layer(layer)? {
+        match self.state().meta.layer(layer)? {
             Some(detail) => Ok(detail),
             None => Err(Error::new(ErrorKind::InvalidIndex {
                 what: "a layer that the build does not hold".to_string(),
@@ -228,7 +304,7 @@ impl BuildSource for MembersSource {
     }
 
     fn layers(&self) -> Result<Vec<LayerId>, Error> {
-        Ok(self.meta.overview().layers.clone())
+        Ok(self.state().meta.overview().layers.clone())
     }
 
     fn lasers_in_layer(&self, layer: LayerId) -> Result<Vec<LaserKey>, Error> {
@@ -241,24 +317,18 @@ impl BuildSource for MembersSource {
     }
 
     fn validate(&self) -> Result<Arc<ValidationReport>, Error> {
-        if let Some(report) = self.validation.get() {
-            return Ok(Arc::clone(report));
-        }
-        let build = self.meta.build()?;
-        Ok(Arc::clone(
-            self.validation
-                .get_or_init(|| Arc::new(validate_build(&build))),
-        ))
+        self.state().validation()
     }
 
     fn availability(&self) -> Result<Arc<AvailabilityReport>, Error> {
-        if let Some(report) = self.availability.get() {
+        let state = self.state();
+        if let Some(report) = state.availability.get() {
             return Ok(Arc::clone(report));
         }
-        let validation = self.validate()?;
-        let build = self.meta.build()?;
+        let validation = state.validation()?;
+        let build = state.meta.build()?;
         // every channel of a member is one this reader reads
-        Ok(Arc::clone(self.availability.get_or_init(|| {
+        Ok(Arc::clone(state.availability.get_or_init(|| {
             Arc::new(availability_of(&build, &validation, &|_| None))
         })))
     }

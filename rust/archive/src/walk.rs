@@ -174,6 +174,15 @@ impl Walker {
         self.next
     }
 
+    /// A walk that starts at `position`, which must be where a member's local header starts (the end of a member found before). A reader of a growing file keeps the members
+    /// it has checked and walks the rest again from there later, so a header it read while the writer was still writing it is read again.
+    pub fn at(position: u64) -> Self {
+        Walker {
+            next: position,
+            ..Walker::default()
+        }
+    }
+
     /// What the last [`Walker::advance`] found after the last whole member (`None` before the first call).
     pub fn tail(&self) -> Option<Tail> {
         self.tail

@@ -62,6 +62,7 @@ pub fn adapter_set() -> AdapterSet {
         )
         .reader(reader)
         .archive_reader(members_reader)
+        .live_reader(members_follower)
         .without_writer("the V18 writer arrives with IP-08")
         .without_patcher("the V18 patcher arrives with IP-11")
         .build()
@@ -79,4 +80,11 @@ fn members_reader(
     archive: std::sync::Arc<crate::container::FileArchive>,
 ) -> Result<Box<dyn BuildSource>, Error> {
     Ok(Box::new(members::MembersSource::open(archive)?))
+}
+
+/// The follower of a growing archive of per-layer members: it reads the build level and every complete layer's record, and then what each refresh finds.
+fn members_follower(
+    file: std::sync::Arc<build_log_archive::LiveFile>,
+) -> Result<Box<dyn crate::live::LiveSource>, Error> {
+    Ok(Box::new(members::MembersSource::follow(file)?))
 }

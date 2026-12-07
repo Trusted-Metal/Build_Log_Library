@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use arrow_array::{Array, StringArray, UInt32Array, UInt64Array};
-use build_log_archive::FileArchive;
+use build_log_archive::ReadAt;
 use build_log_model::{
     ColumnRange, Error, ErrorKind, EventColumns, EventKind, EventPlace, EventRequest, ReadContext,
     Shared, TimeValue,
@@ -19,7 +19,7 @@ use parquet::file::metadata::ParquetMetaDataReader;
 use parquet::file::statistics::Statistics;
 
 use super::super::layout;
-use super::contents::{Contents, Place};
+use super::contents::{Contents, FileBytes, Place};
 use super::pq::{corrupt, parquet_error, read_footer};
 use super::read::read_columns;
 
@@ -94,14 +94,14 @@ const COLUMNS: [&str; 4] = [
 
 /// The row groups of the consolidated member that can hold records of `name` with the label `label`, by their statistics.
 fn groups_of(
-    archive: &FileArchive,
+    bytes: &dyn ReadAt,
     place: &Place,
     name: &str,
     label: u32,
 ) -> Result<Vec<usize>, Error> {
     let footer = match &place.footer {
         Some(f) => Arc::clone(f),
-        None => Arc::new(read_footer(archive.reader(), place.offset, place.size)?),
+        None => Arc::new(read_footer(bytes, place.offset, place.size)?),
     };
     let meta = ParquetMetaDataReader::decode_metadata(&footer)
         .map_err(|e| parquet_error("reading the consolidated sensor member", e))?;
@@ -144,7 +144,7 @@ fn groups_of(
 
 /// Reads the columns of the place `request` names.
 pub(crate) fn read_events(
-    archive: &Arc<FileArchive>,
+    bytes: &FileBytes,
     contents: &Contents,
     request: &EventRequest,
     context: &ReadContext,
@@ -182,14 +182,14 @@ pub(crate) fn read_events(
     let mut found = Vec::new();
     match &contents.by_sensor {
         Some(place) => {
-            let groups = groups_of(archive, place, name, label)?;
-            let batches = read_columns(archive, place, &COLUMNS, Some(groups), context)?;
+            let groups = groups_of(bytes.as_ref(), place, name, label)?;
+            let batches = read_columns(bytes, place, &COLUMNS, Some(groups), context)?;
             collect(&batches, name, label, 0, &mut found)?;
         }
         None => {
             for k in holding {
                 let batches =
-                    read_columns(archive, &contents.chunks[k].place, &COLUMNS, None, context)?;
+                    read_columns(bytes, &contents.chunks[k].place, &COLUMNS, None, context)?;
                 collect(&batches, name, label, k, &mut found)?;
             }
             found.sort_by_key(|f| (f.ts, f.order));

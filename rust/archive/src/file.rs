@@ -18,10 +18,13 @@
 //!   fails instead of changing the file. Replacing a file by renaming a new one over it is how a new version is published; the open handle keeps reading the old file.
 //! * **Every system:** [`GuardedFile::check`] compares the open handle with the path and with what it was when opened, and says `Unchanged`, `Superseded` (the path now names another file: the open handle is still consistent), `Removed`, or `Modified`
 //!   (the bytes under the handle changed: whatever was read from it is unreliable). The check is cheap: two `stat`-like calls.
+//! * **A file still being written** is not opened so: [`LiveFile`] follows a growing archive while its writer appends, lets the writer in on Windows, and counts only a file that
+//!   became shorter as modified.
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use build_log_model::Error;
@@ -96,16 +99,100 @@ impl GuardedFile {
 
     /// Compares the open file with what it was and with the path.
     pub fn check(&self) -> FileState {
-        if self.is_modified() {
-            return FileState::Modified;
+        state_of(self.is_modified(), &self.path, &self.identity)
+    }
+}
+
+/// What is true of an open file: modified, or else what its path names now.
+fn state_of(modified: bool, path: &Path, identity: &same_file::Handle) -> FileState {
+    if modified {
+        return FileState::Modified;
+    }
+    match same_file::Handle::from_path(path) {
+        Ok(now) if now == *identity => FileState::Unchanged,
+        Ok(_) => FileState::Superseded,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => FileState::Removed,
+        // the path cannot be looked at (permissions, a share): it is not the file that was opened, as far as anyone can tell
+        Err(_) => FileState::Superseded,
+    }
+}
+
+/// A file that a writer is still appending to (a growing archive, container version 2), opened to **follow** it: its length is the file's length now, at every call, so a
+/// [`Walker`](crate::Walker) that advances again finds what was appended since.
+///
+/// * **Windows:** opened with a sharing mode that **allows the writer** (and readers and deleters), unlike [`GuardedFile`]; the writer's own sharing mode lets readers in and keeps
+///   other writers out. A file being written can therefore be followed but not opened with [`FileArchive::open_path`] until it is finished.
+/// * **Linux and other Unix systems:** there are no sharing modes. What the writer has written is visible to a reader on the same machine as soon as the writer's `write` returns,
+///   without an `fsync` (which is about surviving a power cut, not about other processes). A file on a network file system (NFS, SMB) may show a reader a length or bytes some
+///   time after they were written, depending on how it is mounted; follow a file on the machine that writes it.
+/// * **Every system:** a file that grows is not modified. A file that becomes **shorter** than it was (a recovery cut it, or another file was written over it) is: whatever was read
+///   from it may be gone, and [`LiveFile::check`] says `Modified`.
+#[derive(Debug)]
+pub struct LiveFile {
+    file: File,
+    path: PathBuf,
+    identity: same_file::Handle,
+    longest: AtomicU64,
+}
+
+impl LiveFile {
+    /// Opens `path` to follow it while a writer appends to it.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let what = format!("opening `{}` to follow it", path.display());
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: the writer that has the file keeps writing
+            options.share_mode(0x1 | 0x2 | 0x4);
         }
-        match same_file::Handle::from_path(&self.path) {
-            Ok(now) if now == self.identity => FileState::Unchanged,
-            Ok(_) => FileState::Superseded,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => FileState::Removed,
-            // the path cannot be looked at (permissions, a share): it is not the file that was opened, as far as anyone can tell
-            Err(_) => FileState::Superseded,
+        let file = options.open(path).map_err(|e| io_error(&what, &e))?;
+        let len = file.metadata().map_err(|e| io_error(&what, &e))?.len();
+        let identity =
+            same_file::Handle::from_file(file.try_clone().map_err(|e| io_error(&what, &e))?)
+                .map_err(|e| io_error(&what, &e))?;
+        Ok(LiveFile {
+            file,
+            path: path.to_path_buf(),
+            identity,
+            longest: AtomicU64::new(len),
+        })
+    }
+
+    /// The path it was opened by.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether the file is shorter than it has been seen to be: what was read from it may no longer be there.
+    pub fn is_modified(&self) -> bool {
+        match self.file.metadata() {
+            Ok(m) => m.len() < self.longest.load(Ordering::Acquire),
+            Err(_) => true,
         }
+    }
+
+    /// Compares the open file with what it was and with the path: `Modified` if it became shorter; otherwise whether the path still names it.
+    pub fn check(&self) -> FileState {
+        state_of(self.is_modified(), &self.path, &self.identity)
+    }
+}
+
+impl ReadAt for LiveFile {
+    fn len(&self) -> io::Result<u64> {
+        let len = self.file.metadata()?.len();
+        self.longest.fetch_max(len, Ordering::AcqRel);
+        Ok(len)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read_at(offset, buf)
+    }
+
+    fn is_modified(&self) -> bool {
+        LiveFile::is_modified(self)
     }
 }
 

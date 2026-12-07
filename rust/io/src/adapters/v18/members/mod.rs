@@ -18,6 +18,7 @@ mod contents;
 mod finish;
 mod index;
 mod laser;
+mod live;
 mod pq;
 mod read;
 mod sensors;

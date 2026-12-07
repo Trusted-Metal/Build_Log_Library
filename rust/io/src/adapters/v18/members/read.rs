@@ -5,7 +5,7 @@ use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use build_log_archive::{FileArchive, ReadAt};
+use build_log_archive::ReadAt;
 use build_log_model::{Error, ReadContext};
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::{
@@ -15,13 +15,13 @@ use parquet::arrow::ProjectionMask;
 use parquet::file::metadata::ParquetMetaDataReader;
 use parquet::file::reader::{ChunkReader, Length};
 
-use super::contents::Place;
+use super::contents::{FileBytes, Place};
 use super::pq::{corrupt, parquet_error, read_footer};
 
 /// A member's bytes: the column chunks that were read and checked, in memory; anything else (a page header the reader asks for outside them) from the file.
 #[derive(Clone)]
 struct Fetched {
-    archive: Arc<FileArchive>,
+    bytes: FileBytes,
     offset: u64,
     size: u64,
     parts: Arc<Vec<(u64, Bytes)>>,
@@ -30,8 +30,7 @@ struct Fetched {
 impl Fetched {
     fn read_file(&self, start: u64, len: usize) -> parquet::errors::Result<Bytes> {
         let mut buffer = vec![0u8; len];
-        self.archive
-            .reader()
+        self.bytes
             .read_exact_at(self.offset + start, &mut buffer)
             .map_err(|e| parquet::errors::ParquetError::External(Box::new(e)))?;
         Ok(Bytes::from(buffer))
@@ -68,10 +67,10 @@ impl ChunkReader for Fetched {
 }
 
 /// The metadata of a member: from the footer the index kept, or read from the member.
-fn metadata(archive: &FileArchive, place: &Place) -> Result<ArrowReaderMetadata, Error> {
+fn metadata(bytes: &dyn ReadAt, place: &Place) -> Result<ArrowReaderMetadata, Error> {
     let footer = match &place.footer {
         Some(f) => Arc::clone(f),
-        None => Arc::new(read_footer(archive.reader(), place.offset, place.size)?),
+        None => Arc::new(read_footer(bytes, place.offset, place.size)?),
     };
     let decoded = ParquetMetaDataReader::decode_metadata(&footer)
         .map_err(|e| parquet_error(&format!("reading the footer of `{}`", place.member), e))?;
@@ -82,14 +81,14 @@ fn metadata(archive: &FileArchive, place: &Place) -> Result<ArrowReaderMetadata,
 /// Reads the column chunks of `columns` (by name) in the row groups `groups` (all of them if `None`), each whole and checked against its recorded CRC-32 (a member whose CRCs were not
 /// recorded is read unchecked), and returns the decoded batches, which hold those columns in the order of the member's schema.
 pub(crate) fn read_columns(
-    archive: &Arc<FileArchive>,
+    bytes: &FileBytes,
     place: &Place,
     columns: &[&str],
     groups: Option<Vec<usize>>,
     context: &ReadContext,
 ) -> Result<Vec<RecordBatch>, Error> {
     context.check_cancelled()?;
-    let meta = metadata(archive, place)?;
+    let meta = metadata(bytes.as_ref(), place)?;
     let schema = meta.metadata().file_metadata().schema_descr_ptr();
     let mut wanted = Vec::new();
     for name in columns {
@@ -105,13 +104,12 @@ pub(crate) fn read_columns(
         let group = meta.metadata().row_group(g);
         for &c in &wanted {
             let (start, len) = group.column(c).byte_range();
-            let mut bytes = vec![0u8; len as usize];
-            archive
-                .reader()
-                .read_exact_at(place.offset + start, &mut bytes)
+            let mut chunk = vec![0u8; len as usize];
+            bytes
+                .read_exact_at(place.offset + start, &mut chunk)
                 .map_err(|e| parquet_error(&format!("reading `{}`", place.member), e))?;
             if let Some(recorded) = place.crcs.iter().find(|c| c.start == start) {
-                if recorded.len != len || crc32fast::hash(&bytes) != recorded.crc {
+                if recorded.len != len || crc32fast::hash(&chunk) != recorded.crc {
                     return Err(corrupt(format!(
                         "the column `{}` of `{}` does not match its CRC-32: the member is damaged",
                         recorded.column, place.member
@@ -123,12 +121,12 @@ pub(crate) fn read_columns(
                     place.member
                 )));
             }
-            parts.push((start, Bytes::from(bytes)));
+            parts.push((start, Bytes::from(chunk)));
         }
     }
     context.check_cancelled()?;
     let fetched = Fetched {
-        archive: Arc::clone(archive),
+        bytes: Arc::clone(bytes),
         offset: place.offset,
         size: place.size,
         parts: Arc::new(parts),
