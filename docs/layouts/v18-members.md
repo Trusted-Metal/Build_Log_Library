@@ -58,6 +58,7 @@ build.lbl
 ├── build/build.json                                 the build's identity and its lasers (section 3)
 ├── build/lasers/laser_<N>/corrections/...           what each laser was calibrated with (section 3)
 │
+├── build/attachments/batch_000001.json              the attachment record of the start: the machine configuration, other start members and corrections (section 6)
 ├── build/lasers/laser_1/layer_00001.parquet         ┐
 ├── build/lasers/laser_2/layer_00001.parquet         │ layer 1: one member per laser that stored samples (section 4)
 ├── build/sensors/chunk_000001.parquet               │ sensor records that arrived during layer 1 (section 5)
@@ -68,13 +69,16 @@ build.lbl
 ├── build/end.json                                   how the build ended (section 7); first of the end, so a recovery can tell the build ended
 ├── build/sensors/by_sensor.parquet                  every sensor record again, by sensor then time, written at the end (or recovery) from the chunks (section 5)
 ├── build/index.parquet                              every data member, its place, hashes, digests and statistics (section 8)
-├── images/<camera>/layer_<NNNNN>/<phase>.png        as before; may arrive at any time, including after the end (F4)
+├── images/<camera>/layer_<NNNNN>/<phase>.png        as before; appended whenever it arrives, between the members above, each batch followed by its
+├── build/attachments/batch_<NNNNNN>.json            attachment record (section 6); or after the end (F4)
 ├── logs/...                                         as before
 └── lbl-manifest.json                                the done state (F41), last; then the central directory and end records
 ```
 
 - Layer and chunk numbers in names are zero-padded (five digits for layers, as images already are; six for chunks), so a listing sorts in order. A layer number above 99,999 is written with more digits.
 - **Alignment padding is not needed** (no member is opened by a stock HDF5 library at a fixed offset) and is not written. **proposed**
+- **During the build** images and logs are appended as they arrive (`BuildWriter::attach`), a layer open or not, each batch whole and then its attachment record. They sit between the
+  build's members; that changes nothing for a reader (it reads only their local headers) or for a copy without images (section 11 copies members either way). **implemented** (Phase 2g)
 - After the end, images and logs are added with the existing `append_members` (F41): new members, a new manifest and a new central directory after the end of the file, nothing moved.
 
 ---
@@ -176,8 +180,7 @@ that is still being written.
   ],
   "sensor_chunks": [ { "member": "build/sensors/chunk_000431.parquet", "offset": 9921133, "size": 18321, "sha256": "…", "crcs": [ … ],
                        "rows": 1204, "leaf": "…", "source_ts": [ … ], "layer_id": [124, 125],
-                       "places": { "Chamber_Oxygen": { "124": 3, "125": 412 }, "Gas_Flow": { "125": 418 } } } ],
-  "attachments": [ ]
+                       "places": { "Chamber_Oxygen": { "124": 3, "125": 412 }, "Gas_Flow": { "125": 418 } } } ]
 }
 ```
 
@@ -189,13 +192,17 @@ that is still being written.
 - `leaves` are the content digest's leaves (section 9) for that member, by channel, computed by the writer as the samples left its hold-back (so a trim is never in them); a
   chunk's `leaf` is the set digest of its records. **implemented** (Phase 2e)
 - `on_rows` and `bbox` are a summary for filtering whole layers without opening them (which layers a laser fired in, which layers touch a region). **proposed**
-- `attachments` lists members of other kinds that were completed in the same interval (a log segment, later images), with their hashes.
+- **Attachment records** (`build/attachments/batch_<NNNNNN>.json`) do for attachments what a layer record does for a layer: written after every member of a batch, each listed as
+  `{ "member", "offset", "size", "sha256" }` with the batch number and `attached_utc`, they make the batch complete. A follower sees a batch when its record is whole (section 8), a
+  recovery keeps it (section 10), and the digest covers it (section 9). Batch 1 lists the start's attachments. A name under `build/`, the archive's own, or one the file holds already
+  is refused, and a refused batch appends nothing. The index has a row of `Member_Kind` 3 for every attachment a record lists. **implemented** (Phase 2g)
 
 ---
 
 ## 7. The life of a file
 
-1. **Start.** The writer creates the file exclusively, writes `mimetype`, `lbl-header.json`, the machine configuration, `build/build.json` and the corrections, and flushes.
+1. **Start.** The writer creates the file exclusively, writes `mimetype`, `lbl-header.json`, the machine configuration, the corrections, `build/build.json` and the attachment record
+   of the start, and flushes.
 2. **Each layer.** Each laser's samples are written into its open Parquet member chunk by chunk as they arrive (in memory, compressed); sensor records are buffered for the current chunk. When the layer
    ends, the writer closes and appends each laser's member, closes and appends the sensor chunk, appends the layer record, and **flushes with an `fsync`**. Measured: the fsync costs 1.5 to 3 ms (p50)
    and at most 13 ms a layer, about 5% of the writer's 36× headroom; it is what makes a layer survive a power cut (a process kill loses nothing the operating system was handed). **measured**
@@ -217,7 +224,7 @@ that is still being written.
   the members and the central directory; it gathers them into one read. Measured at 3,000 layers: 37 MB (0.45% of the file, about 3 KB a member, of which the footers are about 30 MB); a finished file
   opens in 70 to 120 ms (Windows) or 22 to 25 ms (Linux); footers are decoded on a member's first use, not at open. Without it, sensor queries cannot skip chunks (2.7 s against 0.2 to 1 ms for a 1 s
   window). It is derived, so the deep pass checks it against the layer records and the members (section 9); if they disagree, the file is damaged and the members are the truth. Its columns are
-  `Member_Kind` (0 laser member, 1 sensor chunk, 2 consolidated), `Layer_Number`, `Laser_Number`, `Chunk_Number`, `Member_Name`, `Data_Offset`, `Data_Size`, `Row_Count`, `SHA256`, `Column_CRC32`
+  `Member_Kind` (0 laser member, 1 sensor chunk, 2 consolidated, 3 attachment), `Layer_Number`, `Laser_Number`, `Chunk_Number`, `Member_Name`, `Data_Offset`, `Data_Size`, `Row_Count`, `SHA256`, `Column_CRC32`
   (the layer record's `crcs`, as JSON), `Start_Laser_Time_Us`, `End_Laser_Time_Us`, `Source_Ts_Min`, `Source_Ts_Max`, `Layer_Id_Min`, `Layer_Id_Max`, `Sensor_Places` (a sensor chunk's `places`, as JSON; empty for other members), `Content_Leaves` (the record's `leaves` or `leaf`, as JSON;
   empty for the consolidated member) and `Parquet_Footer`. **proposed**
 - **Offsets are hints.** An offset in the index or a layer record is where the member was in the file that wrote it. A copy with members removed (section 11), or one whose members were appended in
@@ -233,6 +240,8 @@ that is still being written.
   `Refresh::stalled` says where. Each refresh that commits something makes a new snapshot and bumps the source's `Revision`; a query keeps the snapshot it started with. When the walk
   meets the central directory the file is finished: the source loads it from its index as `open` does, and follows nothing more (members appended later, such as images, need `open`).
   A file that becomes shorter than it was (a recovery cut it) answers `FileChanged`.
+  **Attachments** (Phase 2g): an attachment record is a commit point too, checked the same way; `Refresh::attachments_added` names the batch's members, `LiveSource::attachments` lists
+  every visible attachment with its size and SHA-256, and `LiveSource::read_attachment` reads one and checks it against its SHA-256 (`Corrupt` if it differs).
 - **Filters.** A request names layers, lasers, channels and a range of samples or a time window (the library's existing `ColumnRequest` shape). Lasers and layers select members (nothing else is read);
   channels select column chunks; a sample range or time window selects pages through the offset index; statistics skip members, chunks or pages that cannot match.
 - **Column chunks are read whole and checked.** For each member it reads, the library reads every column chunk it needs in one request, checks its CRC-32 (section 6) and decodes it from memory.
@@ -274,7 +283,7 @@ Three checks, all computed by the writer as it writes and recorded in the file:
   | `samples/<layer>/<laser>/<channel>` | SHA-256 of the channel's kept values as little-endian bytes, in sample order; `<channel>` is the V18 name (`Actual_X`, `Power`, `State`, ...). A laser that kept no sample has no member and no leaf. |
   | `sensors/<chunk>` | the set digest of the chunk's records, each `str Sensor_Name \| str Value \| i64 Source_Ts \| u32 Layer_Id` (the record as stored). |
   | `meta` | the contract's encoding of: each laser's stored channels (positions `I32`, `Power` `F32`, `State` `U8`; captured bits 0, which the file does not record), every value of `build/build.json` **as written**, flattened to `path = text` (objects by key, arrays by position, joined by `/`; whole numbers in decimal, other numbers as Rust's `{}` prints a double, flags `True`/`False`, null empty), and `Build_ID`. |
-  | `attachments/<member>` | SHA-256 of the member's bytes: the machine configuration, the other members of the start, the lasers' correction files. |
+  | `attachments/<member>` | SHA-256 of the member's bytes: the machine configuration, the other members of the start, the lasers' correction files, and every attachment an attachment record lists before the end. |
 
   The root is the contract's `combine("root", …)` of all of them; a layer's digest (`LayerCheck::digest`) is `combine("layer", …)` of its samples' leaves and the leaves of the chunks
   its record lists.
@@ -295,8 +304,9 @@ Three checks, all computed by the writer as it writes and recorded in the file:
 ## 10. Crash and recovery
 
 - A file with no end records was **interrupted or is still being written**; the library does not distinguish them (as before).
-- **Recovery** (`recover`, by the writer when it restarts, or by a tool): walk the members; keep everything up to the **last complete layer record** (or, before the first layer, the members of
-  the start); cut what follows (a member of the layer in progress, or a torn member); then write the consolidated sensor member (section 5), `index.parquet`, a manifest (not final) and the
+- **Recovery** (`recover`, by the writer when it restarts, or by a tool): walk the members; keep everything up to the **last complete layer record or attachment record** (or, before the
+  first layer, the members of the start), so no image whose record was written is lost; a sensor chunk of the layer in progress that lies before a kept attachment record stays in the
+  file and no record lists it (its records were part of the layer that is lost); cut what follows (a member of the layer in progress, or a torn member); then write the consolidated sensor member (section 5), `index.parquet`, a manifest (not final) and the
   central directory, with **no `end.json`**, so the file reads as a build that did not end. **If a whole `end.json` follows the last layer record**, the finish was interrupted after it: recovery keeps
   it and the chunks before it, and writes the rest again, so the build still reads as ended. What a crash loses is at most
   the layer in progress and its sensor records. **measured**: 30 random kills of the writer (0.1 to 14.6 s in, 2 to 248 layers) each recovered exactly the layers whose record had been flushed, and

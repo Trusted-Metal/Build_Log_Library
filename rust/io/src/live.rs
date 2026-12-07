@@ -14,6 +14,8 @@ pub struct Refresh {
     pub revision: Revision,
     /// The layers that became visible, in order.
     pub layers_added: Vec<LayerId>,
+    /// The attachments (images, logs) that became visible, in the order they were written.
+    pub attachments_added: Vec<String>,
     /// Whether the build has ended (its writer wrote the end): no layer is added after this.
     pub ended: bool,
     /// Whether the writer has finished the file (its central directory is written): nothing more is followed. The file can now also be opened with `open`, which sees members
@@ -22,6 +24,24 @@ pub struct Refresh {
     /// Why the walk stopped before the end of what the file holds, if it did: bytes that are not (yet) what they should be. A file being written can show this for a moment
     /// (on Windows a reader can see the length of a write before its bytes); if it lasts while the file grows, the file is damaged there.
     pub stalled: Option<String>,
+}
+
+/// An attachment of a build (an image, a log, the machine configuration): a member of the file that is not the build's data, listed with its SHA-256 when it was written.
+// constructed-by: library
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Attachment {
+    pub name: String,
+    pub size: u64,
+    /// The SHA-256 of its bytes that the writer recorded, in hex.
+    pub sha256: String,
+}
+
+fn unsupported(feature: &str) -> Error {
+    Error::new(ErrorKind::UnsupportedInVersion {
+        version: "this version".to_string(),
+        feature: feature.to_string(),
+    })
 }
 
 /// A build that grows: a [`BuildSource`] that can be refreshed.
@@ -33,9 +53,18 @@ pub trait LiveSource: BuildSource {
     /// layer record declares (what the central service confirms as each layer arrives). It reads the whole layer. A version that cannot answers `UnsupportedInVersion`.
     fn verify_layer(&self, layer: LayerId) -> Result<LayerCheck, Error> {
         let _ = layer;
-        Err(Error::new(ErrorKind::UnsupportedInVersion {
-            version: "this version".to_string(),
-            feature: "checking a layer's content".to_string(),
-        }))
+        Err(unsupported("checking a layer's content"))
+    }
+
+    /// The attachments visible as of the last refresh, by name. A version that has none answers `UnsupportedInVersion`.
+    fn attachments(&self) -> Result<Vec<Attachment>, Error> {
+        Err(unsupported("attachments"))
+    }
+
+    /// The bytes of a visible attachment, checked against the SHA-256 that was recorded for it (`Corrupt` if they differ). `NotPresent` for a name that is not a visible
+    /// attachment.
+    fn read_attachment(&self, name: &str) -> Result<Vec<u8>, Error> {
+        let _ = name;
+        Err(unsupported("attachments"))
     }
 }

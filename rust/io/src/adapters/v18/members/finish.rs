@@ -9,7 +9,7 @@ use std::path::Path;
 use build_log_archive::{GrowingArchive, Manifest};
 use build_log_model::Error;
 
-use super::super::layout::{self, ChunkEntry, EndJson, LayerRecord};
+use super::super::layout::{self, AttachmentEntry, ChunkEntry, EndJson, LayerRecord};
 use super::chunk::{consolidate, remove_temps, temp_paths};
 use super::index::{self, IndexRow};
 use super::pq::{describe_file, parquet_error, read_footer};
@@ -28,6 +28,8 @@ pub(crate) enum End {
 /// What the ending writes, and how.
 pub(crate) struct Ending<'a> {
     pub records: &'a [LayerRecord],
+    /// Every attachment that an attachment record lists.
+    pub attachments: &'a [AttachmentEntry],
     pub end: End,
     pub manifest: Manifest,
     pub options: &'a Options,
@@ -76,6 +78,7 @@ pub(crate) fn finish(mut archive: GrowingArchive, ending: Ending<'_>) -> Result<
     if !chunks.is_empty() {
         rows.push(by_sensor(&mut archive, &reader, &path, &chunks, &ending)?);
     }
+    rows.extend(ending.attachments.iter().map(IndexRow::attachment));
     let index = index::write(&rows, ending.options.zstd_level)?;
     archive.append(layout::INDEX_MEMBER, &index)?;
     let mut manifest = ending.manifest;

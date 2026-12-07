@@ -51,7 +51,8 @@ use super::input::{
     Attr, BuildInfo, Calibration, LaserBlock, LaserWindow, PositionChannels, SensorRecord,
 };
 use super::layout::{
-    self, BuildJson, ChunkEntry, EndJson, JsonAttr, LaserEntry, LaserJson, LayerRecord, SensorJson,
+    self, AttachmentEntry, AttachmentRecord, BuildJson, ChunkEntry, EndJson, JsonAttr, LaserEntry,
+    LaserJson, LayerRecord, SensorJson,
 };
 use chunk::ChunkBuffer;
 use finish::{End, Ending};
@@ -192,11 +193,53 @@ fn writer_name() -> String {
     format!("build-log-io {}", env!("CARGO_PKG_VERSION"))
 }
 
-fn append_source(archive: &mut GrowingArchive, member: &SealMember) -> Result<(), Error> {
+fn append_source(
+    archive: &mut GrowingArchive,
+    member: &SealMember,
+) -> Result<build_log_archive::Member, Error> {
     match &member.source {
-        MemberSource::Bytes(bytes) => archive.append(&member.name, bytes).map(|_| ()),
-        MemberSource::File(path) => archive.append_file(&member.name, path).map(|_| ()),
+        MemberSource::Bytes(bytes) => archive.append(&member.name, bytes),
+        MemberSource::File(path) => archive.append_file(&member.name, path),
     }
+}
+
+/// The entry of an attachment record for a member just appended.
+fn attachment_entry(m: &build_log_archive::Member, sha256: String) -> AttachmentEntry {
+    AttachmentEntry {
+        member: m.name.clone(),
+        offset: m.data_offset,
+        size: m.size,
+        sha256,
+    }
+}
+
+/// Whether `name` can be an attachment's: a member's name (text, no leading `/`, no `\`, no `..`, no trailing `/`) that is neither the archive's own nor the build's.
+fn check_attachment_name(name: &str) -> Result<(), Error> {
+    let bad = name.is_empty()
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains('\\')
+        || name
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..");
+    if bad {
+        return Err(invalid(format!(
+            "`{name}` is not a member's name: it needs text, with no leading or trailing `/`, no `\\` and no `.` or `..`"
+        )));
+    }
+    if layout::is_build_member(name)
+        || [
+            build_log_archive::MIMETYPE_MEMBER,
+            build_log_archive::HEADER_MEMBER,
+            build_log_archive::MANIFEST_MEMBER,
+        ]
+        .contains(&name)
+    {
+        return Err(invalid(format!(
+            "`{name}` is a name the archive or the build keeps for itself"
+        )));
+    }
+    Ok(())
 }
 
 /// The content digest's leaf of an attachment: the SHA-256 of its bytes, in hex.
@@ -238,6 +281,9 @@ pub struct BuildWriter {
     /// The content digest's leaf of the build's description, and of each attachment by name (hex).
     meta_leaf: crate::digest::Leaf,
     attachment_leaves: std::collections::BTreeMap<String, String>,
+    /// Every attachment that a record lists, in order, and how many records there are.
+    attachment_entries: Vec<AttachmentEntry>,
+    batches: u32,
     lasers: Vec<LaserSlot>,
     open_layer: Option<u32>,
     records: Vec<LayerRecord>,
@@ -289,9 +335,12 @@ impl BuildWriter {
         }
         let mut archive = GrowingArchive::create(path, &header)?;
         let mut attachment_leaves = std::collections::BTreeMap::new();
+        let mut start_entries = Vec::new();
         for m in start.machine_config.iter().chain(&start.members) {
-            attachment_leaves.insert(m.name.clone(), source_sha256(m)?);
-            append_source(&mut archive, m)?;
+            let sha = source_sha256(m)?;
+            let appended = append_source(&mut archive, m)?;
+            attachment_leaves.insert(m.name.clone(), sha.clone());
+            start_entries.push(attachment_entry(&appended, sha));
         }
         let mut lasers_json = Vec::new();
         for laser in &info.lasers {
@@ -305,16 +354,18 @@ impl BuildWriter {
                         ));
                     }
                     let file_member = layout::correction_file_member(laser.number);
-                    archive.append(&file_member, &c.file)?;
+                    let appended = archive.append(&file_member, &c.file)?;
                     attachment_leaves.insert(file_member.clone(), sha256_hex(&c.file));
+                    start_entries.push(attachment_entry(&appended, sha256_hex(&c.file)));
                     let inverse = if c.inverse.is_empty() {
                         None
                     } else {
                         let member = layout::inverse_correction_member(laser.number);
                         let bytes: Vec<u8> =
                             c.inverse.iter().flat_map(|v| v.to_le_bytes()).collect();
-                        archive.append(&member, &bytes)?;
+                        let appended = archive.append(&member, &bytes)?;
                         attachment_leaves.insert(member.clone(), sha256_hex(&bytes));
+                        start_entries.push(attachment_entry(&appended, sha256_hex(&bytes)));
                         Some(layout::InverseJson {
                             member,
                             shape: c.inverse_shape,
@@ -372,6 +423,18 @@ impl BuildWriter {
         let build_bytes = serde_json::to_vec_pretty(&build).expect("build.json always serializes");
         let meta_leaf = crate::digest::meta_leaf(&leaves::meta_of(&build_bytes)?);
         archive.append(layout::BUILD_MEMBER, &build_bytes)?;
+        let batches = u32::from(!start_entries.is_empty());
+        if batches == 1 {
+            let record = AttachmentRecord {
+                batch: 1,
+                attached_utc: now_us(),
+                members: start_entries.clone(),
+            };
+            archive.append(
+                &layout::attachment_record_member(1),
+                &serde_json::to_vec(&record).expect("an attachment record always serializes"),
+            )?;
+        }
         archive.sync()?;
         Ok(BuildWriter {
             archive,
@@ -381,6 +444,8 @@ impl BuildWriter {
             attachments: start.members.iter().map(|m| m.name.clone()).collect(),
             meta_leaf,
             attachment_leaves,
+            attachment_entries: start_entries,
+            batches,
             lasers: info
                 .lasers
                 .iter()
@@ -665,6 +730,54 @@ impl BuildWriter {
         Ok(())
     }
 
+    // ---------------------------------------------------------------- attachments
+
+    /// Appends `members` (images, logs: anything that is not the build's data) whole, at any moment before the end, a layer open or not, then the attachment record that lists
+    /// them with their SHA-256; from then a reader sees them, and a recovery keeps them. A member is never replaced: a name the archive holds, a name of the build's (under
+    /// `build/`) or the archive's own, or the same name twice, is refused, and then nothing is appended. A file is read twice: once to hash it, once to copy it in.
+    pub fn attach(&mut self, members: &[SealMember]) -> Result<(), Error> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for m in members {
+            check_attachment_name(&m.name)?;
+            if self.attachment_leaves.contains_key(&m.name) || !names.insert(m.name.as_str()) {
+                return Err(invalid(format!(
+                    "the archive already holds `{}`: a member is never replaced",
+                    m.name
+                )));
+            }
+        }
+        let mut entries = Vec::new();
+        for m in members {
+            let sha = source_sha256(m)?;
+            let appended = append_source(&mut self.archive, m)?;
+            entries.push(attachment_entry(&appended, sha));
+        }
+        let batch = self.batches + 1;
+        let record = AttachmentRecord {
+            batch,
+            attached_utc: now_us(),
+            members: entries.clone(),
+        };
+        self.archive.append(
+            &layout::attachment_record_member(batch),
+            &serde_json::to_vec(&record).expect("an attachment record always serializes"),
+        )?;
+        self.batches = batch;
+        for e in entries {
+            self.attachment_leaves
+                .insert(e.member.clone(), e.sha256.clone());
+            self.attachments.push(e.member.clone());
+            self.attachment_entries.push(e);
+        }
+        if self.options.sync_each_layer {
+            self.archive.sync()?;
+        }
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- the rest
 
     /// Syncs what was appended (an fsync). Every layer end does so already unless [`Options::sync_each_layer`] is off.
@@ -707,6 +820,7 @@ impl BuildWriter {
             self.archive,
             Ending {
                 records: &self.records,
+                attachments: &self.attachment_entries,
                 end: End::Write(end),
                 manifest,
                 options: &self.options,
@@ -732,7 +846,12 @@ pub fn recover(path: impl AsRef<Path>, options: &Options) -> Result<RecoveryRepo
         let mut keep = 2;
         let mut seen_record = false;
         for (k, m) in found.iter().enumerate().skip(2) {
-            if m.name == layout::END_MEMBER || m.name.starts_with(layout::LAYER_RECORD_FOLDER) {
+            // a layer record, the end and an attachment record each make what is before them complete; a sensor chunk of the layer in progress before a kept attachment
+            // record stays in the file, and no record lists it
+            if m.name == layout::END_MEMBER
+                || m.name.starts_with(layout::LAYER_RECORD_FOLDER)
+                || layout::batch_of_attachment_record(&m.name).is_some()
+            {
                 seen_record = true;
                 keep = k + 1;
             } else if !seen_record && !layout::is_data_member(&m.name) {
@@ -752,9 +871,15 @@ pub fn recover(path: impl AsRef<Path>, options: &Options) -> Result<RecoveryRepo
         Ok(bytes)
     };
     let mut records: Vec<LayerRecord> = Vec::new();
+    let mut attachments: Vec<AttachmentEntry> = Vec::new();
     let mut end: Option<EndJson> = None;
     for m in archive.members() {
-        if m.name.starts_with(layout::LAYER_RECORD_FOLDER) {
+        if layout::batch_of_attachment_record(&m.name).is_some() {
+            let record: AttachmentRecord = serde_json::from_slice(&read_json(m)?).map_err(|e| {
+                pq::corrupt(format!("`{}` is not an attachment record: {e}", m.name))
+            })?;
+            attachments.extend(record.members);
+        } else if m.name.starts_with(layout::LAYER_RECORD_FOLDER) {
             records
                 .push(serde_json::from_slice(&read_json(m)?).map_err(|e| {
                     pq::corrupt(format!("`{}` is not a layer record: {e}", m.name))
@@ -777,12 +902,19 @@ pub fn recover(path: impl AsRef<Path>, options: &Options) -> Result<RecoveryRepo
     manifest.created_by = Some(writer_name());
     manifest.schema_version = Some(i64::from(layout::FILE_VERSION_NUMBER as u32));
     manifest.final_state = Some(false);
+    manifest.attachments = attachments
+        .iter()
+        .map(|a| a.member.clone())
+        .filter(|n| manifest.machine_config.as_deref() != Some(n.as_str()))
+        .filter(|n| !layout::is_build_member(n))
+        .collect();
     let ended = end.is_some();
     let layers = records.len() as u32;
     let finished = finish::finish(
         archive,
         Ending {
             records: &records,
+            attachments: &attachments,
             end: end.map_or(End::Absent, End::Written),
             manifest,
             options,

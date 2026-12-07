@@ -166,6 +166,41 @@ impl MembersSource {
             .map_err(|e| e.at(Location::new().with_layer(layer).with_operation("verify")))
     }
 
+    /// The attachments as of the snapshot queries answer from now, by name.
+    pub fn attachments(&self) -> Vec<crate::live::Attachment> {
+        self.state()
+            .contents
+            .attachments
+            .values()
+            .map(|p| crate::live::Attachment {
+                name: p.member.clone(),
+                size: p.size,
+                sha256: p.sha256.clone(),
+            })
+            .collect()
+    }
+
+    /// The bytes of an attachment, checked against its recorded SHA-256.
+    pub fn read_attachment(&self, name: &str) -> Result<Vec<u8>, Error> {
+        self.check_file()?;
+        let state = self.state();
+        let place = state
+            .contents
+            .attachments
+            .get(name)
+            .ok_or_else(|| not_present(format!("the attachment `{name}`")))?;
+        let mut bytes = vec![0u8; place.size as usize];
+        self.bytes
+            .read_exact_at(place.offset, &mut bytes)
+            .map_err(|e| super::pq::parquet_error(&format!("reading `{name}`"), e))?;
+        if super::pq::sha256_hex(&bytes) != place.sha256 {
+            return Err(Error::new(ErrorKind::Corrupt {
+                detail: format!("the bytes of `{name}` do not match the SHA-256 recorded for it"),
+            }));
+        }
+        Ok(bytes)
+    }
+
     /// For a followed file: `FileChanged` if it became shorter than it was, so that what was read from it may be gone.
     pub(super) fn check_file(&self) -> Result<(), Error> {
         if self.follow.is_some() && self.bytes.is_modified() {

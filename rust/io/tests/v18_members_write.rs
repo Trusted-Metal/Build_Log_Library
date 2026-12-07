@@ -798,7 +798,7 @@ fn end_json_says_how_the_build_ended_and_lists_the_chunks_after_the_last_layer()
 }
 
 #[test]
-fn the_index_has_a_row_for_every_data_member_with_its_footer() {
+fn the_index_has_a_row_for_every_data_member_with_its_footer_and_one_for_every_attachment() {
     let dir = TempDir::new("index");
     let (path, _) = finished(&dir, 3);
     let a = FileArchive::open_path(&path).unwrap();
@@ -808,8 +808,11 @@ fn the_index_has_a_row_for_every_data_member_with_its_footer() {
         .build()
         .unwrap();
     let mut names = Vec::new();
+    let mut attachments = Vec::new();
     for batch in reader {
         let batch = batch.unwrap();
+        let kind = batch.column_by_name(layout::INDEX_KIND).unwrap().clone();
+        let kind = kind.as_any().downcast_ref::<UInt8Array>().unwrap();
         let n = batch.column_by_name(layout::INDEX_NAME).unwrap().clone();
         let n = n.as_any().downcast_ref::<StringArray>().unwrap();
         let off = batch.column_by_name(layout::INDEX_OFFSET).unwrap().clone();
@@ -823,6 +826,11 @@ fn the_index_has_a_row_for_every_data_member_with_its_footer() {
             let m = a.find(n.value(i)).unwrap();
             assert_eq!(m.data_offset, off.value(i));
             let bytes = a.read_member(m, 1 << 30).unwrap();
+            if kind.value(i) == layout::KIND_ATTACHMENT {
+                assert!(footer.value(i).is_empty(), "an attachment is not Parquet");
+                attachments.push(n.value(i).to_string());
+                continue;
+            }
             let len =
                 u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap())
                     as usize;
@@ -844,6 +852,15 @@ fn the_index_has_a_row_for_every_data_member_with_its_footer() {
     data.sort();
     names.sort();
     assert_eq!(names, data);
+    attachments.sort();
+    let mut expected = vec![
+        "machine_configuration/machine_config.h5".to_string(),
+        "machine_configuration/clearbox_runtime_config.json".to_string(),
+        layout::correction_file_member(1),
+        layout::inverse_correction_member(1),
+    ];
+    expected.sort();
+    assert_eq!(attachments, expected);
 }
 
 // ---------------------------------------------------------------- crash and recovery

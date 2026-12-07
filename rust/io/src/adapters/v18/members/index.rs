@@ -11,7 +11,7 @@ use arrow_schema::{DataType, Field, Schema};
 use build_log_model::Error;
 use parquet::arrow::ArrowWriter;
 
-use super::super::layout::{self, ChunkEntry, ColumnCrc, LaserEntry, LayerRecord};
+use super::super::layout::{self, AttachmentEntry, ChunkEntry, ColumnCrc, LaserEntry, LayerRecord};
 use super::pq::{base_properties, parquet_error};
 
 /// One row of the index.
@@ -79,6 +79,30 @@ impl IndexRow {
             footer,
             places: serde_json::to_string(&e.places).expect("the places always serialize"),
             leaves: serde_json::to_string(&e.leaf).expect("a leaf always serializes"),
+        }
+    }
+}
+
+impl IndexRow {
+    pub fn attachment(e: &AttachmentEntry) -> Self {
+        IndexRow {
+            kind: layout::KIND_ATTACHMENT,
+            layer: 0,
+            laser: 0,
+            chunk: 0,
+            member: e.member.clone(),
+            offset: e.offset,
+            size: e.size,
+            rows: 0,
+            sha256: e.sha256.clone(),
+            crcs: Vec::new(),
+            start_us: 0,
+            end_us: 0,
+            source_ts: [0, 0],
+            layer_id: [0, 0],
+            footer: Vec::new(),
+            places: String::new(),
+            leaves: String::new(),
         }
     }
 }

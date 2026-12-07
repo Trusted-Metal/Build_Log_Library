@@ -16,7 +16,9 @@ use build_log_model::Error;
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use super::super::layout::{self, BuildJson, ChunkEntry, ColumnCrc, EndJson, LayerRecord};
+use super::super::layout::{
+    self, AttachmentRecord, BuildJson, ChunkEntry, ColumnCrc, EndJson, LayerRecord,
+};
 use super::pq::{corrupt, parquet_error};
 
 /// The largest JSON member that is believed (the build level, a layer record, the end).
@@ -91,6 +93,8 @@ pub(crate) struct Contents {
     /// The sensor chunks, in the order they were written (the order the records arrived in).
     pub chunks: Vec<ChunkPart>,
     pub by_sensor: Option<Place>,
+    /// The attachments that an attachment record lists (with the SHA-256 it records), by name.
+    pub attachments: BTreeMap<String, Place>,
 }
 
 /// The bytes of a stored member, if they are the bytes its local header's CRC-32 says (`None` if not). `limit` bounds what is believed.
@@ -154,7 +158,21 @@ impl Contents {
             lasers: BTreeMap::new(),
             chunks: Vec::new(),
             by_sensor: None,
+            attachments: BTreeMap::new(),
         }
+    }
+
+    /// Adds the attachments an attachment record lists. Every one must be in `by_name`.
+    pub fn add_attachment_record(
+        &mut self,
+        record: AttachmentRecord,
+        by_name: &dyn Find,
+    ) -> Result<(), Error> {
+        for e in record.members {
+            let place = Self::place(by_name, &e.member, Vec::new(), None, &e.sha256)?;
+            self.attachments.insert(e.member, place);
+        }
+        Ok(())
     }
 
     /// Loads what a finished archive holds, whose members are `members` (its central directory), from its index called `index_name` if it has one, and otherwise (or for `None`) from its layer records.
@@ -349,6 +367,9 @@ impl Contents {
                         });
                     }
                     layout::KIND_BY_SENSOR => self.by_sensor = Some(place),
+                    layout::KIND_ATTACHMENT => {
+                        self.attachments.insert(place.member.clone(), place);
+                    }
                     other => {
                         return Err(corrupt(format!(
                             "the index has a row of kind {other}, which this reader does not know"
@@ -367,6 +388,11 @@ impl Contents {
         by_name: &ByName<'_>,
     ) -> Result<(), Error> {
         for m in members {
+            if layout::batch_of_attachment_record(&m.name).is_some() {
+                let record: AttachmentRecord = read_json_finished(bytes, m)?;
+                self.add_attachment_record(record, by_name)?;
+                continue;
+            }
             if layout::layer_of_record(&m.name).is_none() {
                 continue;
             }

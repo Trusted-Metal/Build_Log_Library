@@ -83,7 +83,7 @@ pub use build_log_io::digest;
 #[cfg(feature = "hdf5")]
 pub use build_log_io::dispatch::{Registry, VersionKey};
 #[cfg(feature = "hdf5")]
-pub use build_log_io::live::{LiveSource, Refresh};
+pub use build_log_io::live::{Attachment, LiveSource, Refresh};
 #[cfg(feature = "hdf5")]
 pub use open::{
     follow, follow_with, library_versions, open, open_at, open_at_with, open_with,

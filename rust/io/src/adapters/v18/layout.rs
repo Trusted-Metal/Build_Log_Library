@@ -266,6 +266,10 @@ pub const INDEX_LEAVES: &str = "Content_Leaves";
 pub const KIND_LASER: u8 = 0;
 pub const KIND_CHUNK: u8 = 1;
 pub const KIND_BY_SENSOR: u8 = 2;
+/// An attachment (an image, a log, the machine configuration): a row of the index with its place and its SHA-256.
+pub const KIND_ATTACHMENT: u8 = 3;
+/// The folder of the attachment records: `build/attachments/batch_NNNNNN.json`.
+pub const ATTACHMENT_RECORD_FOLDER: &str = "build/attachments/";
 
 /// `build/lasers/laser_N/layer_LLLLL.parquet`.
 pub fn laser_member(laser: u32, layer: u32) -> String {
@@ -507,6 +511,47 @@ pub struct DigestJson {
 pub fn is_data_member(name: &str) -> bool {
     (name.starts_with("build/lasers/laser_") && name.ends_with(".parquet"))
         || name.starts_with("build/sensors/chunk_")
+}
+
+/// The name of the attachment record of batch `seq`.
+pub fn attachment_record_member(seq: u32) -> String {
+    format!("{ATTACHMENT_RECORD_FOLDER}batch_{seq:06}.json")
+}
+
+/// The batch that an attachment record's name is for: `build/attachments/batch_NNNNNN.json` and nothing else.
+pub fn batch_of_attachment_record(name: &str) -> Option<u32> {
+    let digits = name
+        .strip_prefix(ATTACHMENT_RECORD_FOLDER)?
+        .strip_prefix("batch_")?
+        .strip_suffix(".json")?;
+    if digits.len() < 6 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Whether a name is the build's own (under `build/`): an attachment may not take one.
+pub fn is_build_member(name: &str) -> bool {
+    name.starts_with("build/")
+}
+
+/// `build/attachments/batch_NNNNNN.json`: written after the members of a batch of attachments, it makes them complete, as a layer record makes a layer complete.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AttachmentRecord {
+    pub batch: u32,
+    /// When it was written, in microseconds since the epoch (UTC), on the writer's clock.
+    pub attached_utc: i64,
+    pub members: Vec<AttachmentEntry>,
+}
+
+/// One member of an [`AttachmentRecord`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AttachmentEntry {
+    pub member: String,
+    /// Where its data starts in the file that wrote it (a hint, not used by the library).
+    pub offset: u64,
+    pub size: u64,
+    pub sha256: String,
 }
 
 /// The layer that a layer record's name is for: `build/layers/layer_LLLLL.json` and nothing else.

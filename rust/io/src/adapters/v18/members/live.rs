@@ -14,12 +14,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use build_log_archive::{LiveFile, Member, ReadAt, Tail, Walker};
 use build_log_model::{Error, ErrorKind, LayerId};
 
-use super::super::layout::{self, BuildJson, ChunkEntry, EndJson, LayerRecord};
+use super::super::layout::{self, AttachmentRecord, BuildJson, ChunkEntry, EndJson, LayerRecord};
 use super::contents::{read_json, Contents, FileBytes, Find};
 use super::pq::corrupt;
 use super::source::{MembersSource, Snapshot};
 use crate::digest::LayerCheck;
-use crate::live::{LiveSource, Refresh};
+use crate::live::{Attachment, LiveSource, Refresh};
 
 /// What a source that follows a growing file keeps between refreshes: the members it has committed, in the order of the file.
 pub(crate) struct Follow {
@@ -51,6 +51,7 @@ struct Step {
     /// The contents with what was committed, if anything was.
     contents: Option<Contents>,
     added: Vec<LayerId>,
+    attachments_added: Vec<String>,
     finished: bool,
     stalled: Option<String>,
 }
@@ -113,6 +114,7 @@ impl Follow {
             committed: 0,
             contents: None,
             added: Vec::new(),
+            attachments_added: Vec::new(),
             finished: false,
             stalled: None,
         };
@@ -150,6 +152,22 @@ impl Follow {
                     .add_record(record, &earlier)?;
                 step.added.push(LayerId(layer));
                 step.committed = i + 1;
+            } else if layout::batch_of_attachment_record(&m.name).is_some() {
+                let Some(record) = read_json::<AttachmentRecord>(bytes, m)? else {
+                    stalled = Some(not_yet(m));
+                    break;
+                };
+                let listed = record.members.iter().map(|e| (e.member.as_str(), e.size));
+                if let Some(why) = missing(listed, &earlier) {
+                    stalled = Some(why);
+                    break;
+                }
+                step.attachments_added
+                    .extend(record.members.iter().map(|e| e.member.clone()));
+                step.contents
+                    .get_or_insert_with(|| base.clone())
+                    .add_attachment_record(record, &earlier)?;
+                step.committed = i + 1;
             } else if m.name == layout::END_MEMBER {
                 let Some(end) = read_json::<EndJson>(bytes, m)? else {
                     stalled = Some(not_yet(m));
@@ -173,6 +191,12 @@ impl Follow {
                 .layers
                 .difference(&base.layers)
                 .map(|&l| LayerId(l))
+                .collect();
+            step.attachments_added = contents
+                .attachments
+                .keys()
+                .filter(|n| !base.attachments.contains_key(*n))
+                .cloned()
                 .collect();
             step.contents = Some(contents);
             step.committed = fresh.len();
@@ -233,6 +257,7 @@ impl MembersSource {
         let unchanged = |finished: bool, stalled: Option<String>| Refresh {
             revision: state.revision,
             layers_added: Vec::new(),
+            attachments_added: Vec::new(),
             ended: state.contents.end.is_some(),
             finished,
             stalled,
@@ -256,6 +281,7 @@ impl MembersSource {
         let refresh = Refresh {
             revision: next.revision,
             layers_added: step.added,
+            attachments_added: step.attachments_added,
             ended: next.contents.end.is_some(),
             finished: step.finished,
             stalled: step.stalled,
@@ -272,5 +298,13 @@ impl LiveSource for MembersSource {
 
     fn verify_layer(&self, layer: LayerId) -> Result<LayerCheck, Error> {
         MembersSource::verify_layer(self, layer)
+    }
+
+    fn attachments(&self) -> Result<Vec<Attachment>, Error> {
+        Ok(MembersSource::attachments(self))
+    }
+
+    fn read_attachment(&self, name: &str) -> Result<Vec<u8>, Error> {
+        MembersSource::read_attachment(self, name)
     }
 }

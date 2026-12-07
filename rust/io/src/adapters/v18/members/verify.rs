@@ -258,6 +258,7 @@ fn is_attachment(name: &str) -> bool {
     ]
     .contains(&name)
         && layout::layer_of_record(name).is_none()
+        && layout::batch_of_attachment_record(name).is_none()
         && !layout::is_data_member(name)
 }
 
@@ -325,6 +326,22 @@ fn compare_index(records: &Contents, index: &Contents, out: &mut Vec<String>) {
     for n in ic.keys().filter(|n| !rc.contains_key(*n)) {
         out.push(format!(
             "the index has a row for sensor chunk {n}, which no record lists"
+        ));
+    }
+    for (name, r) in &records.attachments {
+        match index.attachments.get(name) {
+            Some(i) if (i.size, &i.sha256) == (r.size, &r.sha256) => {}
+            Some(_) => out.push(row(name, "the size or the SHA-256")),
+            None => out.push(format!("the index has no row for `{name}`")),
+        }
+    }
+    for name in index
+        .attachments
+        .keys()
+        .filter(|n| !records.attachments.contains_key(*n))
+    {
+        out.push(format!(
+            "the index has a row for `{name}`, which no attachment record lists"
         ));
     }
 }
@@ -435,6 +452,16 @@ pub(crate) fn check_content(archive: &Arc<FileArchive>) -> Result<ContentCheck, 
     for m in members.iter().filter(|m| is_attachment(&m.name)) {
         let sha = stream_sha256(bytes, m)?;
         f.members += 1;
+        if records
+            .attachments
+            .get(&m.name)
+            .is_some_and(|listed| listed.sha256 != sha)
+        {
+            f.mismatches.push(format!(
+                "the bytes of `{}` are not the ones its attachment record lists",
+                m.name
+            ));
+        }
         match declared_attachments.get(&m.name) {
             Some(hex) => {
                 if *hex != sha {
@@ -450,6 +477,15 @@ pub(crate) fn check_content(archive: &Arc<FileArchive>) -> Result<ContentCheck, 
             }
             None => outside_root.push(m.name.clone()),
         }
+    }
+    for name in records
+        .attachments
+        .keys()
+        .filter(|n| !names.contains_key(n.as_str()))
+    {
+        f.mismatches.push(format!(
+            "`{name}` is in an attachment record and not in the file"
+        ));
     }
     for name in declared_attachments
         .keys()
