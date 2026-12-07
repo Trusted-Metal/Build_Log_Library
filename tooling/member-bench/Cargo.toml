@@ -11,8 +11,9 @@ description = "Benchmark: V18 (one HDF5 in the .lbl) against per-layer members (
 [dependencies]
 arrow-array = "60"
 arrow-schema = "60"
-build-log-io = { path = "../../rust/io" }
-build-log-model = { path = "../../rust/model" }
+# Pinned to the library before V18's HDF5 form and container version 1 were removed (Phase 2f): the benchmark measures that form against the members.
+build-log-io = { git = "https://github.com/Trusted-Metal/Build_Log_Library", rev = "4021cc3c8e7353dcfed0f7635fbec634df9310f2" }
+build-log-model = { git = "https://github.com/Trusted-Metal/Build_Log_Library", rev = "4021cc3c8e7353dcfed0f7635fbec634df9310f2" }
 bytes = "1.12.2"
 crc32fast = "1.5.6"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }

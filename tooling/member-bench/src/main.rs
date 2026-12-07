@@ -29,16 +29,16 @@
 )]
 
 #[allow(dead_code)]
-#[path = "../../../rust/io/examples/layout_bench/codec.rs"]
+#[path = "layout_bench/codec.rs"]
 mod codec;
 #[allow(dead_code)]
-#[path = "../../../rust/io/examples/layout_bench/gen.rs"]
+#[path = "layout_bench/gen.rs"]
 mod gen;
 #[allow(dead_code)]
-#[path = "../../../rust/io/examples/layout_bench/layout.rs"]
+#[path = "layout_bench/layout.rs"]
 mod layout;
 #[allow(dead_code)]
-#[path = "../../../rust/io/examples/layout_bench/real.rs"]
+#[path = "layout_bench/real.rs"]
 mod real;
 
 mod live;

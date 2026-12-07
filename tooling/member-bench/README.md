@@ -7,7 +7,7 @@ HDF5 file inside the `.lbl`, in size, write speed and read speed? The first pass
 ([`v18-members.md`](../../docs/layouts/v18-members.md)) lays it out, crash recovery, live readers and Linux.
 
 It is its own Cargo workspace, so its dependencies (Parquet, Arrow, zstd) never reach the library's dependency graph, MSRV,
-architecture guards or CI. It reuses `layout_bench`'s generator, real-data loader, delta codec and V18 laser writer through
+architecture guards or CI. It reuses `layout_bench`'s generator (copied into `src/layout_bench/` when the example was removed from the library in Phase 2f, and the library pinned to the commit before that, `4021cc3`), real-data loader, delta codec and V18 laser writer through
 `#[path]` modules, so the V18 side is the same code the earlier benchmarks measured.
 
 ## What is compared
