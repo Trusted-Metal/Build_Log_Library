@@ -1,6 +1,7 @@
 //! The V18 reader of per-layer members (`docs/layouts/v18-members.md`), held to V18 as HDF5: **the same capture, written by both writers, reads the same through the library**: the
 //! metadata, every sample of every channel, every sensor record, and the errors. V18 is provisional (decision F15).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,10 +12,12 @@ use build_log_io::adapters::v18::input::{
 use build_log_io::adapters::v18::members::{self, Finish, Start};
 use build_log_io::adapters::v18::write as h5;
 use build_log_io::container::{seal, SealOptions};
-use build_log_io::dispatch::{open, production, Opened};
+use build_log_io::digest;
+use build_log_io::dispatch::{open, production};
 use build_log_model::{
-    CancelToken, ChannelKey, ColumnRange, ColumnRequest, ContainerKind, Error, ErrorKind,
-    EventPlace, EventRequest, LaserKey, LayerId, Precision, ReadContext, TimeValue,
+    BuildSource, CancelToken, ChannelKey, ColumnData, ColumnRange, ColumnRequest, ContainerKind,
+    Error, ErrorKind, EventColumns, EventPlace, EventRequest, LaserKey, LayerId, Precision,
+    ReadContext, TimeValue,
 };
 
 struct TempDir(PathBuf);
@@ -201,16 +204,6 @@ fn small_options() -> members::Options {
     o
 }
 
-fn both(dir: &TempDir, options: members::Options) -> (Opened, Opened) {
-    let (a, b) = (dir.path("h5.lbl"), dir.path("members.lbl"));
-    write_h5(&a);
-    write_members(&b, options);
-    (
-        open(production(), &a).unwrap(),
-        open(production(), &b).unwrap(),
-    )
-}
-
 fn laser(n: u32) -> LaserKey {
     LaserKey::new(format!("Laser_{n}"), n)
 }
@@ -250,119 +243,152 @@ fn an_archive_of_members_opens_as_v18_from_its_header() {
     assert_eq!(done.outcome, build_log_model::Outcome::Complete);
 }
 
-#[test]
-fn the_overview_the_layers_and_the_whole_build_are_those_of_v18_as_hdf5() {
-    let dir = TempDir::new("meta");
-    let (a, b) = both(&dir, members::Options::default());
-    let (a, b) = (a.source(), b.source());
-    let (oa, ob) = (a.overview().unwrap(), b.overview().unwrap());
-    assert_eq!(oa.identity, ob.identity);
-    assert_eq!(oa.layers, ob.layers);
-    assert_eq!(
-        oa.layers,
-        vec![LayerId(1), LayerId(2), LayerId(3), LayerId(4)]
-    );
-    assert_eq!(oa.layers_declared, ob.layers_declared);
-    assert_eq!(oa.layer_thickness, ob.layer_thickness);
-    assert_eq!(oa.quality.outcome, ob.quality.outcome);
-    assert_eq!(
-        oa.lasers.iter().map(|l| &l.key).collect::<Vec<_>>(),
-        ob.lasers.iter().map(|l| &l.key).collect::<Vec<_>>()
-    );
-    for layer in oa.layers.iter().copied() {
-        let (da, db) = (a.layer_meta(layer).unwrap(), b.layer_meta(layer).unwrap());
-        assert_eq!(da.lasers.len(), db.lasers.len(), "{layer}");
-        for (la, lb) in da.lasers.iter().zip(&db.lasers) {
-            assert_eq!(la.key, lb.key);
-            assert_eq!(
-                la.entry.presence, lb.entry.presence,
-                "{layer} {}",
-                la.key.key
-            );
-            assert_eq!(
-                la.entry.time_axis, lb.entry.time_axis,
-                "{layer} {}",
-                la.key.key
-            );
-            assert_eq!(la.entry.complete, lb.entry.complete);
-            assert_eq!(la.channels, lb.channels, "{layer} {}", la.key.key);
-        }
-        assert_eq!(
-            a.lasers_in_layer(layer).unwrap(),
-            b.lasers_in_layer(layer).unwrap()
-        );
-    }
-    let (fa, fb) = (a.build().unwrap(), b.build().unwrap());
-    assert_eq!(
-        fa.layers.ids().collect::<Vec<_>>(),
-        fb.layers.ids().collect::<Vec<_>>()
-    );
-    for (la, lb) in fa.lasers().iter().zip(fb.lasers()) {
-        assert_eq!(la.key, lb.key);
-        assert_eq!(la.channels, lb.channels, "{}", la.key.key);
-        for (id, ea) in la.layers.iter() {
-            let eb = lb.layers.get(id).expect("the same layers");
-            assert_eq!(
-                (&ea.presence, &ea.time_axis),
-                (&eb.presence, &eb.time_axis),
-                "{} {id}",
-                la.key.key
-            );
-        }
-    }
-    assert_eq!(fa.events, fb.events);
-    assert_eq!(a.validate().unwrap(), b.validate().unwrap());
+// ---------------------------------------------------------------- the golden snapshot of V18 as HDF5
+
+/// Where the answers of V18 as HDF5 for [`capture`] are kept: recorded from its reader before that reader was removed (Phase 2f), so the reader of members is still held to them.
+fn golden_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+        .join("v18-parity-golden.json")
 }
 
-#[test]
-fn every_sample_of_every_channel_reads_the_same_whole_by_range_and_at_every_precision() {
-    let dir = TempDir::new("samples");
-    let (a, b) = both(&dir, small_options());
-    let (a, b) = (a.source(), b.source());
+fn golden() -> BTreeMap<String, String> {
+    serde_json::from_str(&fs::read_to_string(golden_path()).expect("the golden snapshot"))
+        .expect("JSON")
+}
+
+/// A long answer, kept as its length and hash.
+fn hashed(text: String) -> String {
+    format!(
+        "{} chars, sha256 {}",
+        text.len(),
+        digest::to_hex(&digest::sha256(text.as_bytes()))
+    )
+}
+
+/// The values a column holds (its slice, not the buffer it shares), with its type.
+fn column_text(c: &ColumnData) -> String {
+    match c {
+        ColumnData::I8(s) => format!("I8 {:?}", s.as_slice()),
+        ColumnData::I16(s) => format!("I16 {:?}", s.as_slice()),
+        ColumnData::I32(s) => format!("I32 {:?}", s.as_slice()),
+        ColumnData::I64(s) => format!("I64 {:?}", s.as_slice()),
+        ColumnData::U8(s) => format!("U8 {:?}", s.as_slice()),
+        ColumnData::U16(s) => format!("U16 {:?}", s.as_slice()),
+        ColumnData::U32(s) => format!("U32 {:?}", s.as_slice()),
+        ColumnData::U64(s) => format!("U64 {:?}", s.as_slice()),
+        ColumnData::F32(s) => format!("F32 {:?}", s.as_slice()),
+        ColumnData::F64(s) => format!("F64 {:?}", s.as_slice()),
+        ColumnData::Bool(s) => format!("Bool {:?}", s.as_slice()),
+        ColumnData::Text(s) => format!("Text {:?}", s.as_slice()),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The records of a place: their times, values and intervals (slices), and the typed view.
+fn events_text(e: &EventColumns) -> String {
+    format!(
+        "{:?} {:?} {:?} {:?} {:?}",
+        e.timestamps.as_slice(),
+        e.values.as_ref().map(|v| v.as_slice()),
+        e.typed,
+        e.start.as_ref().map(|v| v.as_slice()),
+        e.stop.as_ref().map(|v| v.as_slice())
+    )
+}
+
+fn answer<T>(r: Result<T, Error>, text: impl Fn(&T) -> String) -> String {
+    match r {
+        Ok(v) => hashed(text(&v)),
+        Err(e) => format!("error {} at {:?}", kind(e.clone()), e.location()),
+    }
+}
+
+/// Every answer the parity tests compare, by question: the typed metadata (not `extra`, which V18 as HDF5 fills with its own attributes), every column whole, by four ranges and
+/// at both precisions, the errors of requests the build cannot answer, and every sensor place whole, by index and by time.
+fn snapshot(s: &dyn BuildSource) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let o = s.overview().unwrap();
+    out.insert("overview/identity".into(), format!("{:?}", o.identity));
+    out.insert("overview/layers".into(), format!("{:?}", o.layers));
+    out.insert(
+        "overview/layers_declared".into(),
+        format!("{:?}", o.layers_declared),
+    );
+    out.insert(
+        "overview/layer_thickness".into(),
+        format!("{:?}", o.layer_thickness),
+    );
+    out.insert(
+        "overview/outcome".into(),
+        format!("{:?}", o.quality.outcome),
+    );
+    out.insert(
+        "overview/lasers".into(),
+        format!("{:?}", o.lasers.iter().map(|l| &l.key).collect::<Vec<_>>()),
+    );
+    for layer in o.layers.iter().copied() {
+        let d = s.layer_meta(layer).unwrap();
+        for l in &d.lasers {
+            let k = format!("layer {}/{}", layer.0, l.key.key);
+            out.insert(format!("{k}/presence"), format!("{:?}", l.entry.presence));
+            out.insert(format!("{k}/time_axis"), format!("{:?}", l.entry.time_axis));
+            out.insert(format!("{k}/complete"), format!("{:?}", l.entry.complete));
+            out.insert(format!("{k}/channels"), format!("{:?}", l.channels));
+        }
+        out.insert(
+            format!("layer {}/lasers", layer.0),
+            format!("{:?}", s.lasers_in_layer(layer).unwrap()),
+        );
+    }
+    let b = s.build().unwrap();
+    out.insert(
+        "build/layers".into(),
+        format!("{:?}", b.layers.ids().collect::<Vec<_>>()),
+    );
+    for l in b.lasers() {
+        out.insert(
+            format!("build/{}/channels", l.key.key),
+            format!("{:?}", l.channels),
+        );
+        for (id, e) in l.layers.iter() {
+            out.insert(
+                format!("build/{}/layer {}", l.key.key, id.0),
+                format!("{:?} {:?}", e.presence, e.time_axis),
+            );
+        }
+    }
+    out.insert("build/events".into(), format!("{:?}", b.events));
+    out.insert("validate".into(), format!("{:?}", s.validate().unwrap()));
+
     let context = ReadContext::new();
-    let mut compared = 0;
     for layer in 1..=4 {
         for l in [1, 2] {
             for channel in CHANNELS {
                 let r = request(layer, l, channel);
-                match (a.read(&r, &context), b.read(&r, &context)) {
-                    (Ok(x), Ok(y)) => {
-                        assert_eq!(x, y, "{layer} {l} {channel}");
-                        let n = x.len() as u64;
-                        for range in [0..0, 0..n.min(1), n / 3..n / 2, n.saturating_sub(5)..n] {
-                            let rr = r.clone().with_range(ColumnRange::Indices(range.clone()));
-                            assert_eq!(
-                                a.read(&rr, &context).unwrap(),
-                                b.read(&rr, &context).unwrap(),
-                                "{layer} {l} {channel} {range:?}"
-                            );
-                        }
-                        for p in [Precision::F32, Precision::F64] {
-                            let rp = r.clone().with_precision(p);
-                            assert_eq!(
-                                a.read(&rp, &context).unwrap(),
-                                b.read(&rp, &context).unwrap()
-                            );
-                        }
-                        compared += x.len();
-                    }
-                    (Err(x), Err(y)) => assert_eq!(kind(x), kind(y), "{layer} {l} {channel}"),
-                    (x, y) => panic!("{layer} {l} {channel}: {x:?} against {y:?}"),
+                let k = format!("read/{layer}/{l}/{channel}");
+                let whole = s.read(&r, &context);
+                let n = whole.as_ref().map_or(0, |c| c.len() as u64);
+                out.insert(k.clone(), answer(whole, column_text));
+                for range in [0..0, 0..n.min(1), n / 3..n / 2, n.saturating_sub(5)..n] {
+                    let rr = r.clone().with_range(ColumnRange::Indices(range.clone()));
+                    out.insert(
+                        format!("{k}/{range:?}"),
+                        answer(s.read(&rr, &context), column_text),
+                    );
+                }
+                for p in [Precision::F32, Precision::F64] {
+                    out.insert(
+                        format!("{k}/{p:?}"),
+                        answer(s.read(&r.clone().with_precision(p), &context), column_text),
+                    );
                 }
             }
         }
     }
-    assert!(compared > 300_000, "{compared}");
-}
-
-#[test]
-fn a_request_the_build_cannot_answer_gets_the_same_error_as_from_v18_as_hdf5() {
-    let dir = TempDir::new("errors");
-    let (a, b) = both(&dir, small_options());
-    let (a, b) = (a.source(), b.source());
-    let context = ReadContext::new();
     let t = |v| TimeValue::from_file(v, None);
-    for r in [
+    for (i, r) in [
         request(9, 1, "Power"),
         request(1, 7, "Power"),
         request(1, 1, "Actual_Z"),
@@ -379,86 +405,138 @@ fn a_request_the_build_cannot_answer_gets_the_same_error_as_from_v18_as_hdf5() {
             to: t(1),
         }),
         ColumnRequest::new(LayerId(1), None, ChannelKey::new(["Power"])),
-    ] {
-        let (x, y) = (
-            a.read(&r, &context).unwrap_err(),
-            b.read(&r, &context).unwrap_err(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        out.insert(
+            format!("error/{i}"),
+            answer(s.read(&r, &context), column_text),
         );
-        assert_eq!(kind(x.clone()), kind(y.clone()), "{r:?}");
-        assert_eq!(x.location(), y.location(), "{r:?}");
     }
+    for series in &b.events {
+        let mut places: Vec<EventPlace> = series
+            .layers
+            .iter()
+            .map(|(id, _)| EventPlace::Layer(id))
+            .collect();
+        places.extend([
+            EventPlace::NoLayer,
+            EventPlace::Layer(LayerId(2)),
+            EventPlace::Layer(LayerId(77)),
+        ]);
+        for place in places {
+            let k = format!("events/{:?}/{place:?}", series.path);
+            let r = EventRequest::new(series.kind.clone(), series.path.clone(), place);
+            let whole = s.read_events(&r, &context);
+            let n = whole.as_ref().map_or(0, |e| e.timestamps.len() as u64);
+            out.insert(k.clone(), answer(whole, events_text));
+            out.insert(
+                format!("{k}/indices"),
+                answer(
+                    s.read_events(
+                        &r.clone().with_range(ColumnRange::Indices(n / 2..n)),
+                        &context,
+                    ),
+                    events_text,
+                ),
+            );
+            let ns = |v| TimeValue::from_file(v, Some("ns"));
+            out.insert(
+                format!("{k}/time"),
+                answer(
+                    s.read_events(
+                        &r.clone().with_range(ColumnRange::Time {
+                            from: ns(950),
+                            to: ns(1_000),
+                        }),
+                        &context,
+                    ),
+                    events_text,
+                ),
+            );
+        }
+        let missing = EventRequest::new(
+            series.kind.clone(),
+            vec!["Nothing".into()],
+            EventPlace::NoLayer,
+        );
+        out.insert(
+            "events/missing".into(),
+            answer(s.read_events(&missing, &context), events_text),
+        );
+    }
+    out
+}
+
+/// The questions whose answers differ, at most ten, with both answers.
+fn differences(got: &BTreeMap<String, String>, want: &BTreeMap<String, String>) -> Vec<String> {
+    got.keys()
+        .chain(want.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| got.get(*k) != want.get(*k))
+        .take(10)
+        .map(|k| format!("{k}:\n  got  {:?}\n  want {:?}", got.get(k), want.get(k)))
+        .collect()
+}
+
+#[test]
+fn the_members_reader_answers_every_question_as_v18_as_hdf5_did() {
+    let want = golden();
+    assert!(want.len() > 400, "{}", want.len());
+    for (label, options) in [
+        ("small", small_options()),
+        ("defaults", members::Options::default()),
+    ] {
+        let dir = TempDir::new(label);
+        let path = dir.path("m.lbl");
+        write_members(&path, options);
+        let got = snapshot(open(production(), &path).unwrap().source());
+        let diff = differences(&got, &want);
+        assert!(diff.is_empty(), "{label}:\n{}", diff.join("\n"));
+    }
+}
+
+#[test]
+fn a_cancelled_read_is_cancelled() {
+    let dir = TempDir::new("cancel");
+    let path = dir.path("m.lbl");
+    write_members(&path, small_options());
+    let opened = open(production(), &path).unwrap();
     let cancel = CancelToken::new();
     cancel.cancel();
     let cancelled = ReadContext::new().with_cancel(cancel);
     assert!(matches!(
-        b.read(&request(1, 1, "Power"), &cancelled)
+        opened
+            .source()
+            .read(&request(1, 1, "Power"), &cancelled)
             .unwrap_err()
             .kind(),
         ErrorKind::Cancelled
     ));
 }
 
+/// Records the golden snapshot from V18 as HDF5 (run once, with `--ignored`, before its reader is removed).
 #[test]
-fn every_sensor_record_of_every_place_reads_the_same_whole_by_index_and_by_time() {
-    for (label, options) in [
-        ("chunks-and-consolidated", small_options()),
-        ("defaults", members::Options::default()),
-    ] {
-        let dir = TempDir::new(label);
-        let (a, b) = both(&dir, options);
-        let (a, b) = (a.source(), b.source());
-        let context = ReadContext::new();
-        let series = a.build().unwrap().events.clone();
-        assert_eq!(series.len(), 2);
-        for s in &series {
-            let mut places: Vec<EventPlace> = s
-                .layers
-                .iter()
-                .map(|(id, _)| EventPlace::Layer(id))
-                .collect();
-            if s.no_layer.is_some() {
-                places.push(EventPlace::NoLayer);
-            }
-            places.push(EventPlace::Layer(LayerId(2)));
-            places.push(EventPlace::Layer(LayerId(77)));
-            for place in places {
-                let r = EventRequest::new(s.kind.clone(), s.path.clone(), place);
-                match (a.read_events(&r, &context), b.read_events(&r, &context)) {
-                    (Ok(x), Ok(y)) => {
-                        assert_eq!(x, y, "{:?} {place:?}", s.path);
-                        let n = x.timestamps.len() as u64;
-                        let ri = r.clone().with_range(ColumnRange::Indices(n / 2..n));
-                        assert_eq!(
-                            a.read_events(&ri, &context).unwrap(),
-                            b.read_events(&ri, &context).unwrap()
-                        );
-                        let ns = |v| TimeValue::from_file(v, Some("ns"));
-                        let rt = r.clone().with_range(ColumnRange::Time {
-                            from: ns(950),
-                            to: ns(1_000),
-                        });
-                        assert_eq!(
-                            a.read_events(&rt, &context).unwrap(),
-                            b.read_events(&rt, &context).unwrap()
-                        );
-                    }
-                    (Err(x), Err(y)) => assert_eq!(kind(x), kind(y), "{:?} {place:?}", s.path),
-                    (x, y) => panic!("{:?} {place:?}: {x:?} against {y:?}", s.path),
-                }
-            }
-        }
-        let missing = EventRequest::new(
-            series[0].kind.clone(),
-            vec!["Nothing".into()],
-            EventPlace::NoLayer,
-        );
-        assert_eq!(
-            kind(a.read_events(&missing, &context).unwrap_err()),
-            kind(b.read_events(&missing, &context).unwrap_err())
-        );
-    }
+#[ignore]
+fn record_the_golden_snapshot_from_v18_as_hdf5() {
+    let dir = TempDir::new("record");
+    let path = dir.path("h5.lbl");
+    write_h5(&path);
+    let got = snapshot(open(production(), &path).unwrap().source());
+    fs::write(golden_path(), serde_json::to_string_pretty(&got).unwrap()).unwrap();
 }
 
+#[test]
+fn the_golden_snapshot_is_what_v18_as_hdf5_answers() {
+    let dir = TempDir::new("h5");
+    let path = dir.path("h5.lbl");
+    write_h5(&path);
+    let got = snapshot(open(production(), &path).unwrap().source());
+    let diff = differences(&got, &golden());
+    assert!(diff.is_empty(), "{}", diff.join("\n"));
+}
 #[test]
 fn a_recovered_build_reads_as_one_in_progress_with_the_samples_and_records_of_its_kept_layers() {
     let dir = TempDir::new("recovered");
