@@ -326,7 +326,7 @@ Sensor queries, 600 layers, best of 3 (ms, median of 3 rounds; `pq` is the spec'
 - Live readers, which now check sensor chunks too (writer in real time, 40 layers): the writer kept real time with 0, 1, 4 and 16 readers (worst lag 30 to 49 ms, headroom 15.6 to 17.7×), and the worst reader's data was decoded and checked 83, 81 and 153 ms (p50) after a layer ended with 1, 4 and 16 readers.
 - The write headroom was 31.5× against 12.9× for V18 (CPU at 82 to 96%); the files were 3.48 and 3.61 GB.
 
-The Phase 1 conclusions stand. The library's reader has always checked sensor chunks (their CRC-32s are in the layer record and the index, and a missing CRC-32 is an error there), so none of this reaches it.
+The Phase 1 conclusions stand. The library's reader checks sensor chunks against the CRC-32s in the layer record and the index. A second review round found that it read a member with an *empty* CRC list unchecked, and that, without the index, it read the consolidated sensor member with no CRCs. Both are fixed: a missing CRC-32 is always an error, and without the index sensor reads come from the chunks.
 
 ## Caveats
 
