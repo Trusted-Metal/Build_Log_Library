@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The deep check of a build of per-layer members (section 9 of `docs/layouts/v18-members.md`): **every member's bytes against their SHA-256, every leaf of the content digest
 //! recomputed from the decoded values, the root, and every derived part of the file against what it is derived from** (the index against the layer records, the consolidated sensor
 //! member against the chunks). The layer records are the reference: they were written as each layer ended, and the rest is derived from them and from the members.

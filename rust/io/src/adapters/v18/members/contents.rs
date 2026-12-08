@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! What an archive of per-layer members holds: `build/build.json`, `build/end.json` if the build ended, and every data member's place, its CRCs and (from the index) its footer.
 //! **The archive's own list of members is the authority on where a member is** (the central directory of a finished file, the local headers of a growing one): an offset that
 //! the index or a layer record holds is a hint, and is not used.

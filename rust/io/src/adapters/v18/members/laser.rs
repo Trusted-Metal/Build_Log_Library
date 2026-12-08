@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! One laser's samples in one layer, as a Parquet member: written as the samples arrive and closed when the layer ends (section 4 of `docs/layouts/v18-members.md`).
 //!
 //! The position channels are `DELTA_BINARY_PACKED` (as small as V18's own delta coding on real data, and readable by any Parquet tool), power is plain (a byte-stream split, like

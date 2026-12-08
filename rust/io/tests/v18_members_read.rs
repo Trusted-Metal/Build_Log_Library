@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The V18 reader of per-layer members (`docs/layouts/v18-members.md`), held to V18 as HDF5: **the capture reads as V18's first form (one HDF5 member) read it**: the metadata,
 //! every sample of every channel, every sensor record, and the errors, as the golden snapshot `tests/data/v18-parity-golden.json` recorded them from that reader before it was
 //! removed (Phase 2f, commit 4021cc3, where `record_the_golden_snapshot_from_v18_as_hdf5` wrote it). V18 is provisional (decision F15).

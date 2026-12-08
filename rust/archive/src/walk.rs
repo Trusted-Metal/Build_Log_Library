@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Reading an archive that is still being written, or whose writing was interrupted (container version 2): it has no central directory yet, so its members are found by
 //! reading their local headers one after another from the start. A writer appends each member whole (header, then data) and never changes it, so every member that is
 //! whole in the file now stays as it is.

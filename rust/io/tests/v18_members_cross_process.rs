@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Following a V18 build that **another process** writes (`docs/layouts/v18-members.md`, section 8): the writer runs in a child process (this test binary again, told so by an
 //! environment variable), and the parent follows the file, layer by layer, as a second system on the same machine would. The two share nothing but the file and a few marker files
 //! that keep them in step: after each layer the child waits until the parent has seen it.

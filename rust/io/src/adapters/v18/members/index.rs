@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! `build/index.parquet`: one row per data member (a laser member, a sensor chunk, the consolidated sensor member) with where it is, its hashes, what it holds and its Parquet
 //! footer, so that a reader of a finished file goes straight to any member (section 8 of `docs/layouts/v18-members.md`). Written at the end, and at a recovery.
 

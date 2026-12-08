@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! The **content digest** of a build (version 0): what the live feed's contract (`clearbox-tauri/docs/LIVE_FEED_INGEST_CONTRACT.md`) defined, now owned by the library. It is
 //! defined over **content** (sample values, sensor records, metadata, attachments' bytes) and never over files, compression or a file format, so two files that store the same
 //! content differently have the same digest. Its vectors (`tests/data/digest-v0-vectors.json`, the contract's) reproduce exactly (`tests/digest_v0.rs`).

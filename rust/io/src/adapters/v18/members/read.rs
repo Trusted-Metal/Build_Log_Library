@@ -1,3 +1,14 @@
+// Copyright (c) 2026 Trusted Metal. All Rights Reserved.
+//
+// This source code is licensed under a proprietary Consortium Shared-Source License.
+//
+// RESTRICTED ACCESS: Use, modification, and redistribution of this code are strictly
+// limited to active corporate members of America Makes in good standing.
+// Redistribution to the general public or non-members is strictly prohibited.
+// Redistribution of any Generated Artifacts or outputs outside your organization is forbidden.
+//
+// See the accompanying LICENSE file for the full terms of this agreement.
+
 //! Reading the columns of a Parquet member of an archive: **each column chunk that is needed is read whole, in one request, checked against the CRC-32 the writer recorded, and
 //! decoded from memory** (the benchmark of `tooling/member-bench` measured this at twice the speed of Parquet's own page-by-page reads, with the check costing nothing measurable).
 
