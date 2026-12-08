@@ -32,7 +32,7 @@ use parquet::file::statistics::Statistics;
 use super::super::layout;
 use super::contents::{Contents, FileBytes, Place};
 use super::pq::{corrupt, parquet_error, read_footer};
-use super::read::read_columns;
+use super::read::{read_columns, Scan};
 
 fn not_present(what: &str) -> Error {
     Error::new(ErrorKind::NotPresent {
@@ -195,15 +195,26 @@ pub(crate) fn read_events(
     match contents.by_sensor.as_ref().filter(|p| !p.crcs.is_empty()) {
         Some(place) => {
             let groups = groups_of(bytes.as_ref(), place, name, label)?;
-            let batches = read_columns(bytes, place, &COLUMNS, Some(groups), context)?;
+            let mut scan = Scan::new();
+            let batches = read_columns(bytes, place, &COLUMNS, Some(groups), context, &mut scan)?;
+            scan.finish(context);
             collect(&batches, name, label, 0, &mut found)?;
         }
         None => {
+            // the rows to be read are the rows of the chunks that hold the series, so the progress of a read over many chunks runs from 0 to that total
+            let mut scan = Scan::of(holding.iter().map(|&k| contents.chunks[k].rows).sum());
             for k in holding {
-                let batches =
-                    read_columns(bytes, &contents.chunks[k].place, &COLUMNS, None, context)?;
+                let batches = read_columns(
+                    bytes,
+                    &contents.chunks[k].place,
+                    &COLUMNS,
+                    None,
+                    context,
+                    &mut scan,
+                )?;
                 collect(&batches, name, label, k, &mut found)?;
             }
+            scan.finish(context);
             found.sort_by_key(|f| (f.ts, f.order));
         }
     }

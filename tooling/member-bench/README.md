@@ -59,11 +59,11 @@ The raw lines are in [`results/`](results).
 
 | Format | Stored | Ratio | Write MB/s (raw) | Headroom (4 lasers at 100 kHz) | Layer end p50 / p99 / max | End of build |
 |---|---|---|---|---|---|---|
-| `h5` | 14.26 GB | 5.52× | 166 | 14.3× | 17.8 / 26.8 / 46.9 ms | 6.7 s (seal) |
-| `h5enc` | 8.47 GB | 9.31× | 183 | 15.8× | 15.4 / 23.0 / 31.9 ms | 1.8 s (seal) |
-| **`pq`** | **7.94 GB** | **9.93×** | **456** | **39.3×** | **3.3 / 7.6 / 36.9 ms** | 0.02 s |
-| `pq-zstd9` | 7.75 GB | 10.17× | 156 | 13.5× | 6.5 / 12.0 / 26.0 ms | 0.02 s |
-| `native` | 7.85 GB | 10.04× | 299 | 25.7× | 3.3 / 6.7 / 38.2 ms | 0.06 s |
+| `h5` | 14.26 GB | 5.52× | 166 | 14.3× | 17.8 / 26.8 / 52.6 ms | 6.7 s (seal) |
+| `h5enc` | 8.47 GB | 9.31× | 183 | 15.8× | 15.4 / 23.0 / 34.1 ms | 2.0 s (seal) |
+| **`pq`** | **7.94 GB** | **9.93×** | **456** | **39.3×** | **3.4 / 7.6 / 38.8 ms** | 0.02 s |
+| `pq-zstd9` | 7.75 GB | 10.17× | 156 | 13.5× | 6.5 / 12.1 / 30.3 ms | 0.02 s |
+| `native` | 7.85 GB | 10.04× | 299 | 25.7× | 3.3 / 6.7 / 38.2 ms | 0.05 s |
 
 **Read, 3,000 layers (12,000 members)**
 
@@ -327,6 +327,13 @@ Sensor queries, 600 layers, best of 3 (ms, median of 3 rounds; `pq` is the spec'
 - The write headroom was 31.5× against 12.9× for V18 (CPU at 82 to 96%); the files were 3.48 and 3.61 GB.
 
 The Phase 1 conclusions stand. The library's reader checks sensor chunks against the CRC-32s in the layer record and the index. A second review round found that it read a member with an *empty* CRC list unchecked, and that, without the index, it read the consolidated sensor member with no CRCs. Both are fixed: a missing CRC-32 is always an error, and without the index sensor reads come from the chunks.
+
+**A third round (2026-12-08)** found five more, one in this harness and four in the library:
+
+- **`summarize.py` printed the last repeat's layer-end latencies and end-of-build time under a "median of repeats" label.** It takes the median now. The first-pass table (3 repeats, 3,000 layers) had three figures off by a little; they are corrected above: `pq` layer end p50 3.4 ms (was 3.3) and max 38.8 (36.9), `h5enc` end of build 2.0 s (1.8) and layer-end max 34.1 (31.9), `h5` layer-end max 52.6 (46.9), `pq-zstd9` p99 12.1 (12.0) and max 30.3 (26.0), `native` end of build 0.05 s (0.06). No conclusion moves.
+- The library's deep check compared the index with the layer records but never the footers the index keeps with the members' own, and a swapped pair of same-typed column names in a kept footer passed every check, since a CRC-32 is of bytes. It compares them now, and a read refuses a column chunk whose recorded CRC-32 is of another column's name.
+- The library's reads checked for cancellation only after fetching every column chunk they needed, and decoded batches of 65,536 rows against a contract of 10,000. They check before each chunk and decode batches of 10,000. Reading is no slower: in the bandwidth run at its baseline load (1 KiB images), a consumer had each layer readable 66 and 74 ms (median) after the writer was handed it in two runs, against 71 before, which is the run-to-run spread.
+- Sensor reads reported no progress, and laser reads one report at the end. Both report as they decode.
 
 ## Caveats
 

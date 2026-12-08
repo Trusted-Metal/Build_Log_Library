@@ -31,7 +31,7 @@ use super::super::layout;
 use super::super::KEY;
 use super::contents::{Contents, FileBytes, LaserPart};
 use super::live::Follow;
-use super::read::read_columns;
+use super::read::{read_columns, Scan};
 use super::walk::MembersWalk;
 use crate::toolkit::meta::Meta;
 
@@ -301,7 +301,16 @@ impl ColumnSource for MembersSource {
             let Some(part) = part else {
                 return empty(&name).with_precision(request.precision);
             };
-            let batches = read_columns(&self.bytes, &part.place, &[name.as_str()], None, context)?;
+            let mut scan = Scan::new();
+            let batches = read_columns(
+                &self.bytes,
+                &part.place,
+                &[name.as_str()],
+                None,
+                context,
+                &mut scan,
+            )?;
+            scan.finish(context);
             let whole = gather(&batches, &name)?.unwrap_or_else(|| empty(&name));
             if whole.len() != length {
                 return Err(Error::new(ErrorKind::Corrupt {
@@ -311,9 +320,6 @@ impl ColumnSource for MembersSource {
                         whole.len()
                     ),
                 }));
-            }
-            if let Some(progress) = &context.progress {
-                progress.report(length as u64, length as u64);
             }
             let cut = if range == (0..length) {
                 whole

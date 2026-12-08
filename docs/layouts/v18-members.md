@@ -244,6 +244,9 @@ and a second thread follows the file as the central service would, reading each 
   `Member_Kind` (0 laser member, 1 sensor chunk, 2 consolidated, 3 attachment), `Layer_Number`, `Laser_Number`, `Chunk_Number`, `Member_Name`, `Data_Offset`, `Data_Size`, `Row_Count`, `SHA256`, `Column_CRC32`
   (the layer record's `crcs`, as JSON), `Start_Laser_Time_Us`, `End_Laser_Time_Us`, `Source_Ts_Min`, `Source_Ts_Max`, `Layer_Id_Min`, `Layer_Id_Max`, `Sensor_Places` (a sensor chunk's `places`, as JSON; empty for other members), `Content_Leaves` (the record's `leaves` or `leaf`, as JSON;
   empty for the consolidated member) and `Parquet_Footer`. **implemented**
+- **A read can be stopped and followed.** Every read takes a `ReadContext` and does what the Model's contract says of a long read: it checks the cancel token before it fetches each column chunk and after each batch of at most
+  `CANCEL_CHECK_INTERVAL` (10,000) rows, and reports its progress after each such batch (rows decoded against the rows it will decode, never going backwards, with a last report that is complete). A sensor
+  read over many chunks reports against the rows of all of them. **implemented**
 - **Offsets are hints.** An offset in the index or a layer record is where the member was in the file that wrote it. A copy with members removed (section 11), or one whose members were appended in
   another order, has other offsets. Before using an offset the reader checks that the local header just before it names the expected member (one small read); if not, it finds the member by name in
   the central directory, or by walking a growing file. **implemented differently** (Phases 2c and 2d), the library never uses a recorded offset: a finished file's members are placed by
@@ -288,8 +291,10 @@ Three checks, all computed by the writer as it writes and recorded in the file:
 | Check | Covers | Recorded in | Proves |
 |---|---|---|---|
 | **Member hash** | every member's bytes: SHA-256 (and the ZIP's CRC-32) | layer records, `index.parquet` | the bytes of a member are the bytes that were written; on the wire, the central copy's member equals the capture's |
-| **Column-chunk CRC** | every column chunk of every Parquet member: CRC-32 of its bytes | layer records, `index.parquet` | what a reader decodes is what was written, checked on every read at no measurable cost (in place of Parquet page checksums, which the Rust writer cannot write) |
+| **Column-chunk CRC** | every column chunk of every Parquet member: CRC-32 of its bytes, with the name of its column | layer records, `index.parquet` | what a reader decodes is what was written, checked on every read at no measurable cost (in place of Parquet page checksums, which the Rust writer cannot write). A read refuses a column chunk with no CRC-32 recorded (an empty list included), one whose recorded column is not the one asked for, and one whose place lies outside its member. |
 | **Content digest** | every value: the digest of the live-feed contract (v0), with OPC UA leaves per **chunk** instead of per layer (below) | layer records (`leaves`), `end.json` (root) | the values are the values that were captured, whatever the bytes |
+
+- **The index is checked against the members.** The deep check compares each row of `index.parquet` with the layer records (member, SHA-256, CRC-32s, window, leaves) **and each footer the index keeps with the footer of the member itself**, byte for byte. A reader decodes through the kept footer, which says which column is at which place; a footer that named two columns of one type the other way round would answer for the wrong column and still pass the CRC-32, which is of bytes. **implemented**
 
 - **The library owns the digest** (`build_log_io::digest`, re-exported as `build_log::digest`): version 0 of the contract, whose vectors it reproduces exactly
   (`rust/io/tests/data/digest-v0-vectors.json`). **implemented** (Phase 2e)

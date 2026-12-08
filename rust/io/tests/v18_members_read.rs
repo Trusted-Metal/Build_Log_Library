@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use build_log_archive::{FileArchive, GrowingArchive, MANIFEST_MEMBER};
 use build_log_io::adapters::v18::input::{
@@ -27,8 +28,8 @@ use build_log_io::digest;
 use build_log_io::dispatch::{open, production};
 use build_log_model::{
     BuildSource, CancelToken, ChannelKey, ColumnData, ColumnRange, ColumnRequest, ContainerKind,
-    Error, ErrorKind, EventColumns, EventPlace, EventRequest, LaserKey, LayerId, Precision,
-    ReadContext, TimeValue,
+    Error, ErrorKind, EventColumns, EventKind, EventPlace, EventRequest, LaserKey, LayerId,
+    Precision, ReadContext, TimeValue, CANCEL_CHECK_INTERVAL,
 };
 
 struct TempDir(PathBuf);
@@ -684,4 +685,113 @@ fn without_the_index_sensor_records_come_from_the_chunks_and_never_from_an_unche
     let opened = open(production(), &stripped).unwrap();
     let diffs = differences(&snapshot(opened.source()), &golden());
     assert!(diffs.is_empty(), "{diffs:#?}");
+}
+
+#[test]
+fn a_crc_recorded_for_another_column_than_the_footer_names_is_refused() {
+    let dir = TempDir::new("swapped-names");
+    let whole = dir.path("m.lbl");
+    write_members(&whole, small_options());
+    // the CRC-32s of two columns of one type keep their places and bytes and swap their names: what a footer that names the columns the other way round would meet
+    let swapped = dir.path("swapped.lbl");
+    copy_without_index(&whole, &swapped, |name, bytes| {
+        if name != "build/layers/layer_00001.json" {
+            return bytes;
+        }
+        let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let laser = record["lasers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|l| l["laser"] == 1)
+            .unwrap();
+        for crc in laser["crcs"].as_array_mut().unwrap() {
+            let renamed = match crc["column"].as_str().unwrap() {
+                "Actual_X" => "Actual_Y",
+                "Actual_Y" => "Actual_X",
+                other => other,
+            }
+            .to_string();
+            crc["column"] = renamed.into();
+        }
+        serde_json::to_vec(&record).unwrap()
+    });
+    let opened = open(production(), &swapped).unwrap();
+    let e = opened
+        .source()
+        .read(&request(1, 1, "Actual_X"), &ReadContext::new())
+        .unwrap_err();
+    match e.kind() {
+        ErrorKind::Corrupt { detail } => assert!(
+            detail.contains("the CRC-32 recorded there is of the column `Actual_Y`"),
+            "{detail}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    opened
+        .source()
+        .read(&request(1, 1, "Power"), &ReadContext::new())
+        .expect("a column whose name is not swapped reads");
+}
+
+/// What a read tells its progress sink, in order.
+fn progress_of(read: impl FnOnce(&ReadContext)) -> Vec<(u64, u64)> {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let calls = Arc::clone(&calls);
+        move |done: u64, total: u64| calls.lock().unwrap().push((done, total))
+    };
+    read(&ReadContext::new().with_progress(Arc::new(sink)));
+    let got = calls.lock().unwrap().clone();
+    got
+}
+
+#[test]
+fn a_read_reports_its_progress_at_least_every_cancel_interval_and_ends_complete() {
+    let dir = TempDir::new("progress");
+    let whole = dir.path("m.lbl");
+    write_members(&whole, small_options());
+    let stripped = dir.path("stripped.lbl");
+    copy_without_index(&whole, &stripped, |_, bytes| bytes);
+    // the finished file reads the consolidated sensor member; without its index, the chunks
+    for path in [&whole, &stripped] {
+        let opened = open(production(), path).unwrap();
+        let laser = progress_of(|c| {
+            opened.source().read(&request(1, 1, "Power"), c).unwrap();
+        });
+        let sensor = progress_of(|c| {
+            let r = EventRequest::new(
+                EventKind::Sensor,
+                vec!["Chamber_Oxygen".to_string()],
+                EventPlace::Layer(LayerId(1)),
+            );
+            opened.source().read_events(&r, c).unwrap();
+        });
+        for (what, calls) in [("a laser column", &laser), ("a sensor series", &sensor)] {
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(!calls.is_empty(), "{what} in {name}: no progress at all");
+            assert!(
+                calls.windows(2).all(|w| w[0].0 <= w[1].0),
+                "{what} in {name}: progress went backwards: {calls:?}"
+            );
+            assert!(
+                calls.iter().all(|(done, total)| done <= total),
+                "{what} in {name}: {calls:?}"
+            );
+            let last = calls.last().unwrap();
+            assert_eq!(last.0, last.1, "{what} in {name} did not end complete");
+            // from nothing to the first report, and between reports, no more than the interval
+            let mut before = 0;
+            for (done, _) in calls {
+                assert!(
+                    done - before <= CANCEL_CHECK_INTERVAL as u64,
+                    "{what} in {name}: {before} to {done} is more than {CANCEL_CHECK_INTERVAL} values: {calls:?}"
+                );
+                before = *done;
+            }
+        }
+        // the laser column (24,963 samples after the trim) comes in batches of the interval, so the reads are several
+        assert!(laser.len() >= 3, "{laser:?}");
+        assert!(laser.last().unwrap().1 > 20_000, "{laser:?}");
+    }
 }

@@ -509,6 +509,71 @@ fn a_change_to_any_part_of_the_content_is_found_and_named() {
     assert!(content(&copy).is_ok());
 }
 
+/// The index with the Parquet footers of two of its members swapped: a valid index, and one that every other field of every row agrees with.
+fn index_with_swapped_footers(bytes: Vec<u8>) -> Vec<u8> {
+    use arrow_array::{Array, ArrayRef, BinaryArray, RecordBatch};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::arrow::ArrowWriter;
+    let batches: Vec<RecordBatch> =
+        ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
+            .unwrap()
+            .build()
+            .unwrap()
+            .map(|b| b.unwrap())
+            .collect();
+    assert_eq!(batches.len(), 1, "a small index is one batch");
+    let batch = &batches[0];
+    let at = batch.schema().index_of(layout::INDEX_FOOTER).unwrap();
+    let footers = batch
+        .column(at)
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap();
+    let mut kept: Vec<Vec<u8>> = (0..footers.len())
+        .map(|i| footers.value(i).to_vec())
+        .collect();
+    let rows: Vec<usize> = (0..kept.len()).filter(|&i| !kept[i].is_empty()).collect();
+    assert!(rows.len() >= 2 && kept[rows[0]] != kept[rows[1]]);
+    kept.swap(rows[0], rows[1]);
+    let swapped: ArrayRef = Arc::new(BinaryArray::from_iter_values(kept));
+    let mut columns = batch.columns().to_vec();
+    columns[at] = swapped;
+    let batch = RecordBatch::try_new(batch.schema(), columns).unwrap();
+    let mut out = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut out, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    out
+}
+
+#[test]
+fn an_index_whose_footers_are_not_the_members_own_is_not_accepted_as_done() {
+    let dir = TempDir::new("footers");
+    let (path, _) = finished(&dir, "b.lbl", 3, true);
+    assert!(content(&path).is_ok());
+    let changed = dir.path("swapped.lbl");
+    copy_with(&path, &changed, |name, bytes| {
+        if name == "build/index.parquet" {
+            index_with_swapped_footers(bytes)
+        } else {
+            bytes
+        }
+    });
+    let c = content(&changed);
+    assert!(!c.is_ok(), "{c:?}");
+    assert!(
+        c.mismatches
+            .iter()
+            .any(|m| m.contains("the footer the index keeps of")),
+        "{:#?}",
+        c.mismatches
+    );
+    assert!(!open(production(), &changed)
+        .unwrap()
+        .check_done()
+        .unwrap()
+        .is_done());
+}
 #[test]
 fn a_member_appended_after_the_end_is_outside_the_root_and_does_not_undo_the_check() {
     let dir = TempDir::new("late");

@@ -36,7 +36,7 @@ use super::contents::{
     by_name, read_checked, read_json, ChunkPart, Contents, LaserPart, Place, JSON_LIMIT,
 };
 use super::leaves::{self, ChannelHashes};
-use super::pq::{corrupt, parquet_error, sha256_hex};
+use super::pq::{corrupt, footer_of, parquet_error, sha256_hex};
 use crate::digest::{self, ContentCheck, LayerCheck, Leaves, SetHash};
 
 /// The bytes read at a time when a large member is hashed.
@@ -51,6 +51,8 @@ struct Findings {
     mismatches: Vec<String>,
     /// Every record of every chunk checked.
     records: SetHash,
+    /// The footer of every Parquet member read, by the member's name: what an index's cached footers are compared with.
+    footers: BTreeMap<String, Vec<u8>>,
 }
 
 fn member_bytes(bytes: &dyn ReadAt, place: &Place) -> Result<Vec<u8>, Error> {
@@ -163,8 +165,16 @@ fn decode_laser(raw: Vec<u8>, member: &str) -> Result<(ChannelHashes, u64), Erro
 }
 
 impl Findings {
+    /// Keeps the footer of a member's bytes (a member that has none is reported when it is decoded).
+    fn keep_footer(&mut self, member: &str, raw: &[u8]) {
+        if let Ok(footer) = footer_of(raw) {
+            self.footers.insert(member.to_string(), footer.to_vec());
+        }
+    }
+
     fn hashed(&mut self, place: &Place, raw: &[u8]) {
         self.members += 1;
+        self.keep_footer(&place.member, raw);
         if place.sha256.is_empty() {
             self.mismatches
                 .push(format!("`{}` has no recorded SHA-256", place.member));
@@ -280,6 +290,7 @@ impl Found {
             Task::BySensor(place) => {
                 self.findings.members += 1;
                 let raw = member_bytes(bytes, place)?;
+                self.findings.keep_footer(&place.member, &raw);
                 let sha = sha256_hex(&raw);
                 self.by_sensor = Some((
                     sha,
@@ -295,6 +306,7 @@ impl Found {
         self.findings.members += other.findings.members;
         self.findings.mismatches.extend(other.findings.mismatches);
         self.findings.records.merge(&other.findings.records);
+        self.findings.footers.extend(other.findings.footers);
         self.attachments.extend(other.attachments);
         if other.by_sensor.is_some() {
             self.by_sensor = other.by_sensor;
@@ -396,6 +408,29 @@ fn is_attachment(name: &str) -> bool {
 
 fn chunks_of(c: &Contents) -> BTreeMap<u32, &ChunkPart> {
     c.chunks.iter().map(|p| (p.chunk, p)).collect()
+}
+
+/// The footers an index keeps against the members' own. A read decodes a member through the footer the index kept, which says which column is at which place; a footer that names the
+/// columns differently (two of one type swapped) would answer for the wrong column and still pass its CRC-32, which is of bytes and not of names. So each kept footer must be byte for
+/// byte the footer of its member (`actual`, from the members the check has read).
+fn compare_footers(index: &Contents, actual: &BTreeMap<String, Vec<u8>>, out: &mut Vec<String>) {
+    let places = index
+        .lasers
+        .values()
+        .map(|p| &p.place)
+        .chain(index.chunks.iter().map(|c| &c.place))
+        .chain(index.by_sensor.iter());
+    for place in places {
+        let (Some(kept), Some(own)) = (&place.footer, actual.get(&place.member)) else {
+            continue;
+        };
+        if own.as_slice() != kept.as_slice() {
+            out.push(format!(
+                "the footer the index keeps of `{}` is not the footer of the member",
+                place.member
+            ));
+        }
+    }
 }
 
 /// The differences between what the index says of the data members and what the layer records say.
@@ -534,6 +569,7 @@ pub(crate) fn check_content(
     if names.contains_key(index_name.as_str()) {
         let index = Contents::of_finished(bytes, members, Some(&index_name))?;
         compare_index(&records, &index, &mut f.mismatches);
+        compare_footers(&index, &f.footers, &mut f.mismatches);
         if let (Some(i), Some(sha)) = (&index.by_sensor, &by_sensor_sha) {
             if &i.sha256 != sha {
                 f.mismatches.push(format!(

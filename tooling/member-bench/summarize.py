@@ -22,9 +22,8 @@ def main(path):
           f"{'layer end p50/p99/max ms':>28}{'ending s':>10}{'peak MB':>9}")
     for name, rs in writes.items():
         med = lambda f: statistics.median(f(r) for r in rs)
-        end = rs[-1]["latency"]["layer_end"]
-        ending = rs[-1]["ending"]
-        ending_s = ending.get("seal_s", ending.get("finish_s", 0)) + ending.get("close_s", 0)
+        end = {k: med(lambda r: r["latency"]["layer_end"][k]) for k in ("p50_ms", "p99_ms", "max_ms")}
+        ending_s = med(lambda r: r["ending"].get("seal_s", r["ending"].get("finish_s", 0)) + r["ending"].get("close_s", 0))
         peak = max(mem.get(f"write_{name}_{i + 1}", 0) for i in range(len(rs)))
         print(f"{name:<10}{rs[-1]['layers']:>7}{rs[-1]['file_bytes_final'] / 1e9:>8.2f}{med(lambda r: r['compression_ratio']):>8.2f}"
               f"{med(lambda r: r['raw_mb_s_in_sink']):>10.0f}{med(lambda r: r['realtime_factor_headroom']):>9.1f}x"

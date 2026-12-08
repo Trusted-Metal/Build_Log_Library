@@ -88,6 +88,8 @@ pub(crate) struct ChunkPart {
     /// The layer whose record lists it; 0 for a chunk that `build/end.json` lists.
     pub listed_by: u32,
     pub place: Place,
+    /// The records it holds.
+    pub rows: u64,
     pub places: BTreeMap<String, BTreeMap<u32, u64>>,
     /// The content digest's leaf of its records that was recorded, in hex.
     pub leaf: String,
@@ -279,6 +281,7 @@ impl Contents {
             chunk: c.chunk,
             listed_by,
             place,
+            rows: c.rows,
             places: c.places,
             leaf: c.leaf,
         });
@@ -372,6 +375,7 @@ impl Contents {
                             chunk: chunk.value(i),
                             listed_by: layer.value(i),
                             place,
+                            rows: rows.value(i),
                             places,
                             leaf: serde_json::from_str(leaves.value(i))
                                 .map_err(|e| declared(&e.to_string()))?,
