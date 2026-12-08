@@ -279,6 +279,26 @@ struct Chunk {
     size: u64,
     known: Known,
     stats: Option<ChunkStats>,
+    crcs: Vec<ColCrc>,
+}
+
+/// The CRCs a verifying read checks against. Asking for verification when none were recorded or loaded is an error, not a
+/// read that skips the check and reports itself verified.
+pub fn crcs_to_verify<'a>(
+    verify: bool,
+    what: &str,
+    crcs: &'a [ColCrc],
+) -> Res<Option<&'a [ColCrc]>> {
+    if !verify {
+        return Ok(None);
+    }
+    if crcs.is_empty() {
+        return Err(format!(
+            "no column-chunk CRC-32s are available for {what} (a finished archive needs --index to load them)"
+        )
+        .into());
+    }
+    Ok(Some(crcs))
 }
 
 pub struct MemberSrc {
@@ -355,6 +375,7 @@ impl MemberSrc {
                                 size: r.m.size,
                                 known,
                                 stats: None,
+                                crcs: r.m.crcs,
                             });
                         } else if r.kind == 0 {
                             layers = layers.max(r.layer);
@@ -376,6 +397,7 @@ impl MemberSrc {
                                 size: r.m.size,
                                 known,
                                 stats: Some(r.stats),
+                                crcs: r.m.crcs,
                             });
                         }
                     }
@@ -405,6 +427,7 @@ impl MemberSrc {
                                 size: e.size,
                                 known: Known::Nothing,
                                 stats: None,
+                                crcs: Vec::new(),
                             });
                         }
                     }
@@ -436,6 +459,7 @@ impl MemberSrc {
                             size: c.m.size,
                             known: Known::Nothing,
                             stats: Some(c.stats.clone()),
+                            crcs: c.m.crcs.clone(),
                         });
                     }
                 }
@@ -524,8 +548,14 @@ impl Src for MemberSrc {
         let (kind, chunk, verify, prefetch) = (self.kind, self.chunk, self.verify, self.prefetch);
         let (m, s) = self.member(layer, laser)?;
         let crcs = m.crcs.clone();
+        // a member of the native format keeps its CRC-32s in its own chunk table and is always checked
+        let checked = if matches!(kind, Kind::Pq { .. }) {
+            crcs_to_verify(verify, &format!("layer {layer} laser {laser}"), &crcs)?
+        } else {
+            None
+        };
         let opts = ReadOpts {
-            crcs: (verify && !crcs.is_empty()).then_some(crcs.as_slice()),
+            crcs: checked,
             rows,
             prefetch,
         };
@@ -568,6 +598,7 @@ impl Src for MemberSrc {
     /// match (a chunk spans seconds, a sensor's row group can span the build).
     fn sensors(&mut self, f: &SensorFilter) -> Res<Vec<SensorRow>> {
         let file = self.file.clone();
+        let verify = self.verify;
         let wants_sensor = f.sensor.is_some() || (f.ts.is_none() && f.layer.is_none());
         if let (Some(c), true) = (&mut self.by_sensor, wants_sensor) {
             let s = Slice {
@@ -575,7 +606,8 @@ impl Src for MemberSrc {
                 base: c.offset,
                 len: c.size,
             };
-            return read_sensor_consolidated(&s, &mut c.known, f);
+            let crcs = crcs_to_verify(verify, "the consolidated sensor member", &c.crcs)?;
+            return read_sensor_consolidated(&s, &mut c.known, f, crcs);
         }
         let mut out = Vec::new();
         for c in self.chunks.iter_mut() {
@@ -599,7 +631,8 @@ impl Src for MemberSrc {
                 base: c.offset,
                 len: c.size,
             };
-            out.extend(read_sensor_chunk(&s, &mut c.known, f)?);
+            let crcs = crcs_to_verify(verify, "a sensor chunk", &c.crcs)?;
+            out.extend(read_sensor_chunk(&s, &mut c.known, f, crcs)?);
         }
         Ok(out)
     }

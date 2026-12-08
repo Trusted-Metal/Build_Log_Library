@@ -602,10 +602,15 @@ fn read_pq(
 ) -> Res<Cols> {
     let meta = pq_metadata(s, known, opts.rows.is_some())?;
     let total = meta.metadata().file_metadata().num_rows() as usize;
-    let selection = opts
-        .rows
-        .clone()
-        .map(|r| RowSelection::from_consecutive_ranges(std::iter::once(r), total));
+    // our delta coding restarts every `chunk` values, so a range is read from the restart point before it and the values
+    // before the range are dropped after decoding
+    let lead = match (&opts.rows, ourcodec) {
+        (Some(r), true) => r.start % chunk,
+        _ => 0,
+    };
+    let selection = opts.rows.clone().map(|r| {
+        RowSelection::from_consecutive_ranges(std::iter::once(r.start - lead..r.end), total)
+    });
     let mut out = Cols::default();
     let mut zs: [Vec<u32>; 6] = Default::default();
     let mut take = |batch: RecordBatch| -> Res<()> {
@@ -693,6 +698,18 @@ fn read_pq(
             let mut v = Vec::with_capacity(zs[k].len());
             codec::decode(&zs[k], chunk, &mut v);
             out.pos[k] = Some(v);
+        }
+    }
+    if lead > 0 {
+        // power and state were read from the restart point too, so every column gets the same prefix dropped
+        for v in out.pos.iter_mut().flatten() {
+            v.drain(..lead);
+        }
+        if let Some(v) = out.power.as_mut() {
+            v.drain(..lead);
+        }
+        if let Some(v) = out.state.as_mut() {
+            v.drain(..lead);
         }
     }
     Ok(out)
@@ -893,12 +910,60 @@ pub struct SensorRow {
     pub layer: u32,
 }
 
-/// The records of one sensor chunk that pass `f`.
-pub fn read_sensor_chunk(s: &Slice, known: &mut Known, f: &SensorFilter) -> Res<Vec<SensorRow>> {
+/// Reads every column chunk of the row groups `groups` (all of them if `None`) whole, checks each against its recorded CRC-32
+/// and keeps it in memory for Parquet's reader. A column chunk with no recorded CRC-32 is an error, not a skipped check.
+fn checked_member(
+    s: &Slice,
+    meta: &ArrowReaderMetadata,
+    groups: Option<&[usize]>,
+    crcs: &[ColCrc],
+) -> Res<Checked> {
+    let md = meta.metadata();
+    let mut parts = Vec::new();
+    for (i, rg) in md.row_groups().iter().enumerate() {
+        if groups.is_some_and(|g| !g.contains(&i)) {
+            continue;
+        }
+        for (k, c) in rg.columns().iter().enumerate() {
+            let (start, len) = c.byte_range();
+            let recorded = crcs
+                .iter()
+                .find(|r| (r.start, r.len) == (start, len))
+                .ok_or_else(|| format!("no CRC-32 was recorded for column {k} of row group {i}"))?;
+            let bytes = s.get_bytes(start, len as usize)?;
+            if crc32fast::hash(&bytes) != recorded.crc {
+                return Err(
+                    format!("column {k} of row group {i} does not match its CRC-32").into(),
+                );
+            }
+            parts.push((start, bytes));
+        }
+    }
+    Ok(Checked {
+        base: s.clone(),
+        parts: Arc::new(parts),
+    })
+}
+
+/// The records of one sensor chunk that pass `f`; with `crcs`, every column chunk is checked against its CRC-32 first.
+pub fn read_sensor_chunk(
+    s: &Slice,
+    known: &mut Known,
+    f: &SensorFilter,
+    crcs: Option<&[ColCrc]>,
+) -> Res<Vec<SensorRow>> {
     let meta = pq_metadata(s, known, false)?;
-    let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(s.clone(), meta)
-        .with_batch_size(1 << 20)
-        .build()?;
+    let reader = match crcs {
+        Some(crcs) => {
+            let checked = checked_member(s, &meta, None, crcs)?;
+            ParquetRecordBatchReaderBuilder::new_with_metadata(checked, meta)
+                .with_batch_size(1 << 20)
+                .build()?
+        }
+        None => ParquetRecordBatchReaderBuilder::new_with_metadata(s.clone(), meta)
+            .with_batch_size(1 << 20)
+            .build()?,
+    };
     sensor_rows(reader, f)
 }
 
@@ -1091,6 +1156,7 @@ pub fn read_sensor_consolidated(
     s: &Slice,
     known: &mut Known,
     f: &SensorFilter,
+    crcs: Option<&[ColCrc]>,
 ) -> Res<Vec<SensorRow>> {
     use parquet::file::statistics::Statistics;
     let meta = pq_metadata(s, known, false)?;
@@ -1122,9 +1188,19 @@ pub fn read_sensor_consolidated(
     if groups.is_empty() {
         return Ok(Vec::new());
     }
-    let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(s.clone(), meta)
-        .with_row_groups(groups)
-        .with_batch_size(1 << 20)
-        .build()?;
+    // only the row groups the statistics let through are read, so only their column chunks are checked
+    let reader = match crcs {
+        Some(crcs) => {
+            let checked = checked_member(s, &meta, Some(&groups), crcs)?;
+            ParquetRecordBatchReaderBuilder::new_with_metadata(checked, meta)
+                .with_row_groups(groups)
+                .with_batch_size(1 << 20)
+                .build()?
+        }
+        None => ParquetRecordBatchReaderBuilder::new_with_metadata(s.clone(), meta)
+            .with_row_groups(groups)
+            .with_batch_size(1 << 20)
+            .build()?,
+    };
     sensor_rows(reader, f)
 }

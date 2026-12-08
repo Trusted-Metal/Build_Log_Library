@@ -29,10 +29,11 @@ $dockerfile = "FROM $Image`nRUN apt-get update -qq && apt-get install -y -qq lib
 $dockerfile | docker build -q -t mbench-bookworm -
 if ($LASTEXITCODE -ne 0) { throw 'docker build failed' }
 
+$realArg = "'" + ("/real/$realName").Replace("'", "'\''") + "'" # one shell word, whatever the file is called
 $script = 'dpkg -s libhdf5-dev | grep ^Version | tee /results/libhdf5_version.txt && ' +
 'cd tooling/member-bench && cargo build --release 2>&1 | tail -3 && ' +
 "sed 's/\r$//' phase1.sh > /tmp/phase1.sh && " +
-"bash /tmp/phase1.sh /cargo-target/release/member-bench /real/$realName /results /work $Layers $Kills 40 '$Stages'"
+"bash /tmp/phase1.sh /cargo-target/release/member-bench $realArg /results /work $Layers $Kills 40 '$Stages'"
 docker run --rm `
     -v "${repo}:/src" -v "mbench-target:/cargo-target" -v "lbl-cargo:/usr/local/cargo/registry" -v "mbench-work:/work" `
     -v "${realDir}:/real:ro" -v "${Results}:/results" `

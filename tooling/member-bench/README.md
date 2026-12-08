@@ -178,6 +178,8 @@ rounds, with the processor's performance recorded for every run (100 to 123% in 
 | R8 the records labelled with one layer | 15.0 | 1.0 | 1.2 | **1.3** |
 | Reader peak memory | 180 MB | 169 MB | 159 MB | **170 MB** |
 
+(The sensor rows of the last column were not CRC-checked, and the live readers below did not check sensor chunks; see [Review corrections](#review-corrections-and-a-re-run-2026-12-08), which re-ran them checked.)
+
 **3,000 layers, 9,975,335 sensor records: what is stored**
 
 | | `h5enc` | `pq` (spec) | `pq` + page statistics, float64 values | `pq` + consolidated sensors |
@@ -291,6 +293,40 @@ included.
    power cut needs, costs 2 to 3 ms (p50) per layer and about 5% of a 36× headroom: **fsync at every layer end**.
 8. **Readers do not slow the writer down enough to matter**: with 16 live readers the writer still kept real time (worst lag
    53 ms) and each reader had a layer's data, checked, 0.26 s (p50) after the layer ended.
+
+## Review corrections and a re-run (2026-12-08)
+
+A review of the pull request found six faults in this harness. All six are fixed; this section says what each changed in the recorded results.
+
+| Fault | What it meant | Fixed |
+|---|---|---|
+| `--verify-crc` did not check sensor data. Sensor chunks and the consolidated sensor member were read without their recorded CRC-32s (the writer had recorded them), in `read`, `verify`, `check-source` and the live reader. | **The sensor rows of the "column chunks + CRC-32" column of the Phase 1 read tables, and the live readers' sensor reads, were not checked.** Laser data always was. | Sensor chunks and the consolidated member are read whole and checked as laser members are (only the row groups a query reads are checked in the consolidated member). A corrupted byte in a chunk or in the consolidated member is now refused, naming the column. |
+| `--verify-crc` on a finished file opened without `--index` silently skipped the check (that path has no CRCs). | No recorded run is affected: every `--verify-crc` run passes `--index`. | It is an error now. |
+| A malformed CRC list in the index was read as an empty list, which disabled the check. | None recorded. | The JSON error propagates. |
+| A range read of `pqcodec` (our delta coding in Parquet) started its decoding at the range, not at the restart point before it. | None recorded: `pqcodec` appears only in the first-pass size comparison, and R6r was not run on it. | The read starts at the restart point and drops the values before the range; R6r on `pqcodec` and `pq` give the same checksum at an offset inside a restart. |
+| `run.ps1` and `phase1.ps1` passed paths with spaces to `Start-Process` unquoted. | None recorded (no input or output path had a space). | Each argument is quoted. |
+| `run_linux.ps1` put the source file name in the bash command unquoted. | Same. | The name is one quoted shell word. |
+
+**The re-run.** `phase1.ps1 -Stage interleaved -Layers 600` and `-Stage readers`, with the corrected harness, on Windows (results: [`2026-12-08_sensor_crc_windows.jsonl`](results/2026-12-08_sensor_crc_windows.jsonl)). The original input, `Story7.5.1.1.h5`, was not available, so the source is `Story 9.1.12_UpdatedSmoothingTest.h5` (V17, 890 layers, 2 lasers, about 4 s a layer, a file name with spaces). **Its absolute figures are not comparable with the tables above**; compare within the run. The machine ran at 80 to 96% of its nominal speed.
+
+Sensor queries, 600 layers, best of 3 (ms, median of 3 rounds; `pq` is the spec's members with the consolidated sensor member):
+
+| Query | `h5enc` | `pq` page by page | `pq` whole column chunks | **`pq` column chunks + CRC-32 (sensors now checked)** |
+|---|---|---|---|---|
+| R2 all sensors, 1 s window | 12.2 / 17.0 / 8.6 | 0.2 | 0.2 | **0.1** |
+| R2 all sensors, 1 min window | 13.3 / 12.4 / 10.2 | 2.3 / 2.7 / 2.2 | 2.1 / 2.6 / 2.3 | **0.9 / 1.1 / 1.1** |
+| R2 all sensors, 1 h window | 132.5 / 125.8 / 122.5 | 147.2 / 154.0 / 149.3 | 157.6 / 158.3 / 156.3 | **89.1 / 83.2 / 88.4** |
+| R4 one sensor, whole build (0.1 Hz / 10 Hz) | 0.6 / 64.7 | 0.6 / 38.8 | 0.7 / 35.7 | **0.4 / 32.5** |
+| R8 the records of one layer | 19.8 / 15.3 / 13.7 | 1.2 | 1.5 / 1.4 / 1.4 | **0.6 / 0.7 / 0.6** |
+
+(Where three values are given they are the start, middle and end of the build.)
+
+- **Checking sensor data costs nothing measurable; it is faster.** A checked read fetches each column chunk in one request, and the page-by-page reader does not. (The "whole column chunks" column applies that to laser members only; its sensor reads are page by page, as before.) The 1 h window, the one query where V18 was ahead in the first Phase 1 table, is now the members' by about 30%.
+- The checked reads return the same checksums as the unchecked ones on every laser and sensor query.
+- Live readers, which now check sensor chunks too (writer in real time, 40 layers): the writer kept real time with 0, 1, 4 and 16 readers (worst lag 30 to 49 ms, headroom 15.6 to 17.7×), and the worst reader's data was decoded and checked 83, 81 and 153 ms (p50) after a layer ended with 1, 4 and 16 readers.
+- The write headroom was 31.5× against 12.9× for V18 (CPU at 82 to 96%); the files were 3.48 and 3.61 GB.
+
+The Phase 1 conclusions stand. The library's reader has always checked sensor chunks (their CRC-32s are in the layer record and the index, and a missing CRC-32 is an error there), so none of this reaches it.
 
 ## Caveats
 

@@ -16,9 +16,18 @@ $exe = Join-Path $PSScriptRoot 'target\release\member-bench.exe'
 New-Item -ItemType Directory -Force $Out | Out-Null
 $results = Join-Path $Out 'results.jsonl'
 
+function ConvertTo-ArgumentList([string[]] $argv) {
+    # Start-Process joins -ArgumentList into one command line without quoting its elements, so a path with a space would split
+    $argv | ForEach-Object {
+        $s = $_ -replace '(\\*)"', '$1$1\"' # backslashes before a quote are doubled and the quote escaped
+        $s = $s -replace '(\\+)$', '$1$1'   # and so are those before the closing quote
+        '"' + $s + '"'
+    }
+}
+
 function Invoke-Measured([string[]] $argv, [string] $tag) {
     $stdout = Join-Path $Out "$tag.out"; $stderr = Join-Path $Out "$tag.err"
-    $p = Start-Process $exe -ArgumentList $argv -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -WindowStyle Hidden
+    $p = Start-Process $exe -ArgumentList (ConvertTo-ArgumentList $argv) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -WindowStyle Hidden
     $null = $p.Handle # without this, ExitCode reads as empty once the process has exited
     $peak = 0
     while (-not $p.HasExited) {

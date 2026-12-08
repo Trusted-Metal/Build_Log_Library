@@ -223,7 +223,7 @@ pub fn read_index(bytes: Vec<u8>) -> Res<Vec<IndexRow>> {
                     offset: offset.value(i),
                     size: size.value(i),
                     sha256: sha.value(i).to_string(),
-                    crcs: serde_json::from_str(crcs.value(i)).unwrap_or_default(),
+                    crcs: serde_json::from_str(crcs.value(i))?,
                 },
                 stats: ChunkStats {
                     rows: rows.value(i),

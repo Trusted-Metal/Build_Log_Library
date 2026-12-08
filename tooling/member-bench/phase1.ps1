@@ -26,8 +26,17 @@ function Add-Result($j, [string] $tag) {
     ($j | ConvertTo-Json -Compress -Depth 8) | Add-Content -Encoding utf8 $results
 }
 
+function ConvertTo-ArgumentList([string[]] $argv) {
+    # Start-Process joins -ArgumentList into one command line without quoting its elements, so a path with a space would split
+    $argv | ForEach-Object {
+        $s = $_ -replace '(\\*)"', '$1$1\"' # backslashes before a quote are doubled and the quote escaped
+        $s = $s -replace '(\\+)$', '$1$1'   # and so are those before the closing quote
+        '"' + $s + '"'
+    }
+}
+
 function Start-Bench([string[]] $argv, [string] $tag) {
-    $p = Start-Process $exe -ArgumentList $argv -RedirectStandardOutput (Join-Path $Out "$tag.out") `
+    $p = Start-Process $exe -ArgumentList (ConvertTo-ArgumentList $argv) -RedirectStandardOutput (Join-Path $Out "$tag.out") `
         -RedirectStandardError (Join-Path $Out "$tag.err") -PassThru -WindowStyle Hidden
     $null = $p.Handle # without this, ExitCode reads as empty once the process has exited
     $p
@@ -141,6 +150,7 @@ switch ($Stage) {
         $f = Join-Path $Out 'd_pq_consolidated.lbl'; Remove-Item $f -ErrorAction SilentlyContinue
         Invoke-Measured (@('write', '--format', 'pq', '--path', $f, '--max-layers', $Layers, '--consolidate-sensors') + $source) 'write_d_pq_consolidated'
         Invoke-Measured @('read', '--path', $f, '--index') 'read_d_index'
+        Invoke-Measured @('read', '--path', $f, '--index', '--verify-crc') 'read_d_index_crc'
         Invoke-Measured @('verify', '--a', $f, '--b', $f, '--index-a') 'verify_d_consolidated_against_chunks'
         foreach ($line in python (Join-Path $PSScriptRoot 'inspect_archives.py') $f) { Add-Result ($line | ConvertFrom-Json) 'inspect' }
         Remove-Item $f

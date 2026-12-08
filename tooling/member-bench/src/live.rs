@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::layout::Res;
-use crate::members::{read_member, read_sensor_chunk, Known, ReadOpts, SensorFilter, Slice};
+use crate::members::{read_member, read_sensor_chunk, Kind, Known, ReadOpts, SensorFilter, Slice};
 use crate::record::LayerRecord;
-use crate::source::{kind_from_header, END, HEADER, INDEX};
+use crate::source::{crcs_to_verify, kind_from_header, END, HEADER, INDEX};
 use crate::zip64::{next_member, read_at};
 use crate::{now_us, Args, Lat};
 
@@ -77,7 +77,11 @@ pub fn run(a: &Args) -> Res<()> {
                 len: l.m.size,
             };
             let opts = ReadOpts {
-                crcs: (verify && !l.m.crcs.is_empty()).then_some(l.m.crcs.as_slice()),
+                crcs: crcs_to_verify(
+                    verify && matches!(kind, Kind::Pq { .. }),
+                    "a laser member",
+                    &l.m.crcs,
+                )?,
                 rows: None,
                 prefetch: true,
             };
@@ -90,8 +94,9 @@ pub fn run(a: &Args) -> Res<()> {
                 base: c.m.offset,
                 len: c.m.size,
             };
-            records +=
-                read_sensor_chunk(&s, &mut Known::Nothing, &SensorFilter::default())?.len() as u64;
+            let crcs = crcs_to_verify(verify, "a sensor chunk", &c.m.crcs)?;
+            records += read_sensor_chunk(&s, &mut Known::Nothing, &SensorFilter::default(), crcs)?
+                .len() as u64;
             bytes += c.m.size;
         }
         decode.push(t.elapsed());
