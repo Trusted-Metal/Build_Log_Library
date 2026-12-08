@@ -16,15 +16,21 @@
 //!
 //! `cargo run --release -p build-log-io --example v18_sample -- <output.lbl> [--layers N] [--exposure-ms M]`
 //!
+//! With `--image-mb M` it is the bandwidth run instead: the images are M MiB of random bytes (`--cameras N`, one or two, gives two or four a layer), every writer call is timed, a second thread
+//! follows the file and reads what lands in it (`--no-consumer` turns it off), and the report ends with the writer's headroom against a layer every `--layer-s S` seconds (default 5).
+//! Real layers are `--exposure-ms 4000`; the sizes in `docs/layouts/v18-members.md` section 7 are `--layers 100 --exposure-ms 4000 --image-mb 18.4`.
+//!
 //! Everything in it is made up. The laser data follows the shape of the fixture's: the commanded position is held for a stretch and then steps to the next point of a hatch line, and
 //! the actual position follows it a few counts behind with noise of a few counts. The sensors are noise around a level, and the images are gradients. The library's V18 miniature
 //! (`testdata/v18_members.lbl`) is this sample with `--layers 3 --exposure-ms 50`.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use build_log_io::adapters::v18::write::{
     Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, Finish, LaserBlock, LaserInfo,
@@ -51,6 +57,21 @@ const T0_NS: u64 = 1_777_622_400_000_000_000; // 2026-05-01T08:00:00Z on the PLC
 const PRE_BUILD_NS: u64 = 30_000_000_000;
 const IMAGE_SIDE: u32 = 256;
 const CAMERAS: [&str; 2] = ["camera_1", "camera_2"];
+
+/// The bandwidth run (`--image-mb M [--cameras N] [--layer-s S] [--no-consumer]`): images of M MiB that do not compress, every writer call timed, and a second thread that
+/// follows the file and reads what lands in it, as the central service would. Without `--image-mb` the sample is the small, reproducible one.
+struct Bandwidth {
+    image_bytes: usize,
+    cameras: usize,
+    layer_s: f64,
+    consumer: bool,
+}
+
+static BANDWIDTH: OnceLock<Bandwidth> = OnceLock::new();
+
+fn cameras() -> usize {
+    BANDWIDTH.get().map_or(CAMERAS.len(), |b| b.cameras)
+}
 
 struct Rng(u64);
 
@@ -413,6 +434,15 @@ fn png(pixels: &[u8], side: u32) -> Vec<u8> {
 }
 
 fn image(camera: usize, layer: u32, phase: u8, rng: &mut Rng) -> Vec<u8> {
+    if let Some(run) = BANDWIDTH.get() {
+        // a camera frame of real size: random bytes after a PNG signature, so nothing downstream can compress it
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        while out.len() < run.image_bytes {
+            out.extend_from_slice(&rng.next().to_le_bytes());
+        }
+        out.truncate(run.image_bytes);
+        return out;
+    }
     let side = IMAGE_SIDE as usize;
     let mut pixels = Vec::with_capacity(side * side);
     for y in 0..side {
@@ -526,14 +556,29 @@ fn bytes(n: u64) -> String {
     }
 }
 
-/// `--layers N` and `--exposure-ms M` after the output path.
+/// `--layers N` and `--exposure-ms M` after the output path, and the bandwidth run's options (see [`Bandwidth`]).
 fn arguments() -> PathBuf {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut target = PathBuf::from("v18_sample.lbl");
     let (mut layers, mut exposure_ms) = (50u32, 1_000u64);
+    let (mut image_mb, mut cameras, mut layer_s, mut consumer) = (None, 1usize, 5.0f64, true);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--image-mb" => {
+                image_mb = Some(args[i + 1].parse::<f64>().expect("an image size in MiB"));
+                i += 1;
+            }
+            "--cameras" => {
+                cameras = args[i + 1].parse().expect("a number of cameras");
+                assert!((1..=CAMERAS.len()).contains(&cameras), "1 or 2 cameras");
+                i += 1;
+            }
+            "--layer-s" => {
+                layer_s = args[i + 1].parse().expect("a layer period in seconds");
+                i += 1;
+            }
+            "--no-consumer" => consumer = false,
             "--layers" => {
                 layers = args[i + 1].parse().expect("a number of layers");
                 i += 1;
@@ -548,7 +593,103 @@ fn arguments() -> PathBuf {
     }
     SIZE.set((layers, exposure_ms * 1_000_000))
         .expect("set once");
+    if let Some(mb) = image_mb {
+        let _ = BANDWIDTH.set(Bandwidth {
+            image_bytes: (mb * 1_048_576.0) as usize,
+            cameras,
+            layer_s,
+            consumer,
+        });
+    }
     target
+}
+
+// ---------------------------------------------------------------- the bandwidth run
+
+/// When each layer's record and each image went to the writer, for the consumer to measure how long until it could read them.
+type Submitted = Arc<Mutex<HashMap<String, Instant>>>;
+
+#[derive(Default)]
+struct Consumed {
+    image_ms: Vec<f64>,
+    layer_ms: Vec<f64>,
+    bytes: u64,
+}
+
+/// Another process's job, in a thread: follow the file, and read each layer's samples and each image as soon as it is visible.
+fn consume(target: PathBuf, submitted: Submitted, stop: Arc<AtomicBool>) -> Consumed {
+    use build_log_model::{ChannelKey, ColumnRequest, LaserKey, ReadContext};
+    let follower = follow(production(), &target).expect("a consumer");
+    let context = ReadContext::new();
+    let mut got = Consumed::default();
+    let lag = |submitted: &Submitted, key: &str| {
+        submitted
+            .lock()
+            .unwrap()
+            .remove(key)
+            .map(|t| t.elapsed().as_secs_f64() * 1e3)
+    };
+    loop {
+        let stopping = stop.load(Ordering::Acquire);
+        let refresh = follower.refresh().expect("the consumer refreshes");
+        let source = follower.source();
+        for layer in &refresh.layers_added {
+            for laser in 1..=2u32 {
+                for channel in ["Actual_X", "Power"] {
+                    let column = source
+                        .read(
+                            &ColumnRequest::new(
+                                *layer,
+                                Some(LaserKey::new(format!("Laser_{laser}"), laser)),
+                                ChannelKey::new([channel]),
+                            ),
+                            &context,
+                        )
+                        .expect("the consumer reads a column");
+                    got.bytes += column.len() as u64 * 4;
+                }
+            }
+            got.layer_ms
+                .extend(lag(&submitted, &format!("layer {}", layer.0)));
+        }
+        for name in &refresh.attachments_added {
+            let data = source
+                .read_attachment(name)
+                .expect("the consumer reads an image, checked against its SHA-256");
+            got.bytes += data.len() as u64;
+            got.image_ms.extend(lag(&submitted, name));
+        }
+        if stopping && refresh.layers_added.is_empty() && refresh.attachments_added.is_empty() {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn member_len(member: &SealMember) -> u64 {
+    match &member.source {
+        MemberSource::Bytes(b) => b.len() as u64,
+        _ => 0,
+    }
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+}
+
+/// `median / 95th percentile / maximum` of a set of times in milliseconds.
+fn spread(values: &[f64]) -> String {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    format!(
+        "{:.1} / {:.1} / {:.1} ms",
+        percentile(&v, 0.5),
+        percentile(&v, 0.95),
+        v.last().copied().unwrap_or(0.0)
+    )
 }
 
 // ---------------------------------------------------------------- main
@@ -631,6 +772,23 @@ fn main() {
     let follower = follow(production(), &target).expect("a follower");
     let mut seen_ms: Vec<f64> = Vec::new();
     let mut verified = 0;
+    // the bandwidth run: every writer call timed, and a consumer on the same disk
+    let submitted: Submitted = Arc::default();
+    let stop = Arc::new(AtomicBool::new(false));
+    let consumer = BANDWIDTH.get().filter(|b| b.consumer).map(|_| {
+        let (target, submitted, stop) = (target.clone(), submitted.clone(), stop.clone());
+        std::thread::spawn(move || consume(target, submitted, stop))
+    });
+    let (mut pre_ms, mut laser_ms, mut end_ms, mut post_ms, mut layer_total_ms) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut appended_bytes = 0u64;
+    let submit = |names: &[SealMember]| {
+        let now = Instant::now();
+        let mut map = submitted.lock().unwrap();
+        for m in names {
+            map.insert(m.name.clone(), now);
+        }
+    };
 
     let all = records(&mut rng);
     let mut next = 0usize;
@@ -653,6 +811,7 @@ fn main() {
     let camera_images = |layer: u32, phase: u8, label: &str, rng: &mut Rng| -> Vec<SealMember> {
         CAMERAS
             .iter()
+            .take(cameras())
             .enumerate()
             .map(|(c, camera)| SealMember {
                 name: format!("images/{camera}/layer_{layer:05}/{label}.png"),
@@ -668,7 +827,12 @@ fn main() {
         // the cameras' images before the exposure arrive while the layer is open, and are written as they arrive
         let pre = camera_images(layer, 0, "pre", &mut rng);
         images += pre.len();
+        appended_bytes += pre.iter().map(member_len).sum::<u64>();
+        submit(&pre);
+        let t = Instant::now();
         writer.attach(&pre).expect("the images before the exposure");
+        let pre_took = t.elapsed().as_secs_f64() * 1e3;
+        let mut laser_took = 0.0;
         for laser in [1u32, 2] {
             let s = scan(laser, layer, &mut rng);
             let n = s.power.len();
@@ -676,6 +840,7 @@ fn main() {
             // the samples arrive in blocks, as the FPGA delivers them
             while at < n {
                 let end = (at + 2_000).min(n);
+                let t = Instant::now();
                 writer
                     .append_laser(
                         laser,
@@ -686,11 +851,17 @@ fn main() {
                         },
                     )
                     .expect("a block");
+                laser_took += t.elapsed().as_secs_f64() * 1e3;
                 at = end;
             }
             laser_samples += n as u64;
         }
         give(&mut writer, plc_start + LAYER_PERIOD_NS, &mut next);
+        submitted
+            .lock()
+            .unwrap()
+            .insert(format!("layer {layer}"), Instant::now());
+        let t = Instant::now();
         writer
             .end_layer(
                 layer,
@@ -698,6 +869,7 @@ fn main() {
                 ((fpga_start + exposure_ns()) / 1_000) as i64,
             )
             .expect("the layer ends");
+        let end_took = t.elapsed().as_secs_f64() * 1e3;
         let ended = Instant::now();
         let refresh = follower.refresh().expect("the follower refreshes");
         assert!(refresh
@@ -715,7 +887,16 @@ fn main() {
         // the images after the exposure arrive after the layer ends
         let post = camera_images(layer, 1, "post", &mut rng);
         images += post.len();
+        appended_bytes += post.iter().map(member_len).sum::<u64>();
+        submit(&post);
+        let t = Instant::now();
         writer.attach(&post).expect("the images after the exposure");
+        let post_took = t.elapsed().as_secs_f64() * 1e3;
+        pre_ms.push(pre_took);
+        laser_ms.push(laser_took);
+        end_ms.push(end_took);
+        post_ms.push(post_took);
+        layer_total_ms.push(pre_took + laser_took + end_took + post_took);
         give(
             &mut writer,
             plc_start + LAYER_PERIOD_NS + 100_000_000,
@@ -771,6 +952,8 @@ fn main() {
     )
     .expect("the logs are appended");
     let finalized = started.elapsed();
+    stop.store(true, Ordering::Release);
+    let consumed = consumer.map(|handle| handle.join().expect("the consumer"));
     let _ = fs::remove_dir_all(&work);
 
     // read it back, and describe it
@@ -801,6 +984,76 @@ fn main() {
         seen_ms.last().copied().unwrap_or(0.0)
     );
     let content = done.content.clone().unwrap_or_default();
+    if let Some(run) = BANDWIDTH.get() {
+        let file_bytes = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        let busy_s = layer_total_ms.iter().sum::<f64>() / 1e3;
+        let per_layer = layer_total_ms.iter().sum::<f64>() / layer_total_ms.len() as f64;
+        let mut worst = layer_total_ms.clone();
+        worst.sort_by(f64::total_cmp);
+        let _ = writeln!(
+            report,
+            "\nBANDWIDTH: {} layers of {:.0} s, {} images of {} per layer ({} per layer), exposure {} ms",
+            layers(),
+            run.layer_s,
+            cameras() * 2,
+            bytes(run.image_bytes as u64),
+            bytes(appended_bytes / layers() as u64),
+            exposure_ns() / 1_000_000
+        );
+        let _ = writeln!(
+            report,
+            "  the file: {} ({} per layer); the writer's calls took {:.1} s in all, so {:.1} MiB/s while it was writing",
+            bytes(file_bytes),
+            bytes(file_bytes / layers() as u64),
+            busy_s,
+            file_bytes as f64 / 1_048_576.0 / busy_s
+        );
+        let _ = writeln!(
+            report,
+            "  writer time per layer: mean {per_layer:.0} ms, median / p95 / max {}; a layer comes every {:.0} s, so the writer has {:.1}x headroom on average and {:.1}x on its worst layer",
+            spread(&layer_total_ms),
+            run.layer_s,
+            run.layer_s * 1e3 / per_layer,
+            run.layer_s * 1e3 / worst.last().copied().unwrap_or(1.0)
+        );
+        let _ = writeln!(report, "  median / p95 / max of each call:");
+        let _ = writeln!(
+            report,
+            "    attach before the exposure   {}",
+            spread(&pre_ms)
+        );
+        let _ = writeln!(
+            report,
+            "    all laser blocks of a layer  {}",
+            spread(&laser_ms)
+        );
+        let _ = writeln!(
+            report,
+            "    end_layer (with its fsync)   {}",
+            spread(&end_ms)
+        );
+        let _ = writeln!(
+            report,
+            "    attach after the exposure    {}",
+            spread(&post_ms)
+        );
+        match &consumed {
+            Some(c) => {
+                let _ = writeln!(
+                    report,
+                    "  a consumer on the same disk read {} ({} layers, {} images) while the build was written; it could read a layer {} and an image {} after the writer was handed it",
+                    bytes(c.bytes),
+                    c.layer_ms.len(),
+                    c.image_ms.len(),
+                    spread(&c.layer_ms),
+                    spread(&c.image_ms)
+                );
+            }
+            None => {
+                let _ = writeln!(report, "  (no consumer)");
+            }
+        }
+    }
     let _ = writeln!(
         report,
         "\nDONE CHECK: {} (build outcome {:?}; manifest final {:?}; {} members read and checked; damaged {:?}; missing {:?}; skipped {:?})",

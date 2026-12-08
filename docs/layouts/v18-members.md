@@ -215,6 +215,22 @@ that is still being written.
    CRC).
 5. **After the end.** Images and logs are appended with `append_members`; the last append sets `final` (F41).
 
+**Disk bandwidth with images (measured 2026-12-08, Windows 11, NVMe SK hynix PC801 on mains power).** The `v18_sample` example in its bandwidth mode (`--layers 100 --exposure-ms 4000 --image-mb 18.4`) writes two lasers
+at 100 kHz (about 400,000 samples a laser a layer), eleven OPC UA sensors, and camera frames of 18.4 MiB (5068×5064, the size in the real files) that are random bytes, so nothing can compress them. Every writer call is timed,
+and a second thread follows the file as the central service would, reading each layer's samples and each image (checked against its SHA-256) as soon as it is visible. The writer is not paced, so "headroom" is the layer period (5 s) over the writer's time per layer.
+
+| Images a layer | File | Writer time a layer (mean / p95 / max) | Headroom (mean / worst layer) | `end_layer` with fsync (median / max) | Consumer: layer / image readable after hand-over (median) |
+|---|---|---|---|---|---|
+| 2 × 1 KiB (baseline) | 353 MiB | 109 / 138 / 164 ms | 46× / 30× | 50 / 83 ms | 71 / 22 ms |
+| 2 × 18.4 MiB | 4.0 GiB | 183 / 219 / 265 ms | 27× / 19× | 57 / 77 ms | 76 / 52 ms |
+| 4 × 18.4 MiB | 7.5 GiB | 228 / 261 / 297 ms | 22× / 17× | 54 / 90 ms | 73 / 75 ms |
+
+- The images are 14.7 MiB/s (four a layer) of a drive that writes 773 MiB/s sequentially with write-through (measured with a 6 GiB file on the same drive), about 2%; the writer's calls ran at 220 to 340 MiB/s while writing.
+- Attaching an 18.4 MiB image takes about 30 ms (58 ms for two). `end_layer` and its fsync do not grow with the images: the median stays near 55 ms.
+- The consumer reading the whole build as it was written (4.3 GiB and 8.0 GiB) did not slow the writer visibly, and every layer and image was readable within 115 ms of being handed to the writer.
+- Every run ended `done`, the digest as declared, nothing damaged or missing.
+- **Limits:** one machine, one drive, Windows; the operating system's cache absorbs part of each layer's writes, so this is the writer's cost, not a bound on a slow disk. A Linux production disk, and a network file system, have to be measured where they are deployed (the same command works there).
+
 ---
 
 ## 8. Reading
@@ -335,7 +351,7 @@ consolidated member are the only layout); the consolidated member is merged with
 
 **Open:**
 
-- **Images and disk bandwidth.** The writer's headroom was measured without images (section 7); measure it with a realistic image rate before release.
+- **Disk bandwidth on the production hardware.** With images the writer has 22 to 27× headroom on a Windows NVMe (section 7); measure the same on the Linux disk the machine will use, with the file on its real path.
 - **Removing images** (section 11) is a copy of every other member into a new archive; the library has no call for it yet.
 - **Sample ranges by page.** A sample range reads and checks its whole column chunks and then slices them; reading only its pages through the offset index (section 8) is to come.
 - **Filtering whole layers by `on_rows` and `bbox`.** The writer records them; no reader call uses them yet.
