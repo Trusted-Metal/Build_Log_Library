@@ -43,7 +43,7 @@ use build_log_model::{
 };
 
 use crate::correction_inputs::{PositionStream, PositionStreams};
-use crate::laser_facts::{with_facts, LaserFacts, RowsOnce};
+use crate::laser_facts::{column_cannot_be_read, with_facts, LaserFacts, RowsOnce};
 use crate::spot_size_access::{read_z, z_channel, z_converters, ZAssumptions, ZUsed};
 use crate::stage::Stage;
 use crate::z_conversion::{ZConverter, ZRefusal, ZSeries};
@@ -307,14 +307,6 @@ fn stream_of(series: ZSeries) -> PositionStream {
         ZSeries::Commanded => PositionStream::Commanded,
         ZSeries::Actual => PositionStream::Actual,
     }
-}
-
-/// Whether a failed read of one Z column is a column that cannot be read (a series without values), and not a failure of the source or the request.
-fn column_cannot_be_read(kind: &ErrorKind) -> bool {
-    matches!(
-        kind,
-        ErrorKind::IoError { .. } | ErrorKind::Corrupt { .. } | ErrorKind::NotPresent { .. }
-    )
 }
 
 /// One series: absent when the layer has no channel for it (`channel` is `None`) or its dataset cannot be read; otherwise its codes through the rows, converted in place.

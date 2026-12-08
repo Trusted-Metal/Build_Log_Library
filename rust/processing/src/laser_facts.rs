@@ -21,8 +21,8 @@
 use std::cell::OnceCell;
 
 use build_log_model::{
-    BuildSource, Error, LaserInLayer, LaserKey, LaserParameters, LaserRows, LayerId, ReadContext,
-    ReadSelection,
+    BuildSource, Error, ErrorKind, LaserInLayer, LaserKey, LaserParameters, LaserRows, LayerId,
+    ReadContext, ReadSelection,
 };
 
 use crate::spot_size_access::parameters_in;
@@ -56,6 +56,16 @@ pub(crate) fn with_facts<R>(
         parameters: own_parameters.as_deref(),
     };
     body(&facts)
+}
+
+/// Whether a failed read of one column is a column that cannot be read (a series or a channel without values, and the laser's other values still good), and not a failure of the source or the
+/// request: a dataset that is in the layer and cannot be read ([`ErrorKind::IoError`], [`ErrorKind::Corrupt`] or [`ErrorKind::NotPresent`]). **A read that was cancelled, a source that is closed
+/// and a budget that is exceeded are not** (they stop the whole read), and so is anything else.
+pub(crate) fn column_cannot_be_read(kind: &ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::IoError { .. } | ErrorKind::Corrupt { .. } | ErrorKind::NotPresent { .. }
+    )
 }
 
 /// A laser's rows for a selection, chosen **once**: on the first [`get`](RowsOnce::get) and never again, whichever and however many parts ask. The error of a choice that failed is kept too,

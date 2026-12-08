@@ -21,7 +21,8 @@
 pub enum Stage {
     /// As stored in the file (the read selection of IP-27 phase 27C).
     Raw,
-    /// In physical units: bits converted to millimetres ([`crate::z_conversion`], phase 27D). Only Z is built.
+    /// In physical units: bits converted to millimetres ([`crate::z_conversion`], phase 27D), and volts converted to watts ([`crate::power_conversion`], phase 30C). **Power that was given the
+    /// conversion "unchanged" is still [`Stage::Raw`]:** nothing converted it.
     Physical,
     /// Corrected with the correction grids (IP-28): **X and Y only**, since Z has no correction grid and goes from physical to shifted. **It comes before the time shift** (decision D27-31):
     /// Vision corrects the codes at load and shifts the corrected millimetres, so the library does the same.
