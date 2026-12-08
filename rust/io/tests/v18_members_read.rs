@@ -11,7 +11,7 @@
 
 //! The V18 reader of per-layer members (`docs/layouts/v18-members.md`), held to V18 as HDF5: **the capture reads as V18's first form (one HDF5 member) read it**: the metadata,
 //! every sample of every channel, every sensor record, and the errors, as the golden snapshot `tests/data/v18-parity-golden.json` recorded them from that reader before it was
-//! removed (Phase 2f, commit 4021cc3, where `record_the_golden_snapshot_from_v18_as_hdf5` wrote it). V18 is provisional (decision F15).
+//! removed (Phase 2f, commit e6e3ab4, where `record_the_golden_snapshot_from_v18_as_hdf5` wrote it). V18 is provisional (decision F15).
 
 use std::collections::BTreeMap;
 use std::fs;
