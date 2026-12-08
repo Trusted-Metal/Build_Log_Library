@@ -351,6 +351,7 @@ consolidated member are the only layout); the consolidated member is merged with
 
 **Open:**
 
+- **A version-neutral writer surface (IP-08).** Reading and following already go through the registry and the facade (`build_log::open`, `build_log::follow`), so a caller never names a version. Writing does not: V18 is registered `without_writer`, and a caller reaches `adapters::v18::write::BuildWriter` (and `container::append_members`) by name. The writer needs the same shape as the reader: version-neutral input types in the model (the build's description, laser blocks, sensor records, attachments), a facade call that creates a writer for a version through the registry, and a writer trait that V18 implements, so that a writer or its internals can change without a caller noticing. To be done before clearbox-tauri moves to the members writer, in its own pull request.
 - **Disk bandwidth on the production hardware.** With images the writer has 22 to 27× headroom on a Windows NVMe (section 7); measure the same on the Linux disk the machine will use, with the file on its real path.
 - **Removing images** (section 11) is a copy of every other member into a new archive; the library has no call for it yet.
 - **Sample ranges by page.** A sample range reads and checks its whole column chunks and then slices them; reading only its pages through the offset index (section 8) is to come.
