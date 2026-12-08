@@ -734,6 +734,42 @@ fn a_crc_recorded_for_another_column_than_the_footer_names_is_refused() {
         .expect("a column whose name is not swapped reads");
 }
 
+#[test]
+fn a_column_chunk_whose_length_is_not_the_one_recorded_is_refused_before_it_is_read() {
+    let dir = TempDir::new("length");
+    let whole = dir.path("m.lbl");
+    write_members(&whole, small_options());
+    let changed = dir.path("changed.lbl");
+    copy_without_index(&whole, &changed, |name, bytes| {
+        if name != "build/layers/layer_00001.json" {
+            return bytes;
+        }
+        let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let laser = record["lasers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|l| l["laser"] == 1)
+            .unwrap();
+        for crc in laser["crcs"].as_array_mut().unwrap() {
+            let len = crc["len"].as_u64().unwrap();
+            crc["len"] = (len + 1).into();
+        }
+        serde_json::to_vec(&record).unwrap()
+    });
+    let opened = open(production(), &changed).unwrap();
+    let e = opened
+        .source()
+        .read(&request(1, 1, "Power"), &ReadContext::new())
+        .unwrap_err();
+    match e.kind() {
+        ErrorKind::Corrupt { detail } => assert!(
+            detail.contains("bytes in its footer and") && detail.contains("in its CRC-32 record"),
+            "{detail}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
 /// What a read tells its progress sink, in order.
 fn progress_of(read: impl FnOnce(&ReadContext)) -> Vec<(u64, u64)> {
     let calls = Arc::new(Mutex::new(Vec::new()));

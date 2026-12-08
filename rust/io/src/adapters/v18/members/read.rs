@@ -186,11 +186,17 @@ pub(crate) fn read_columns(
                     place.member, recorded.column
                 )));
             }
+            if recorded.len != len {
+                return Err(corrupt(format!(
+                    "the column `{}` of `{}` has {len} bytes in its footer and {} in its CRC-32 record",
+                    recorded.column, place.member, recorded.len
+                )));
+            }
             let mut chunk = vec![0u8; len as usize];
             bytes
                 .read_exact_at(place.offset + start, &mut chunk)
                 .map_err(|e| parquet_error(&format!("reading `{}`", place.member), e))?;
-            if recorded.len != len || crc32fast::hash(&chunk) != recorded.crc {
+            if crc32fast::hash(&chunk) != recorded.crc {
                 return Err(corrupt(format!(
                     "the column `{}` of `{}` does not match its CRC-32: the member is damaged",
                     recorded.column, place.member
