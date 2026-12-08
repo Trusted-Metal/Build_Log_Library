@@ -40,6 +40,9 @@ struct Fetched {
 
 impl Fetched {
     fn read_file(&self, start: u64, len: usize) -> parquet::errors::Result<Bytes> {
+        within(start, len as u64, self.size).map_err(|detail| {
+            parquet::errors::ParquetError::General(format!("a read outside the member: {detail}"))
+        })?;
         let mut buffer = vec![0u8; len];
         self.bytes
             .read_exact_at(self.offset + start, &mut buffer)
@@ -77,6 +80,16 @@ impl ChunkReader for Fetched {
     }
 }
 
+/// Whether `len` bytes at `start` lie inside a member of `size` bytes; checked before anything is allocated or read, because the place comes from the member's own footer.
+fn within(start: u64, len: u64, size: u64) -> Result<(), String> {
+    match start.checked_add(len) {
+        Some(end) if end <= size => Ok(()),
+        _ => Err(format!(
+            "{len} bytes at {start} in a member of {size} bytes"
+        )),
+    }
+}
+
 /// The metadata of a member: from the footer the index kept, or read from the member.
 fn metadata(bytes: &dyn ReadAt, place: &Place) -> Result<ArrowReaderMetadata, Error> {
     let footer = match &place.footer {
@@ -89,8 +102,9 @@ fn metadata(bytes: &dyn ReadAt, place: &Place) -> Result<ArrowReaderMetadata, Er
         .map_err(|e| parquet_error(&format!("reading the footer of `{}`", place.member), e))
 }
 
-/// Reads the column chunks of `columns` (by name) in the row groups `groups` (all of them if `None`), each whole and checked against its recorded CRC-32 (a member whose CRCs were not
-/// recorded is read unchecked), and returns the decoded batches, which hold those columns in the order of the member's schema.
+/// Reads the column chunks of `columns` (by name) in the row groups `groups` (all of them if `None`), each whole and checked against its recorded CRC-32, and returns the decoded
+/// batches, which hold those columns in the order of the member's schema. A column chunk with no recorded CRC-32 (an empty list included) is refused, not read unchecked, and so is
+/// one whose place in the footer lies outside the member.
 pub(crate) fn read_columns(
     bytes: &FileBytes,
     place: &Place,
@@ -115,21 +129,26 @@ pub(crate) fn read_columns(
         let group = meta.metadata().row_group(g);
         for &c in &wanted {
             let (start, len) = group.column(c).byte_range();
+            within(start, len, place.size).map_err(|detail| {
+                corrupt(format!(
+                    "the footer of `{}` places a column chunk outside the member ({detail})",
+                    place.member
+                ))
+            })?;
+            let Some(recorded) = place.crcs.iter().find(|c| c.start == start) else {
+                return Err(corrupt(format!(
+                    "`{}` has a column chunk at {start} for which no CRC-32 was recorded",
+                    place.member
+                )));
+            };
             let mut chunk = vec![0u8; len as usize];
             bytes
                 .read_exact_at(place.offset + start, &mut chunk)
                 .map_err(|e| parquet_error(&format!("reading `{}`", place.member), e))?;
-            if let Some(recorded) = place.crcs.iter().find(|c| c.start == start) {
-                if recorded.len != len || crc32fast::hash(&chunk) != recorded.crc {
-                    return Err(corrupt(format!(
-                        "the column `{}` of `{}` does not match its CRC-32: the member is damaged",
-                        recorded.column, place.member
-                    )));
-                }
-            } else if !place.crcs.is_empty() {
+            if recorded.len != len || crc32fast::hash(&chunk) != recorded.crc {
                 return Err(corrupt(format!(
-                    "`{}` has a column chunk at {start} for which no CRC-32 was recorded",
-                    place.member
+                    "the column `{}` of `{}` does not match its CRC-32: the member is damaged",
+                    recorded.column, place.member
                 )));
             }
             parts.push((start, Bytes::from(chunk)));

@@ -18,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use build_log_archive::{FileArchive, GrowingArchive, MANIFEST_MEMBER};
 use build_log_io::adapters::v18::input::{
     BuildInfo, LaserBlock, LaserInfo, LaserWindow, PositionChannels, RecordValue, SensorRecord,
 };
@@ -617,4 +618,70 @@ fn a_damaged_column_chunk_is_refused_and_names_its_column() {
         refused, 1,
         "the damage is in one column chunk, and only that one is refused"
     );
+}
+
+/// A copy of the finished archive at `from` without its index (as a file is read when it has none), member by member, with `change` applied to each member's bytes.
+fn copy_without_index(from: &Path, to: &Path, change: impl Fn(&str, Vec<u8>) -> Vec<u8>) {
+    let a = FileArchive::open_path(from).unwrap();
+    let mut out = GrowingArchive::create(to, a.header().unwrap()).unwrap();
+    for m in a
+        .members()
+        .iter()
+        .skip(2)
+        .filter(|m| m.name != MANIFEST_MEMBER && m.name != "build/index.parquet")
+    {
+        let bytes = a.read_member(m, u64::MAX).unwrap();
+        out.append(&m.name, &change(&m.name, bytes)).unwrap();
+    }
+    out.finish(a.manifest()).unwrap();
+}
+
+#[test]
+fn a_column_chunk_with_no_recorded_crc_is_refused_not_read_unchecked() {
+    let dir = TempDir::new("no-crc");
+    let whole = dir.path("m.lbl");
+    write_members(&whole, small_options());
+    let stripped = dir.path("stripped.lbl");
+    copy_without_index(&whole, &stripped, |name, bytes| {
+        if !name.starts_with("build/layers/") {
+            return bytes;
+        }
+        let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for laser in record["lasers"].as_array_mut().unwrap() {
+            laser["crcs"] = serde_json::json!([]);
+        }
+        serde_json::to_vec(&record).unwrap()
+    });
+    let opened = open(production(), &stripped).unwrap();
+    let e = opened
+        .source()
+        .read(&request(1, 1, "Power"), &ReadContext::new())
+        .unwrap_err();
+    match e.kind() {
+        ErrorKind::Corrupt { detail } => {
+            assert!(detail.contains("no CRC-32 was recorded"), "{detail}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn without_the_index_sensor_records_come_from_the_chunks_and_never_from_an_unchecked_consolidated_member(
+) {
+    let dir = TempDir::new("no-index-sensors");
+    let whole = dir.path("m.lbl");
+    write_members(&whole, small_options());
+    // without the index the consolidated member has no recorded CRC-32s: damage it, and every answer must still be the golden one
+    let stripped = dir.path("stripped.lbl");
+    copy_without_index(&whole, &stripped, |name, mut bytes| {
+        if name == "build/sensors/by_sensor.parquet" {
+            for at in (8..bytes.len() - 8).step_by(7) {
+                bytes[at] ^= 0x5A;
+            }
+        }
+        bytes
+    });
+    let opened = open(production(), &stripped).unwrap();
+    let diffs = differences(&snapshot(opened.source()), &golden());
+    assert!(diffs.is_empty(), "{diffs:#?}");
 }

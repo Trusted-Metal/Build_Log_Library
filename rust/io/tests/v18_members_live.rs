@@ -438,6 +438,53 @@ fn a_file_that_becomes_shorter_is_a_changed_file_and_is_not_read() {
     assert!(changed(
         f.source().read(&r, &ReadContext::new()).unwrap_err()
     ));
+    // grown back past its old length (a recovery cut it and a writer appended again), it is still not the file that was read
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&[0u8; 64])
+        .unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > len);
+    assert_eq!(f.check_file(), FileState::Modified);
+    assert!(changed(f.refresh().unwrap_err()));
+    assert!(changed(
+        f.source().read(&r, &ReadContext::new()).unwrap_err()
+    ));
+}
+
+#[test]
+fn a_growing_archive_of_another_container_version_is_not_followed() {
+    let dir = TempDir::new("container-version");
+    let path = dir.path("growing.lbl");
+    let mut w = members::BuildWriter::create(&path, &info(), &Start::default(), options()).unwrap();
+    write_layer(&mut w, 1);
+    drop(w);
+    // the same file whose header says container version 3, its CRC-32 made to match
+    let mut raw = fs::read(&path).unwrap();
+    let header = members_of(&raw)
+        .into_iter()
+        .find(|m| m.name == "lbl-header.json")
+        .unwrap();
+    let (at, end) = (header.data_offset as usize, header.data_end() as usize);
+    let text = String::from_utf8(raw[at..end].to_vec()).unwrap();
+    let changed = text.replace(
+        "\"lbl_container_version\": 2",
+        "\"lbl_container_version\": 3",
+    );
+    assert_ne!(text, changed);
+    raw[at..end].copy_from_slice(changed.as_bytes());
+    let crc = crc32fast::hash(changed.as_bytes()).to_le_bytes();
+    let field = header.header_offset as usize + 14;
+    raw[field..field + 4].copy_from_slice(&crc);
+    fs::write(&path, &raw).unwrap();
+    let e = follow(production(), &path).unwrap_err();
+    match e.kind() {
+        ErrorKind::UnsupportedInVersion { version, .. } => {
+            assert_eq!(version, "archive format 3")
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

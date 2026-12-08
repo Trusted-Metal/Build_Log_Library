@@ -24,7 +24,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use build_log_model::Error;
@@ -133,6 +133,8 @@ pub struct LiveFile {
     path: PathBuf,
     identity: same_file::Handle,
     longest: AtomicU64,
+    /// Set once the file was seen shorter than it had been, and never cleared: a file cut and then grown back past its old length is still not the file that was read.
+    shortened: AtomicBool,
 }
 
 impl LiveFile {
@@ -158,6 +160,7 @@ impl LiveFile {
             path: path.to_path_buf(),
             identity,
             longest: AtomicU64::new(len),
+            shortened: AtomicBool::new(false),
         })
     }
 
@@ -166,12 +169,28 @@ impl LiveFile {
         &self.path
     }
 
-    /// Whether the file is shorter than it has been seen to be: what was read from it may no longer be there.
+    /// Whether the file is, or has once been seen, shorter than it was seen to be: what was read from it may no longer be there. Once true it stays true for this
+    /// handle; open the file again to follow what it holds now.
     pub fn is_modified(&self) -> bool {
+        if self.shortened.load(Ordering::Acquire) {
+            return true;
+        }
+        // the high-water mark is taken before the length, so a length another thread sees later (the file grew meanwhile) cannot make this length look short
+        let longest = self.longest.load(Ordering::Acquire);
         match self.file.metadata() {
-            Ok(m) => m.len() < self.longest.load(Ordering::Acquire),
+            Ok(m) => self.note(m.len(), longest),
             Err(_) => true,
         }
+    }
+
+    /// Records a length seen against a high-water mark taken before it: shorter latches the file as modified; longer raises the mark.
+    fn note(&self, len: u64, longest: u64) -> bool {
+        if len < longest {
+            self.shortened.store(true, Ordering::Release);
+            return true;
+        }
+        self.longest.fetch_max(len, Ordering::AcqRel);
+        false
     }
 
     /// Compares the open file with what it was and with the path: `Modified` if it became shorter; otherwise whether the path still names it.
@@ -182,8 +201,9 @@ impl LiveFile {
 
 impl ReadAt for LiveFile {
     fn len(&self) -> io::Result<u64> {
+        let longest = self.longest.load(Ordering::Acquire);
         let len = self.file.metadata()?.len();
-        self.longest.fetch_max(len, Ordering::AcqRel);
+        self.note(len, longest);
         Ok(len)
     }
 

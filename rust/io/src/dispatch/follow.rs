@@ -145,6 +145,16 @@ pub fn follow(registry: &Registry, path: impl AsRef<Path>) -> Result<Following, 
         return Err(not_growing(path));
     }
     let header = LblHeader::from_json(&raw)?;
+    // the walking rules are container version 2's: a file of another container version is not followed by them, whatever its build's version
+    if header.container_version != build_log_archive::CONTAINER_VERSION {
+        return Err(Error::new(ErrorKind::UnsupportedInVersion {
+            version: format!("archive format {}", header.container_version),
+            feature: format!(
+                "following an archive of a container version other than {}",
+                build_log_archive::CONTAINER_VERSION
+            ),
+        }));
+    }
     let key = VersionKey::new(&header.file_version.to_string()).map_err(|e| {
         Error::new(ErrorKind::Corrupt {
             detail: format!(

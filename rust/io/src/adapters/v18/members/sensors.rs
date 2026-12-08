@@ -191,7 +191,8 @@ pub(crate) fn read_events(
         return Err(not_present("the series in this place"));
     }
     let mut found = Vec::new();
-    match &contents.by_sensor {
+    // the consolidated member is read only with its CRC-32s, which the index carries; without the index (a file followed or recovered) the chunks answer, each with its own
+    match contents.by_sensor.as_ref().filter(|p| !p.crcs.is_empty()) {
         Some(place) => {
             let groups = groups_of(bytes.as_ref(), place, name, label)?;
             let batches = read_columns(bytes, place, &COLUMNS, Some(groups), context)?;

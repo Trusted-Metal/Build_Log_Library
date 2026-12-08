@@ -53,10 +53,31 @@ pub fn run(a: &Args) -> Res<()> {
             std::thread::sleep(Duration::from_millis(5));
             continue;
         };
+        // the header and a layer record are parsed only once their bytes match the CRC-32 of their local header: the length can be visible before
+        // every byte is (Windows), so a mismatch is waited out at the same place, without counting as progress
+        let metadata = e.name == HEADER || e.name.starts_with("build/layers/");
+        let raw = if metadata {
+            let raw = read_whole(&file, e.data_offset, e.size)?;
+            if crc32fast::hash(&raw) != e.crc {
+                if idle.elapsed() > idle_limit {
+                    return Err(format!(
+                        "`{}` at byte {at} did not match its CRC-32 for {}s",
+                        e.name,
+                        idle_limit.as_secs()
+                    )
+                    .into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            raw
+        } else {
+            Vec::new()
+        };
         idle = Instant::now();
         at = e.data_offset + e.size;
         if e.name == HEADER {
-            header = serde_json::from_slice(&read_whole(&file, e.data_offset, e.size)?)?;
+            header = serde_json::from_slice(&raw)?;
             continue;
         }
         if e.name == END || e.name == INDEX {
@@ -69,7 +90,7 @@ pub fn run(a: &Args) -> Res<()> {
         let t = Instant::now();
         let kind = kind_from_header(&header)?;
         let chunk = header["chunk"].as_u64().ok_or("chunk")? as usize;
-        let rec: LayerRecord = serde_json::from_slice(&read_whole(&file, e.data_offset, e.size)?)?;
+        let rec: LayerRecord = serde_json::from_slice(&raw)?;
         for l in &rec.lasers {
             let s = Slice {
                 file: file.clone(),

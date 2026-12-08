@@ -45,6 +45,8 @@ function Invoke-Measured([string[]] $argv, [string] $tag) {
 }
 
 $ref = Join-Path $Out 'ref_h5.lbl'
+# every other format is verified against the h5 reference, so it is written first whatever -Formats lists or in what order
+$Formats = @('h5') + @($Formats | Where-Object { $_ -ne 'h5' })
 foreach ($name in $Formats) {
     $format, $comp = $name -split '-', 2
     $path = if ($name -eq 'h5') { $ref } else { Join-Path $Out "$name.lbl" }
