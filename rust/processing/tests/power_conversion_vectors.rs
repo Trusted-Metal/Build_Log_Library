@@ -18,7 +18,7 @@
 //! * **The conversion is built by name** from the case, as a consumer's adapter builds it: an equation from the algorithm and the constants in the file's order (`LINEAR` is the intercept
 //!   `b` and then the slope `a`; `POLYNOMIAL` is `c0`, `c1`, ...), a line from its two named numbers.
 //! * **What is not a vector:** an infinite voltage under an equation (Horner's method makes a NaN of it, and the sign of that NaN depends on the processor; the module's unit test pins the
-//!   difference from a line, D30-6), and the cases on the miniatures (they come with the accessor, IP-30 phase 30D).
+//!   difference from a line, D30-6). **The cases on the miniatures** (the `file` ones) need a file to open and the IO layer, so they are run by `rust/build-log/tests/power_conversion_vectors.rs`.
 
 use build_log_conformance::vectors::{
     bits, differences, exact_f64, exact_f64s, expected_columns, load_vectors, whole, Col, Columns,
@@ -88,7 +88,12 @@ fn the_pure_cases_of_the_vectors_pass_bit_for_bit() {
     let mut lines = Vec::new();
     let (mut equations, mut lines_of_numbers, mut unchanged) = (0, 0, 0);
     for case in doc["cases"].as_array().expect("cases") {
-        assert_eq!(case["kind"], "pure", "every case of this package is pure");
+        // the cases on the miniatures need a file to open, and are run by `rust/build-log/tests/power_conversion_vectors.rs`
+        match case["kind"].as_str().expect("kind") {
+            "pure" => {}
+            "file" => continue,
+            other => panic!("a kind of case that this package does not have: {other}"),
+        }
         let label = case["case"].as_str().expect("case");
         match case["inputs"]["conversion"]["form"].as_str().expect("form") {
             "equation" => equations += 1,

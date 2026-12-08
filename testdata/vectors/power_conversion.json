@@ -1,7 +1,495 @@
 {
   "chunk": "power_conversion",
-  "produced_by": { "date": "2026-12-08", "vision_commit": "dc99ee792dd5e7680fd881ae747dc64bc5106f18" },
+  "produced_by": { "date": "2026-12-08", "vision_commit": "2ce8af458d9a1172510bfc0f680c7de2e8a24a6c" },
   "cases": [
+    {
+      "case": "file_special_layers_last_layer_default",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 6,
+        "miniature": "special_layers_v17.h5",
+        "override": {},
+        "rows": "all",
+        "stride": 1
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [4019714293239212520] },
+          "laser0_power_head": {
+            "f64": [53.125152587890625, 53.125152587890625, 53.125152587890625, 53.125152587890625],
+            "f64_bits": ["0x404a900500000000", "0x404a900500000000", "0x404a900500000000", "0x404a900500000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [272.5879211425781, 271.80035400390625, 272.8504333496094, 272.5879211425781],
+            "f64_bits": ["0x4071096820000000", "0x4070fcce40000000", "0x40710d9b60000000", "0x4071096820000000"]
+          },
+          "lasers_present": { "i64": [0] },
+          "layer_id": { "text": ["Layer_2008"] }
+        }
+      }
+    },
+    {
+      "case": "file_v16_has_no_equation_and_its_serial_matches_no_rule_so_the_volts_pass_through",
+      "kind": "file",
+      "inputs": { "layer_position": 0, "miniature": "v16.h5", "override": {}, "rows": "all", "stride": 1 },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [5548939364791304222] },
+          "laser0_power_head": {
+            "f64": [2.1098902225494385, 2.09768009185791, 2.107448101043701, 2.105006217956543],
+            "f64_bits": ["0x4000e10e20000000", "0x4000c80c80000000", "0x4000dc0dc0000000", "0x4000d70d80000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [2.107448101043701, 2.107448101043701, 2.1123321056365967, 2.1098902225494385],
+            "f64_bits": ["0x4000dc0dc0000000", "0x4000dc0dc0000000", "0x4000e60e60000000", "0x4000e10e20000000"]
+          },
+          "lasers_present": { "i64": [0] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v16_user_linear_override_where_the_file_has_no_equation",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 0,
+        "miniature": "v16.h5",
+        "override": {
+          "algorithm": "linear",
+          "intercept": 0.0,
+          "intercept_bits": "0x0000000000000000",
+          "slope": 100.0,
+          "slope_bits": "0x4059000000000000"
+        },
+        "rows": "all",
+        "stride": 1
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-2941915880046650794] },
+          "laser0_power_head": {
+            "f64": [210.98902893066406, 209.76800537109375, 210.74481201171875, 210.50062561035156],
+            "f64_bits": ["0x406a5fa620000000", "0x406a389380000000", "0x406a57d580000000", "0x406a500520000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [210.74481201171875, 210.74481201171875, 211.23321533203125, 210.98902893066406],
+            "f64_bits": ["0x406a57d580000000", "0x406a57d580000000", "0x406a677680000000", "0x406a5fa620000000"]
+          },
+          "lasers_present": { "i64": [0] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_images_default",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 0,
+        "miniature": "v17_2026_08_18_images.h5",
+        "override": {},
+        "rows": "all",
+        "stride": 1
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [8373539380043610219] },
+          "laser0_power_head": {
+            "f64": [53.125152587890625, 52.07509231567383, 52.600120544433594, 52.337608337402344],
+            "f64_bits": ["0x404a900500000000", "0x404a099ca0000000", "0x404a4cd0c0000000", "0x404a2b36c0000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [270.22528076171875, 270.22528076171875, 269.9627685546875, 270.22528076171875],
+            "f64_bits": ["0x4070e39ac0000000", "0x4070e39ac0000000", "0x4070df6780000000", "0x4070e39ac0000000"]
+          },
+          "lasers_present": { "i64": [0] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_march_default",
+      "kind": "file",
+      "inputs": { "layer_position": 0, "miniature": "v17_march.h5", "override": {}, "rows": "all", "stride": 1 },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-4059180956153377142] },
+          "laser0_power_head": {
+            "f64": [52.600120544433594, 52.600120544433594, 52.337608337402344, 53.125152587890625],
+            "f64_bits": ["0x404a4cd0c0000000", "0x404a4cd0c0000000", "0x404a2b36c0000000", "0x404a900500000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [268.6501770019531, 268.6501770019531, 268.3876953125, 268.1251525878906],
+            "f64_bits": ["0x4070ca6720000000", "0x4070ca6720000000", "0x4070c63400000000", "0x4070c200a0000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [-2829604011605688416] },
+          "laser1_power_head": {
+            "f64": [266.9615478515625, 266.70513916015625, 266.44873046875, 266.44873046875],
+            "f64_bits": ["0x4070af6280000000", "0x4070ab4840000000", "0x4070a72e00000000", "0x4070a72e00000000"]
+          },
+          "laser1_power_n": { "i64": [25000] },
+          "laser1_power_tail": {
+            "f64": [267.21795654296875, 267.9871826171875, 267.474365234375, 266.9615478515625],
+            "f64_bits": ["0x4070b37cc0000000", "0x4070bfcb80000000", "0x4070b79700000000", "0x4070af6280000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_mock_default",
+      "kind": "file",
+      "inputs": { "layer_position": 0, "miniature": "v17_mock.h5", "override": {}, "rows": "all", "stride": 1 },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [4420115444409086245] },
+          "laser0_power_head": {
+            "f64": [50.5, 50.5, 50.5, 50.5],
+            "f64_bits": ["0x4049400000000000", "0x4049400000000000", "0x4049400000000000", "0x4049400000000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [588.1312866210938, 588.1312866210938, 588.1312866210938, 588.1312866210938],
+            "f64_bits": ["0x4082610ce0000000", "0x4082610ce0000000", "0x4082610ce0000000", "0x4082610ce0000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [7834279823057681893] },
+          "laser1_power_head": {
+            "f64": [48.5, 48.5, 48.5, 48.5],
+            "f64_bits": ["0x4048400000000000", "0x4048400000000000", "0x4048400000000000", "0x4048400000000000"]
+          },
+          "laser1_power_n": { "i64": [25000] },
+          "laser1_power_tail": {
+            "f64": [573.6282348632812, 573.6282348632812, 573.6282348632812, 573.6282348632812],
+            "f64_bits": ["0x4081ed06a0000000", "0x4081ed06a0000000", "0x4081ed06a0000000", "0x4081ed06a0000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_mock_stride_2_laser_off_rows",
+      "kind": "file",
+      "inputs": { "layer_position": 0, "miniature": "v17_mock.h5", "override": {}, "rows": "off", "stride": 2 },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-3985459671920636891] },
+          "laser0_power_head": {
+            "f64": [50.5, 50.5, 50.5, 50.5],
+            "f64_bits": ["0x4049400000000000", "0x4049400000000000", "0x4049400000000000", "0x4049400000000000"]
+          },
+          "laser0_power_n": { "i64": [500] },
+          "laser0_power_tail": {
+            "f64": [50.5, 50.5, 50.5, 50.5],
+            "f64_bits": ["0x4049400000000000", "0x4049400000000000", "0x4049400000000000", "0x4049400000000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [-6326656677206522043] },
+          "laser1_power_head": {
+            "f64": [48.5, 48.5, 48.5, 48.5],
+            "f64_bits": ["0x4048400000000000", "0x4048400000000000", "0x4048400000000000", "0x4048400000000000"]
+          },
+          "laser1_power_n": { "i64": [500] },
+          "laser1_power_tail": {
+            "f64": [48.5, 48.5, 48.5, 48.5],
+            "f64_bits": ["0x4048400000000000", "0x4048400000000000", "0x4048400000000000", "0x4048400000000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_mock_stride_3_laser_on_rows_converts_only_the_kept_rows",
+      "kind": "file",
+      "inputs": { "layer_position": 0, "miniature": "v17_mock.h5", "override": {}, "rows": "on", "stride": 3 },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [8224496638146705189] },
+          "laser0_power_head": {
+            "f64": [588.1312866210938, 588.1312866210938, 588.1312866210938, 588.1312866210938],
+            "f64_bits": ["0x4082610ce0000000", "0x4082610ce0000000", "0x4082610ce0000000", "0x4082610ce0000000"]
+          },
+          "laser0_power_n": { "i64": [8000] },
+          "laser0_power_tail": {
+            "f64": [588.1312866210938, 588.1312866210938, 588.1312866210938, 588.1312866210938],
+            "f64_bits": ["0x4082610ce0000000", "0x4082610ce0000000", "0x4082610ce0000000", "0x4082610ce0000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [-5263075183294606043] },
+          "laser1_power_head": {
+            "f64": [573.6282348632812, 573.6282348632812, 573.6282348632812, 573.6282348632812],
+            "f64_bits": ["0x4081ed06a0000000", "0x4081ed06a0000000", "0x4081ed06a0000000", "0x4081ed06a0000000"]
+          },
+          "laser1_power_n": { "i64": [8000] },
+          "laser1_power_tail": {
+            "f64": [573.6282348632812, 573.6282348632812, 573.6282348632812, 573.6282348632812],
+            "f64_bits": ["0x4081ed06a0000000", "0x4081ed06a0000000", "0x4081ed06a0000000", "0x4081ed06a0000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_mock_stride_3_laser_on_rows_with_a_user_linear_override",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 0,
+        "miniature": "v17_mock.h5",
+        "override": {
+          "algorithm": "linear",
+          "intercept": -5.263,
+          "intercept_bits": "0xc0150d4fdf3b645a",
+          "slope": 105.263,
+          "slope_bits": "0x405a50d4fdf3b646"
+        },
+        "rows": "on",
+        "stride": 3
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-5008879250271423707] },
+          "laser0_power_head": {
+            "f64": [521.1805419921875, 521.1805419921875, 521.1805419921875, 521.1805419921875],
+            "f64_bits": ["0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000"]
+          },
+          "laser0_power_n": { "i64": [8000] },
+          "laser0_power_tail": {
+            "f64": [521.1805419921875, 521.1805419921875, 521.1805419921875, 521.1805419921875],
+            "f64_bits": ["0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [-5008879250271423707] },
+          "laser1_power_head": {
+            "f64": [521.1805419921875, 521.1805419921875, 521.1805419921875, 521.1805419921875],
+            "f64_bits": ["0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000"]
+          },
+          "laser1_power_n": { "i64": [8000] },
+          "laser1_power_tail": {
+            "f64": [521.1805419921875, 521.1805419921875, 521.1805419921875, 521.1805419921875],
+            "f64_bits": ["0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000", "0x40804971c0000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_mock_user_linear_override_replaces_the_files_equation",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 0,
+        "miniature": "v17_mock.h5",
+        "override": {
+          "algorithm": "linear",
+          "intercept": 2.5,
+          "intercept_bits": "0x4004000000000000",
+          "slope": 50.0,
+          "slope_bits": "0x4049000000000000"
+        },
+        "rows": "all",
+        "stride": 1
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-729108283285814107] },
+          "laser0_power_head": {
+            "f64": [2.5, 2.5, 2.5, 2.5],
+            "f64_bits": ["0x4004000000000000", "0x4004000000000000", "0x4004000000000000", "0x4004000000000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [252.56106567382812, 252.56106567382812, 252.56106567382812, 252.56106567382812],
+            "f64_bits": ["0x406f91f440000000", "0x406f91f440000000", "0x406f91f440000000", "0x406f91f440000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [-729108283285814107] },
+          "laser1_power_head": {
+            "f64": [2.5, 2.5, 2.5, 2.5],
+            "f64_bits": ["0x4004000000000000", "0x4004000000000000", "0x4004000000000000", "0x4004000000000000"]
+          },
+          "laser1_power_n": { "i64": [25000] },
+          "laser1_power_tail": {
+            "f64": [252.56106567382812, 252.56106567382812, 252.56106567382812, 252.56106567382812],
+            "f64_bits": ["0x406f91f440000000", "0x406f91f440000000", "0x406f91f440000000", "0x406f91f440000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_mock_user_polynomial_of_one_constant",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 0,
+        "miniature": "v17_mock.h5",
+        "override": { "algorithm": "polynomial", "coeffs": [7.5], "coeffs_bits": ["0x401e000000000000"] },
+        "rows": "all",
+        "stride": 1
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-8608596734344139483] },
+          "laser0_power_head": {
+            "f64": [7.5, 7.5, 7.5, 7.5],
+            "f64_bits": ["0x401e000000000000", "0x401e000000000000", "0x401e000000000000", "0x401e000000000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [7.5, 7.5, 7.5, 7.5],
+            "f64_bits": ["0x401e000000000000", "0x401e000000000000", "0x401e000000000000", "0x401e000000000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [-8608596734344139483] },
+          "laser1_power_head": {
+            "f64": [7.5, 7.5, 7.5, 7.5],
+            "f64_bits": ["0x401e000000000000", "0x401e000000000000", "0x401e000000000000", "0x401e000000000000"]
+          },
+          "laser1_power_n": { "i64": [25000] },
+          "laser1_power_tail": {
+            "f64": [7.5, 7.5, 7.5, 7.5],
+            "f64_bits": ["0x401e000000000000", "0x401e000000000000", "0x401e000000000000", "0x401e000000000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_oct15_default",
+      "kind": "file",
+      "inputs": { "layer_position": 0, "miniature": "v17_oct15.h5", "override": {}, "rows": "all", "stride": 1 },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-7688253935690655351] },
+          "laser0_power_head": {
+            "f64": [52.337608337402344, 52.86263656616211, 52.337608337402344, 52.600120544433594],
+            "f64_bits": ["0x404a2b36c0000000", "0x404a6e6ae0000000", "0x404a2b36c0000000", "0x404a4cd0c0000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [192.25823974609375, 192.7832794189453, 193.3083038330078, 193.04579162597656],
+            "f64_bits": ["0x4068084380000000", "0x40681910a0000000", "0x406829dda0000000", "0x4068217720000000"]
+          },
+          "lasers_present": { "i64": [0] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_oct15_stride_5",
+      "kind": "file",
+      "inputs": { "layer_position": 0, "miniature": "v17_oct15.h5", "override": {}, "rows": "all", "stride": 5 },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [4365832286826245167] },
+          "laser0_power_head": {
+            "f64": [52.337608337402344, 52.337608337402344, 51.81257629394531, 52.337608337402344],
+            "f64_bits": ["0x404a2b36c0000000", "0x404a2b36c0000000", "0x4049e80280000000", "0x404a2b36c0000000"]
+          },
+          "laser0_power_n": { "i64": [5000] },
+          "laser0_power_tail": {
+            "f64": [193.3083038330078, 192.7832794189453, 191.9957275390625, 192.7832794189453],
+            "f64_bits": ["0x406829dda0000000", "0x40681910a0000000", "0x4067ffdd00000000", "0x40681910a0000000"]
+          },
+          "lasers_present": { "i64": [0] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_oct15_user_polynomial_override_replaces_the_files_equation",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 0,
+        "miniature": "v17_oct15.h5",
+        "override": {
+          "algorithm": "polynomial",
+          "coeffs": [1.5, 20.0, 0.5],
+          "coeffs_bits": ["0x3ff8000000000000", "0x4034000000000000", "0x3fe0000000000000"]
+        },
+        "rows": "all",
+        "stride": 1
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-7073511363040105186] },
+          "laser0_power_head": {
+            "f64": [1.8420264720916748, 1.9398019313812256, 1.8420264720916748, 1.8909112215042114],
+            "f64_bits": ["0x3ffd78f0c0000000", "0x3fff096dc0000000", "0x3ffd78f0c0000000", "0x3ffe412c20000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [28.743087768554688, 28.847219467163086, 28.95137596130371, 28.899295806884766],
+            "f64_bits": ["0x403cbe3b00000000", "0x403cd8e360000000", "0x403cf38d60000000", "0x403ce63840000000"]
+          },
+          "lasers_present": { "i64": [0] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
+    {
+      "case": "file_v17_triggered_default",
+      "kind": "file",
+      "inputs": {
+        "layer_position": 0,
+        "miniature": "v17_triggered_2026_10_19.h5",
+        "override": {},
+        "rows": "all",
+        "stride": 1
+      },
+      "expected": {
+        "columns": {
+          "laser0_power_available": { "i64": [1] },
+          "laser0_power_digest": { "i64": [-6226509692569872634] },
+          "laser0_power_head": {
+            "f64": [52.337608337402344, 52.07509231567383, 52.337608337402344, 52.600120544433594],
+            "f64_bits": ["0x404a2b36c0000000", "0x404a099ca0000000", "0x404a2b36c0000000", "0x404a4cd0c0000000"]
+          },
+          "laser0_power_n": { "i64": [25000] },
+          "laser0_power_tail": {
+            "f64": [52.337608337402344, 52.86263656616211, 51.81257629394531, 52.86263656616211],
+            "f64_bits": ["0x404a2b36c0000000", "0x404a6e6ae0000000", "0x4049e80280000000", "0x404a6e6ae0000000"]
+          },
+          "laser1_power_available": { "i64": [1] },
+          "laser1_power_digest": { "i64": [4246112543078875923] },
+          "laser1_power_head": {
+            "f64": [10.097870826721191, 10.11013126373291, 10.11013126373291, 10.085616111755371],
+            "f64_bits": ["0x4024321c20000000", "0x4024386320000000", "0x4024386320000000", "0x40242bd5e0000000"]
+          },
+          "laser1_power_n": { "i64": [25000] },
+          "laser1_power_tail": {
+            "f64": [10.085616111755371, 10.11013126373291, 10.11013126373291, 10.097870826721191],
+            "f64_bits": ["0x40242bd5e0000000", "0x4024386320000000", "0x4024386320000000", "0x4024321c20000000"]
+          },
+          "lasers_present": { "i64": [0, 1] },
+          "layer_id": { "text": ["Layer_1"] }
+        }
+      }
+    },
     {
       "case": "pure_equation_an_identity_turns_a_negative_zero_into_a_positive_one",
       "kind": "pure",
