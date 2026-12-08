@@ -1,0 +1,27 @@
+[package]
+name = "member-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Benchmark: V18 (one HDF5 in the .lbl) against per-layer members (Parquet, native chunks) in a stored ZIP. Not part of the library."
+
+# Its own workspace, so that nothing here reaches the library's dependency graph, MSRV, architecture guards or CI.
+[workspace]
+
+[dependencies]
+arrow-array = "60"
+arrow-schema = "60"
+# Pinned to the library before V18's HDF5 form and container version 1 were removed (Phase 2f): the benchmark measures that form against the members.
+build-log-io = { git = "https://github.com/Trusted-Metal/Build_Log_Library", rev = "e6e3ab44e4c49d90485fc60dfe25ed58015c93d2" }
+build-log-model = { git = "https://github.com/Trusted-Metal/Build_Log_Library", rev = "e6e3ab44e4c49d90485fc60dfe25ed58015c93d2" }
+bytes = "1.12.2"
+crc32fast = "1.5.6"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+hdf5 = { package = "hdf5-metno", version = "0.12" }
+parquet = { version = "60.2.0", default-features = false, features = ["arrow", "zstd", "flate2", "flate2-zlib-rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+debug = 1

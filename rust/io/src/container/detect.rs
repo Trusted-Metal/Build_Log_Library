@@ -43,10 +43,10 @@ fn wrong(found: ContainerKind, expected: ContainerKind, detail: String) -> Error
     })
 }
 
-/// Looks at the file at `path`. `None` when it cannot say (the file cannot be opened or read, or it is neither HDF5 nor a ZIP file or a working file): the caller then opens it as HDF5, which reports what is wrong in the library's usual terms.
+/// Looks at the file at `path`. `None` when it cannot say (the file cannot be opened or read, or it is neither HDF5 nor a ZIP file): the caller then opens it as HDF5, which reports what is wrong in the library's usual terms.
 ///
-/// For an archive the file is opened and its directory read, which is how an unsealed file (`Unsealed`) and a damaged one (`Corrupt`) are told. The HDF5 member must start where HDF5 itself looks for a superblock (an archive that this library
-/// sealed does), because a stock HDF5 opens the file; otherwise it is `UnsupportedInVersion`.
+/// For an archive the file is opened and its directory read, which is how an archive that is not finished (`Unsealed`) and a damaged one (`Corrupt`) are told. An archive must have its header (`lbl-header.json`): one without is of container
+/// version 1, which is `UnsupportedInVersion`.
 pub fn detect(path: &Path) -> Result<Option<Detected>, Error> {
     let Ok(file) = std::fs::File::open(path) else {
         return Ok(None);
@@ -73,7 +73,7 @@ pub fn detect(path: &Path) -> Result<Option<Detected>, Error> {
                 archive: None,
             }))
         }
-        Sniff::Archive | Sniff::WorkingFile => {
+        Sniff::Archive => {
             if by_extension == Some(ContainerKind::BareHdf5) {
                 return Err(wrong(
                     ContainerKind::Archive,
@@ -84,20 +84,9 @@ pub fn detect(path: &Path) -> Result<Option<Detected>, Error> {
                     ),
                 ));
             }
-            let archive = FileArchive::open_path(path)?;
-            if archive.primary_userblock().is_none() {
-                return Err(Error::new(ErrorKind::UnsupportedInVersion {
-                    version: "archive".to_string(),
-                    feature: format!(
-                        "reading the HDF5 member `{}`, which starts at byte {}: a stock HDF5 library finds an HDF5 file only at byte 0 or at a power of two from 512",
-                        archive.primary().name,
-                        archive.primary().data_offset
-                    ),
-                }));
-            }
             Ok(Some(Detected {
                 kind: ContainerKind::Archive,
-                archive: Some(Arc::new(archive)),
+                archive: Some(Arc::new(FileArchive::open_path(path)?)),
             }))
         }
         Sniff::Unknown => Ok(None),

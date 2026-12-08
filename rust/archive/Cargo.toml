@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
-description = "The container of a Build Log from V18 on: an .lbl archive, a ZIP file whose members are stored without compression. Reads it with random access, seals the working file of a build into it, and has no HDF5."
+description = "The container of a Build Log from V18 on: an .lbl archive, a ZIP file whose members are stored without compression. Writes it as the build runs, follows it while it grows, reads it with random access, appends after its end, and has no HDF5."
 
 [dependencies]
 build-log-model = { workspace = true }

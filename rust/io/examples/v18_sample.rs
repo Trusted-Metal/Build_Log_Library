@@ -9,36 +9,69 @@
 //
 // See the accompanying LICENSE file for the full terms of this agreement.
 
-//! Writes a sample V18 build log for review: 50 layers, two lasers at 100 kHz, OPC UA sensors named as the fixture's are, dummy PNG images in the archive's image folders, and the
-//! members of the agreed `.lbl` structure (the machine configuration in a folder with its siblings, the runtime configuration, logs). It is written with the V18 writer, sealed, opened
-//! again through the registry, and described in a structure report next to it.
+//! Writes a sample V18 build log for review, and is the example of the library's V18 writer and readers: by default 50 layers, two lasers at 100 kHz, OPC UA sensors named as the
+//! fixture's are, dummy PNG images streamed in while the build runs, and the members of the agreed `.lbl` structure (the machine configuration in a folder with its siblings, the
+//! runtime configuration, logs appended after the end). A follower reads each layer as it is written, as another system would; then the file is opened through the registry,
+//! checked as the done check does, and described in a report next to it.
 //!
-//! `cargo run --release -p build-log-io --example v18_sample -- <output.lbl>`
+//! `cargo run --release -p build-log-io --example v18_sample -- <output.lbl> [--layers N] [--exposure-ms M]`
+//!
+//! With `--image-mb M` it is the bandwidth run instead: the images are M MiB of random bytes (`--cameras N`, one or two, gives two or four a layer), every writer call is timed, a second thread
+//! follows the file and reads what lands in it (`--no-consumer` turns it off), and the report ends with the writer's headroom against a layer every `--layer-s S` seconds (default 5).
+//! Real layers are `--exposure-ms 4000`; the sizes in `docs/layouts/v18-members.md` section 7 are `--layers 100 --exposure-ms 4000 --image-mb 18.4`.
 //!
 //! Everything in it is made up. The laser data follows the shape of the fixture's: the commanded position is held for a stretch and then steps to the next point of a hatch line, and
-//! the actual position follows it a few counts behind with noise of a few counts. The sensors are noise around a level, and the images are gradients.
+//! the actual position follows it a few counts behind with noise of a few counts. The sensors are noise around a level, and the images are gradients. The library's V18 miniature
+//! (`testdata/v18_members.lbl`) is this sample with `--layers 3 --exposure-ms 50`.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use build_log_io::adapters::v18::write::{
-    Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, LaserBlock, LaserInfo, Options,
-    PositionChannels, PowerCalibration, RecordValue, SensorRecord,
+    Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, Finish, LaserBlock, LaserInfo,
+    Options, PositionChannels, PowerCalibration, RecordValue, SensorRecord, Start,
 };
-use build_log_io::container::{append_members, seal, AppendOptions, MemberSource, SealOptions};
-use build_log_io::dispatch::{open, production};
-use hdf5::{Dataset, Group};
+use build_log_io::container::{
+    append_members, AppendOptions, ExpectedMember, MemberSource, SealMember,
+};
+use build_log_io::dispatch::{follow, open, production};
 
-const LAYERS: u32 = 50;
+/// The number of layers and the exposure of each, in nanoseconds: `--layers` and `--exposure-ms`.
+static SIZE: OnceLock<(u32, u64)> = OnceLock::new();
+
+fn layers() -> u32 {
+    SIZE.get().map_or(50, |s| s.0)
+}
+
+fn exposure_ns() -> u64 {
+    SIZE.get().map_or(1_000_000_000, |s| s.1)
+}
 const LAYER_PERIOD_NS: u64 = 20_000_000_000;
-const EXPOSURE_NS: u64 = 1_000_000_000;
 const SAMPLE_PERIOD_NS: u64 = 10_000;
 const T0_NS: u64 = 1_777_622_400_000_000_000; // 2026-05-01T08:00:00Z on the PLC clock
 const PRE_BUILD_NS: u64 = 30_000_000_000;
 const IMAGE_SIDE: u32 = 256;
 const CAMERAS: [&str; 2] = ["camera_1", "camera_2"];
+
+/// The bandwidth run (`--image-mb M [--cameras N] [--layer-s S] [--no-consumer]`): images of M MiB that do not compress, every writer call timed, and a second thread that
+/// follows the file and reads what lands in it, as the central service would. Without `--image-mb` the sample is the small, reproducible one.
+struct Bandwidth {
+    image_bytes: usize,
+    cameras: usize,
+    layer_s: f64,
+    consumer: bool,
+}
+
+static BANDWIDTH: OnceLock<Bandwidth> = OnceLock::new();
+
+fn cameras() -> usize {
+    BANDWIDTH.get().map_or(CAMERAS.len(), |b| b.cameras)
+}
 
 struct Rng(u64);
 
@@ -76,7 +109,7 @@ fn label_of(plc_ns: u64) -> u32 {
     if plc_ns < layer_start_plc(1) {
         0
     } else {
-        (((plc_ns - T0_NS) / LAYER_PERIOD_NS) as u32 + 1).min(LAYERS)
+        (((plc_ns - T0_NS) / LAYER_PERIOD_NS) as u32 + 1).min(layers())
     }
 }
 
@@ -90,7 +123,7 @@ struct Scan {
 
 /// One laser's exposure of one layer: hatch lines of points that the commanded position holds for a stretch each, with a jump between lines. 20-bit positions, as the SL2-100 gives.
 fn scan(laser: u32, layer: u32, rng: &mut Rng) -> Scan {
-    let n = (EXPOSURE_NS / SAMPLE_PERIOD_NS) as usize;
+    let n = (exposure_ns() / SAMPLE_PERIOD_NS) as usize;
     let mut s = Scan {
         positions: Default::default(),
         power: Vec::with_capacity(n),
@@ -107,7 +140,7 @@ fn scan(laser: u32, layer: u32, rng: &mut Rng) -> Scan {
         let at = i % line_len;
         let sweeping = at < hold * points_per_line;
         let point = (at / hold).min(points_per_line) as i32;
-        let along = if line % 2 == 0 {
+        let along = if line.is_multiple_of(2) {
             point
         } else {
             points_per_line as i32 - point
@@ -276,7 +309,7 @@ fn rounded(v: f64) -> f64 {
 /// Every record of the build, in the order that the writer will see them: by arrival, with a few that are late.
 fn records(rng: &mut Rng) -> Vec<Rec> {
     let start = T0_NS - PRE_BUILD_NS;
-    let end = layer_start_plc(LAYERS) + LAYER_PERIOD_NS + 5_000_000_000;
+    let end = layer_start_plc(layers()) + LAYER_PERIOD_NS + 5_000_000_000;
     let mut out = Vec::new();
     for def in sensors() {
         let period_ns = match &def.kind {
@@ -293,7 +326,7 @@ fn records(rng: &mut Rng) -> Vec<Rec> {
             let jitter = (rng.signed() * 3_000_000.0) as i64;
             let ts = (t as i64 + jitter) as u64;
             let layer = label_of(ts);
-            let elapsed_s = (ts - start) as f64 / 1e9;
+            let elapsed_s = ts.saturating_sub(start) as f64 / 1e9;
             let value = match &def.kind {
                 Kind::Level { base, noise, .. } => {
                     if rng.unit() < 0.002 {
@@ -401,6 +434,15 @@ fn png(pixels: &[u8], side: u32) -> Vec<u8> {
 }
 
 fn image(camera: usize, layer: u32, phase: u8, rng: &mut Rng) -> Vec<u8> {
+    if let Some(run) = BANDWIDTH.get() {
+        // a camera frame of real size: random bytes after a PNG signature, so nothing downstream can compress it
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        while out.len() < run.image_bytes {
+            out.extend_from_slice(&rng.next().to_le_bytes());
+        }
+        out.truncate(run.image_bytes);
+        return out;
+    }
     let side = IMAGE_SIDE as usize;
     let mut pixels = Vec::with_capacity(side * side);
     for y in 0..side {
@@ -504,7 +546,7 @@ fn corrections(number: u32) -> CorrectionSet {
     }
 }
 
-// ---------------------------------------------------------------- the structure report
+// ---------------------------------------------------------------- the report
 
 fn bytes(n: u64) -> String {
     match n {
@@ -514,82 +556,146 @@ fn bytes(n: u64) -> String {
     }
 }
 
-fn describe(dataset: &Dataset, indent: &str, out: &mut String) {
-    let name = dataset.name();
-    let short = name.rsplit('/').next().unwrap_or(&name);
-    let shape = dataset.shape();
-    let element = dataset.dtype().map(|t| t.size() as u64).unwrap_or(0);
-    let type_text = dataset
-        .dtype()
-        .and_then(|t| t.to_descriptor())
-        .map(|d| d.to_string())
-        .unwrap_or_else(|_| "?".into());
-    let raw = shape.iter().product::<usize>() as u64 * element;
-    let chunk = dataset
-        .chunk()
-        .map(|c| format!(" chunk {c:?}"))
-        .unwrap_or_default();
-    let names = dataset.attr_names().unwrap_or_default();
-    let coded = if names.iter().any(|n| n.starts_with("h5path")) {
-        " [delta coded]"
-    } else {
-        ""
-    };
-    let others: Vec<&String> = names.iter().filter(|n| !n.starts_with("h5path")).collect();
-    let _ = writeln!(
-        out,
-        "{indent}{short}  {type_text} {shape:?}{chunk}{coded}  stored {} (raw {}){}",
-        bytes(dataset.storage_size()),
-        bytes(raw),
-        if others.is_empty() {
-            String::new()
-        } else {
-            format!("  attrs {others:?}")
+/// `--layers N` and `--exposure-ms M` after the output path, and the bandwidth run's options (see [`Bandwidth`]).
+fn arguments() -> PathBuf {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut target = PathBuf::from("v18_sample.lbl");
+    let (mut layers, mut exposure_ms) = (50u32, 1_000u64);
+    let (mut image_mb, mut cameras, mut layer_s, mut consumer) = (None, 1usize, 5.0f64, true);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--image-mb" => {
+                image_mb = Some(args[i + 1].parse::<f64>().expect("an image size in MiB"));
+                i += 1;
+            }
+            "--cameras" => {
+                cameras = args[i + 1].parse().expect("a number of cameras");
+                assert!((1..=CAMERAS.len()).contains(&cameras), "1 or 2 cameras");
+                i += 1;
+            }
+            "--layer-s" => {
+                layer_s = args[i + 1].parse().expect("a layer period in seconds");
+                i += 1;
+            }
+            "--no-consumer" => consumer = false,
+            "--layers" => {
+                layers = args[i + 1].parse().expect("a number of layers");
+                i += 1;
+            }
+            "--exposure-ms" => {
+                exposure_ms = args[i + 1].parse().expect("an exposure in milliseconds");
+                i += 1;
+            }
+            other => target = PathBuf::from(other),
         }
-    );
+        i += 1;
+    }
+    SIZE.set((layers, exposure_ms * 1_000_000))
+        .expect("set once");
+    if let Some(mb) = image_mb {
+        let _ = BANDWIDTH.set(Bandwidth {
+            image_bytes: (mb * 1_048_576.0) as usize,
+            cameras,
+            layer_s,
+            consumer,
+        });
+    }
+    target
 }
 
-fn walk(group: &Group, depth: usize, out: &mut String, sensors_shown: &mut usize) {
-    let indent = "  ".repeat(depth);
-    let mut names = group.member_names().unwrap_or_default();
-    names.sort();
-    let mut skipped = 0;
-    for name in names {
-        if let Ok(child) = group.group(&name) {
-            if let Some(digits) = name.strip_prefix("Layer_") {
-                let number: u32 = digits.parse().unwrap_or(0);
-                if number > 2 && number != LAYERS {
-                    skipped += 1;
-                    continue;
+// ---------------------------------------------------------------- the bandwidth run
+
+/// When each layer's record and each image went to the writer, for the consumer to measure how long until it could read them.
+type Submitted = Arc<Mutex<HashMap<String, Instant>>>;
+
+#[derive(Default)]
+struct Consumed {
+    image_ms: Vec<f64>,
+    layer_ms: Vec<f64>,
+    bytes: u64,
+}
+
+/// Another process's job, in a thread: follow the file, and read each layer's samples and each image as soon as it is visible.
+fn consume(target: PathBuf, submitted: Submitted, stop: Arc<AtomicBool>) -> Consumed {
+    use build_log_model::{ChannelKey, ColumnRequest, LaserKey, ReadContext};
+    let follower = follow(production(), &target).expect("a consumer");
+    let context = ReadContext::new();
+    let mut got = Consumed::default();
+    let lag = |submitted: &Submitted, key: &str| {
+        submitted
+            .lock()
+            .unwrap()
+            .remove(key)
+            .map(|t| t.elapsed().as_secs_f64() * 1e3)
+    };
+    loop {
+        let stopping = stop.load(Ordering::Acquire);
+        let refresh = follower.refresh().expect("the consumer refreshes");
+        let source = follower.source();
+        for layer in &refresh.layers_added {
+            for laser in 1..=2u32 {
+                for channel in ["Actual_X", "Power"] {
+                    let column = source
+                        .read(
+                            &ColumnRequest::new(
+                                *layer,
+                                Some(LaserKey::new(format!("Laser_{laser}"), laser)),
+                                ChannelKey::new([channel]),
+                            ),
+                            &context,
+                        )
+                        .expect("the consumer reads a column");
+                    got.bytes += column.len() as u64 * 4;
                 }
             }
-            // the sensors are many and alike: the first three are shown in full
-            if group.name().ends_with("/Sensors") {
-                *sensors_shown += 1;
-                if *sensors_shown > 3 {
-                    skipped += 1;
-                    continue;
-                }
-            }
-            let attrs = child.attr_names().unwrap_or_default();
-            let _ = writeln!(out, "{indent}{name}/  attrs {attrs:?}");
-            walk(&child, depth + 1, out, sensors_shown);
-        } else if let Ok(dataset) = group.dataset(&name) {
-            describe(&dataset, &indent, out);
+            got.layer_ms
+                .extend(lag(&submitted, &format!("layer {}", layer.0)));
         }
+        for name in &refresh.attachments_added {
+            let data = source
+                .read_attachment(name)
+                .expect("the consumer reads an image, checked against its SHA-256");
+            got.bytes += data.len() as u64;
+            got.image_ms.extend(lag(&submitted, name));
+        }
+        if stopping && refresh.layers_added.is_empty() && refresh.attachments_added.is_empty() {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    if skipped > 0 {
-        let _ = writeln!(out, "{indent}... {skipped} more groups like the ones above");
+}
+
+fn member_len(member: &SealMember) -> u64 {
+    match &member.source {
+        MemberSource::Bytes(b) => b.len() as u64,
+        _ => 0,
     }
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+}
+
+/// `median / 95th percentile / maximum` of a set of times in milliseconds.
+fn spread(values: &[f64]) -> String {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    format!(
+        "{:.1} / {:.1} / {:.1} ms",
+        percentile(&v, 0.5),
+        percentile(&v, 0.95),
+        v.last().copied().unwrap_or(0.0)
+    )
 }
 
 // ---------------------------------------------------------------- main
 
 fn main() {
-    let target = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("v18_sample.lbl"));
+    let target = arguments();
     let work = target.with_extension("staging");
     let _ = fs::remove_dir_all(&work);
     let _ = fs::remove_file(&target);
@@ -628,25 +734,66 @@ fn main() {
             })
             .collect(),
     };
-    let build_file = work.join("build.lbl");
-    let mut writer = BuildWriter::create(&build_file, &info, Options::default()).expect("a writer");
-    for def in sensors() {
-        if let Some(units) = def.units {
-            writer
-                .declare_sensor(
-                    def.name,
-                    Calibration {
-                        output_units: units.to_string(),
-                    },
-                )
-                .expect("a declared sensor");
+    // what the archive holds from the start: the machine configuration in its folder with its siblings, and the sensors' calibration
+    let start = Start {
+        machine_config: Some(SealMember {
+            name: "machine_configuration/machine_config.h5".into(),
+            source: MemberSource::File(mcf),
+        }),
+        members: vec![
+            SealMember {
+                name: "machine_configuration/clearbox_runtime_config.json".into(),
+                source: MemberSource::Bytes(runtime_config().into_bytes()),
+            },
+            SealMember {
+                name: "machine_configuration/config_changes.jsonl".into(),
+                source: MemberSource::Bytes(
+                    b"{\"t\":\"2026-05-01T08:07:00Z\",\"key\":\"layer_settle_seconds\",\"from\":3,\"to\":5}\n".to_vec(),
+                ),
+            },
+        ],
+        sensors: sensors()
+            .iter()
+            .filter_map(|d| {
+                d.units.map(|u| {
+                    (
+                        d.name.to_string(),
+                        Calibration {
+                            output_units: u.to_string(),
+                        },
+                    )
+                })
+            })
+            .collect(),
+    };
+    let mut writer =
+        BuildWriter::create(&target, &info, &start, Options::default()).expect("a writer");
+    // another system follows the file as it is written: it sees each layer once its record is in the file
+    let follower = follow(production(), &target).expect("a follower");
+    let mut seen_ms: Vec<f64> = Vec::new();
+    let mut verified = 0;
+    // the bandwidth run: every writer call timed, and a consumer on the same disk
+    let submitted: Submitted = Arc::default();
+    let stop = Arc::new(AtomicBool::new(false));
+    let consumer = BANDWIDTH.get().filter(|b| b.consumer).map(|_| {
+        let (target, submitted, stop) = (target.clone(), submitted.clone(), stop.clone());
+        std::thread::spawn(move || consume(target, submitted, stop))
+    });
+    let (mut pre_ms, mut laser_ms, mut end_ms, mut post_ms, mut layer_total_ms) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut appended_bytes = 0u64;
+    let submit = |names: &[SealMember]| {
+        let now = Instant::now();
+        let mut map = submitted.lock().unwrap();
+        for m in names {
+            map.insert(m.name.clone(), now);
         }
-    }
+    };
 
     let all = records(&mut rng);
     let mut next = 0usize;
-    let mut members: Vec<(String, Vec<u8>)> = Vec::new();
     let mut laser_samples = 0u64;
+    let mut images = 0usize;
     let give = |writer: &mut BuildWriter, until: u64, next: &mut usize| {
         while *next < all.len() && all[*next].arrival_ns < until {
             let r = &all[*next];
@@ -661,11 +808,31 @@ fn main() {
             *next += 1;
         }
     };
-    for layer in 1..=LAYERS {
+    let camera_images = |layer: u32, phase: u8, label: &str, rng: &mut Rng| -> Vec<SealMember> {
+        CAMERAS
+            .iter()
+            .take(cameras())
+            .enumerate()
+            .map(|(c, camera)| SealMember {
+                name: format!("images/{camera}/layer_{layer:05}/{label}.png"),
+                source: MemberSource::Bytes(image(c, layer, phase, rng)),
+            })
+            .collect()
+    };
+    for layer in 1..=layers() {
         let plc_start = layer_start_plc(layer);
         let exposure_plc = plc_start + 2_000_000_000;
         let fpga_start = fpga_of(exposure_plc);
         writer.begin_layer(layer).expect("a layer");
+        // the cameras' images before the exposure arrive while the layer is open, and are written as they arrive
+        let pre = camera_images(layer, 0, "pre", &mut rng);
+        images += pre.len();
+        appended_bytes += pre.iter().map(member_len).sum::<u64>();
+        submit(&pre);
+        let t = Instant::now();
+        writer.attach(&pre).expect("the images before the exposure");
+        let pre_took = t.elapsed().as_secs_f64() * 1e3;
+        let mut laser_took = 0.0;
         for laser in [1u32, 2] {
             let s = scan(laser, layer, &mut rng);
             let n = s.power.len();
@@ -673,6 +840,7 @@ fn main() {
             // the samples arrive in blocks, as the FPGA delivers them
             while at < n {
                 let end = (at + 2_000).min(n);
+                let t = Instant::now();
                 writer
                     .append_laser(
                         laser,
@@ -683,97 +851,109 @@ fn main() {
                         },
                     )
                     .expect("a block");
+                laser_took += t.elapsed().as_secs_f64() * 1e3;
                 at = end;
             }
             laser_samples += n as u64;
         }
+        give(&mut writer, plc_start + LAYER_PERIOD_NS, &mut next);
+        submitted
+            .lock()
+            .unwrap()
+            .insert(format!("layer {layer}"), Instant::now());
+        let t = Instant::now();
         writer
             .end_layer(
                 layer,
                 (fpga_start / 1_000) as i64,
-                ((fpga_start + EXPOSURE_NS) / 1_000) as i64,
+                ((fpga_start + exposure_ns()) / 1_000) as i64,
             )
             .expect("the layer ends");
+        let end_took = t.elapsed().as_secs_f64() * 1e3;
+        let ended = Instant::now();
+        let refresh = follower.refresh().expect("the follower refreshes");
+        assert!(refresh
+            .layers_added
+            .contains(&build_log_model::LayerId(layer)));
+        seen_ms.push(ended.elapsed().as_secs_f64() * 1e3);
+        if layer % 10 == 1 {
+            let check = follower
+                .source()
+                .verify_layer(build_log_model::LayerId(layer))
+                .expect("a layer check");
+            assert!(check.is_ok(), "{check:?}");
+            verified += 1;
+        }
+        // the images after the exposure arrive after the layer ends
+        let post = camera_images(layer, 1, "post", &mut rng);
+        images += post.len();
+        appended_bytes += post.iter().map(member_len).sum::<u64>();
+        submit(&post);
+        let t = Instant::now();
+        writer.attach(&post).expect("the images after the exposure");
+        let post_took = t.elapsed().as_secs_f64() * 1e3;
+        pre_ms.push(pre_took);
+        laser_ms.push(laser_took);
+        end_ms.push(end_took);
+        post_ms.push(post_took);
+        layer_total_ms.push(pre_took + laser_took + end_took + post_took);
         give(
             &mut writer,
             plc_start + LAYER_PERIOD_NS + 100_000_000,
             &mut next,
         );
-        for (c, camera) in CAMERAS.iter().enumerate() {
-            for (phase, label) in [(0u8, "pre"), (1u8, "post")] {
-                members.push((
-                    format!("images/{camera}/layer_{layer:05}/{label}.png"),
-                    image(c, layer, phase, &mut rng),
-                ));
-            }
-        }
-        writer.flush().expect("a flush");
     }
     give(&mut writer, u64::MAX, &mut next);
     let written = started.elapsed();
-    let working = writer.finish(true).expect("the build ends");
+    // the logs come after the end: the manifest expects them, and the last append says the archive is final
+    let finish = Finish {
+        final_archive: false,
+        expected: vec![
+            ExpectedMember::present("logs/clearbox/capture.log"),
+            ExpectedMember::present("logs/clearbox/daemon/"),
+            ExpectedMember::present("logs/fpga/"),
+            ExpectedMember::present("extensions/sample_vendor/"),
+            ExpectedMember::present("images/"),
+        ],
+    };
+    writer.finish(true, &finish).expect("the build ends");
     let finished = started.elapsed();
-
-    // The seal comes first, with what is known before the build ends; the logs, the extension data and the images are appended afterwards (F11), and the last append says the archive is final.
-    let options = SealOptions::new()
-        .with_machine_config_at(
-            "machine_configuration/machine_config.h5",
-            MemberSource::File(mcf),
-        )
-        .with_member(
-            "machine_configuration/clearbox_runtime_config.json",
-            MemberSource::Bytes(runtime_config().into_bytes()),
-        )
-        .with_member(
-            "machine_configuration/config_changes.jsonl",
-            MemberSource::Bytes(
-                b"{\"t\":\"2026-05-01T08:07:00Z\",\"key\":\"layer_settle_seconds\",\"from\":3,\"to\":5}\n"
-                    .to_vec(),
-            ),
-        )
-        .expect_member("logs/clearbox/capture.log")
-        .expect_member("logs/clearbox/daemon/")
-        .expect_member("logs/fpga/")
-        .expect_member("extensions/sample_vendor/")
-        .expect_member("images/")
-        .with_schema_version(18)
-        .with_zip64(true);
-    seal(&working, &options).expect("the archive seals");
-    fs::rename(&working, &target).expect("the archive is moved into place");
-    let sealed = started.elapsed();
-
-    let mut append = AppendOptions::new()
-        .with_zip64(true)
-        .with_member(
-            "logs/clearbox/capture.log",
-            MemberSource::Bytes(log_text(400, "ClearBox Capture").into_bytes()),
-        )
-        .with_member(
-            "logs/clearbox/daemon/clearboxd.log",
-            MemberSource::Bytes(log_text(800, "clearboxd").into_bytes()),
-        )
-        .with_member(
-            "logs/fpga/laser_1.log",
-            MemberSource::Bytes(log_text(200, "ClearBox FPGA laser 1").into_bytes()),
-        )
-        .with_member(
-            "logs/fpga/laser_2.log",
-            MemberSource::Bytes(log_text(200, "ClearBox FPGA laser 2").into_bytes()),
-        )
-        .with_member(
-            "extensions/sample_vendor/scan_calibration.bin",
-            MemberSource::Bytes(vec![0xA5; 20_000]),
-        )
-        .skip_member(
-            "logs/opcua/",
-            "the OPC UA server log is not captured by this version of ClearBox Capture",
-        )
-        .with_final(true);
-    for (name, data) in members {
-        append = append.with_member(name, MemberSource::Bytes(data));
-    }
-    let appended = append_members(&target, &append).expect("the members are appended");
+    let end = follower.refresh().expect("the follower refreshes");
+    assert!(end.ended && end.finished);
+    let appended = append_members(
+        &target,
+        &AppendOptions::new()
+            .with_zip64(true)
+            .with_member(
+                "logs/clearbox/capture.log",
+                MemberSource::Bytes(log_text(400, "ClearBox Capture").into_bytes()),
+            )
+            .with_member(
+                "logs/clearbox/daemon/clearboxd.log",
+                MemberSource::Bytes(log_text(800, "clearboxd").into_bytes()),
+            )
+            .with_member(
+                "logs/fpga/laser_1.log",
+                MemberSource::Bytes(log_text(200, "ClearBox FPGA laser 1").into_bytes()),
+            )
+            .with_member(
+                "logs/fpga/laser_2.log",
+                MemberSource::Bytes(log_text(200, "ClearBox FPGA laser 2").into_bytes()),
+            )
+            .with_member(
+                "extensions/sample_vendor/scan_calibration.bin",
+                MemberSource::Bytes(vec![0xA5; 20_000]),
+            )
+            .skip_member(
+                "logs/opcua/",
+                "the OPC UA server log is not captured by this version of ClearBox Capture",
+            )
+            .with_final(true),
+    )
+    .expect("the logs are appended");
     let finalized = started.elapsed();
+    stop.store(true, Ordering::Release);
+    let consumed = consumer.map(|handle| handle.join().expect("the consumer"));
     let _ = fs::remove_dir_all(&work);
 
     // read it back, and describe it
@@ -785,20 +965,98 @@ fn main() {
     let build = source.build().expect("the metadata");
     let mut report = String::new();
     let _ = writeln!(report, "V18 sample build log: {}", target.display());
+    seen_ms.sort_by(f64::total_cmp);
     let _ = writeln!(
         report,
-        "size {}, written in {:.1}s, finished in {:.1}s, sealed in {:.1}s, {} members appended in {:.1}s; {} laser samples in all",
+        "size {}, {} layers written in {:.1}s ({} laser samples, {images} images streamed in), finished in {:.1}s, {} members appended after the end in {:.1}s",
         bytes(fs::metadata(&target).map(|m| m.len()).unwrap_or(0)),
+        layers(),
         written.as_secs_f64(),
+        laser_samples,
         (finished - written).as_secs_f64(),
-        (sealed - finished).as_secs_f64(),
         appended.members_added,
-        (finalized - sealed).as_secs_f64(),
-        laser_samples
+        (finalized - finished).as_secs_f64()
     );
     let _ = writeln!(
         report,
-        "\nDONE CHECK: {} (build outcome {:?}; manifest final {:?}; {} members read and checked; damaged {:?}; missing {:?}; skipped {:?}; unused bytes left in the file by the append {})",
+        "a follower saw each layer {:.2} ms (median) and at most {:.2} ms after its writer ended it; {verified} layers checked as they arrived",
+        seen_ms[seen_ms.len() / 2],
+        seen_ms.last().copied().unwrap_or(0.0)
+    );
+    let content = done.content.clone().unwrap_or_default();
+    if let Some(run) = BANDWIDTH.get() {
+        let file_bytes = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        let busy_s = layer_total_ms.iter().sum::<f64>() / 1e3;
+        let per_layer = layer_total_ms.iter().sum::<f64>() / layer_total_ms.len() as f64;
+        let mut worst = layer_total_ms.clone();
+        worst.sort_by(f64::total_cmp);
+        let _ = writeln!(
+            report,
+            "\nBANDWIDTH: {} layers of {:.0} s, {} images of {} per layer ({} per layer), exposure {} ms",
+            layers(),
+            run.layer_s,
+            cameras() * 2,
+            bytes(run.image_bytes as u64),
+            bytes(appended_bytes / layers() as u64),
+            exposure_ns() / 1_000_000
+        );
+        let _ = writeln!(
+            report,
+            "  the file: {} ({} per layer); the writer's calls took {:.1} s in all, so {:.1} MiB/s while it was writing",
+            bytes(file_bytes),
+            bytes(file_bytes / layers() as u64),
+            busy_s,
+            file_bytes as f64 / 1_048_576.0 / busy_s
+        );
+        let _ = writeln!(
+            report,
+            "  writer time per layer: mean {per_layer:.0} ms, median / p95 / max {}; a layer comes every {:.0} s, so the writer has {:.1}x headroom on average and {:.1}x on its worst layer",
+            spread(&layer_total_ms),
+            run.layer_s,
+            run.layer_s * 1e3 / per_layer,
+            run.layer_s * 1e3 / worst.last().copied().unwrap_or(1.0)
+        );
+        let _ = writeln!(report, "  median / p95 / max of each call:");
+        let _ = writeln!(
+            report,
+            "    attach before the exposure   {}",
+            spread(&pre_ms)
+        );
+        let _ = writeln!(
+            report,
+            "    all laser blocks of a layer  {}",
+            spread(&laser_ms)
+        );
+        let _ = writeln!(
+            report,
+            "    end_layer (with its fsync)   {}",
+            spread(&end_ms)
+        );
+        let _ = writeln!(
+            report,
+            "    attach after the exposure    {}",
+            spread(&post_ms)
+        );
+        match &consumed {
+            Some(c) => {
+                let _ = writeln!(
+                    report,
+                    "  a consumer on the same disk read {} ({} layers, {} images) while the build was written; it could read a layer {} and an image {} after the writer was handed it",
+                    bytes(c.bytes),
+                    c.layer_ms.len(),
+                    c.image_ms.len(),
+                    spread(&c.layer_ms),
+                    spread(&c.image_ms)
+                );
+            }
+            None => {
+                let _ = writeln!(report, "  (no consumer)");
+            }
+        }
+    }
+    let _ = writeln!(
+        report,
+        "\nDONE CHECK: {} (build outcome {:?}; manifest final {:?}; {} members read and checked; damaged {:?}; missing {:?}; skipped {:?})",
         if done.is_done() { "done" } else { "NOT DONE" },
         done.outcome,
         done.archive.as_ref().and_then(|a| a.final_state),
@@ -806,7 +1064,16 @@ fn main() {
         done.archive.as_ref().map(|a| a.damaged.clone()).unwrap_or_default(),
         done.archive.as_ref().map(|a| a.missing.clone()).unwrap_or_default(),
         done.archive.as_ref().map(|a| a.skipped.clone()).unwrap_or_default(),
-        bytes(appended.dead_bytes)
+    );
+    let _ = writeln!(
+        report,
+        "CONTENT: {} leaves recomputed from the decoded values, {} members hashed, root {} ({}), mismatches {:?}, outside the root (appended after the end) {}",
+        content.leaves,
+        content.members,
+        content.computed_root,
+        if content.is_ok() { "as declared" } else { "NOT as declared" },
+        content.mismatches,
+        content.outside_root.len()
     );
     let _ = writeln!(
         report,
@@ -817,13 +1084,13 @@ fn main() {
         build.quality.outcome,
         source.layers().map(|l| l.len()).unwrap_or(0),
         build.lasers().len(),
-        build
-            .layers_declared
-            .map(|n| n.to_string())
-            .unwrap_or_default()
+        build.layers_declared.map(|n| n.to_string()).unwrap_or_default()
     );
     if let Some(archive) = opened.archive() {
-        let _ = writeln!(report, "\nARCHIVE MEMBERS (image folders summarised)");
+        let _ = writeln!(
+            report,
+            "\nARCHIVE MEMBERS BY FOLDER (any ZIP tool lists and extracts them)"
+        );
         let mut folders: std::collections::BTreeMap<String, (usize, u64)> = Default::default();
         for m in archive.members() {
             let folder = match m.name.rsplit_once('/') {
@@ -842,11 +1109,12 @@ fn main() {
         }
         let _ = writeln!(
             report,
-            "\nMANIFEST machine_config = {:?}, schema_version = {:?}, final = {:?}, attachments listed = {}",
+            "\nMANIFEST machine_config = {:?}, schema_version = {:?}, final = {:?}, attachments listed = {}, index = {:?}",
             archive.manifest().machine_config,
             archive.manifest().schema_version,
             archive.manifest().final_state,
-            archive.manifest().attachments.len()
+            archive.manifest().attachments.len(),
+            archive.manifest().index
         );
         let _ = writeln!(report, "MANIFEST expected members:");
         for e in &archive.manifest().expected {
@@ -858,14 +1126,6 @@ fn main() {
                     .as_ref()
                     .map_or("present".to_string(), |r| format!("skipped: {r}"))
             );
-        }
-        let _ = writeln!(report, "\nOTHER MEMBERS");
-        for m in archive
-            .members()
-            .iter()
-            .filter(|m| !m.name.starts_with("images/"))
-        {
-            let _ = writeln!(report, "  {:<55} {}", m.name, bytes(m.size));
         }
     }
     let _ = writeln!(
@@ -890,12 +1150,13 @@ fn main() {
             LayerId, ReadContext, TimeValue,
         };
         let context = ReadContext::new();
+        let middle = LayerId(layers().div_ceil(2));
         let _ = writeln!(report, "\nSAMPLE READS");
         let started = Instant::now();
         let column = source
             .read(
                 &ColumnRequest::new(
-                    LayerId(25),
+                    middle,
                     Some(LaserKey::new("Laser_1", 1)),
                     ChannelKey::new(["Actual_X"]),
                 ),
@@ -904,7 +1165,8 @@ fn main() {
             .expect("a laser column");
         let _ = writeln!(
             report,
-            "  layer 25, Laser_1, Actual_X: {} samples as int32 (decoded from the stored coding), first {:?}, in {:.1} ms",
+            "  layer {}, Laser_1, Actual_X: {} samples as int32, first {:?}, in {:.1} ms",
+            middle.0,
             column.len(),
             &column.as_i32().expect("int32")[..3],
             started.elapsed().as_secs_f64() * 1e3
@@ -912,11 +1174,7 @@ fn main() {
         let path = vec!["Chamber_Oxygen_Sensor_OPCUA".to_string()];
         let layer = source
             .read_events(
-                &EventRequest::new(
-                    EventKind::Sensor,
-                    path.clone(),
-                    EventPlace::Layer(LayerId(25)),
-                ),
+                &EventRequest::new(EventKind::Sensor, path.clone(), EventPlace::Layer(middle)),
                 &context,
             )
             .expect("a layer's records");
@@ -926,17 +1184,19 @@ fn main() {
         );
         let _ = writeln!(
             report,
-            "  Chamber_Oxygen_Sensor_OPCUA in layer 25: {} records, source time {first} to {last}, first values {:?}",
+            "  Chamber_Oxygen_Sensor_OPCUA in layer {}: {} records, source time {first} to {last}, first values {:?}",
+            middle.0,
             layer.len(),
             &layer.values.as_ref().unwrap().as_slice()[..3]
         );
         let window = source
             .read_events(
-                &EventRequest::new(EventKind::Sensor, path, EventPlace::Layer(LayerId(25)))
-                    .with_range(ColumnRange::Time {
+                &EventRequest::new(EventKind::Sensor, path, EventPlace::Layer(middle)).with_range(
+                    ColumnRange::Time {
                         from: TimeValue::from_file(first as i64, Some("ns")),
                         to: TimeValue::from_file(first as i64 + 5_000_000_000, Some("ns")),
-                    }),
+                    },
+                ),
                 &context,
             )
             .expect("a time window");
@@ -945,19 +1205,20 @@ fn main() {
             "  the same sensor, first 5 s of that layer by time: {} records",
             window.len()
         );
+        let image = follower
+            .source()
+            .read_attachment(&format!(
+                "images/{}/layer_{:05}/post.png",
+                CAMERAS[0], middle.0
+            ))
+            .expect("an image, checked against its SHA-256");
+        let _ = writeln!(
+            report,
+            "  the first camera's image after the exposure of layer {}: {}",
+            middle.0,
+            bytes(image.len() as u64)
+        );
     }
-    let _ = writeln!(
-        report,
-        "\nHDF5 CONTENT (layers 3 to 49 and all but three sensors summarised)"
-    );
-    let file = hdf5::File::open(&target).expect("a stock HDF5 open of the .lbl");
-    let mut sensors_shown = 0;
-    walk(
-        &file.group("/").expect("the root"),
-        0,
-        &mut report,
-        &mut sensors_shown,
-    );
 
     let dump = target.with_extension("structure.txt");
     fs::write(&dump, &report).expect("the report");

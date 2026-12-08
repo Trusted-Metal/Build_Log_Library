@@ -188,8 +188,8 @@ pub enum ErrorKind {
         expected: ContainerKind,
         detail: String,
     },
-    /// The file is an `.lbl` that has not been sealed: it holds an HDF5 file in the place of an archive's first member, but no archive directory yet. It is the working file of a build that
-    /// is being captured, or one whose sealing was interrupted. It becomes a build log when it is sealed.
+    /// The file is an `.lbl` archive that is not finished: it has no central directory yet. It is a build that is still being captured (follow it as a growing file), one whose writing was
+    /// interrupted (recover it), or an archive to which an append was interrupted. It can be opened once it is finished or recovered.
     Unsealed { detail: String },
     /// The file was modified, replaced or removed after it was opened, so what an open source has read may no longer be what the file holds. Close it and open the file again.
     FileChanged { detail: String },
@@ -216,7 +216,7 @@ impl ErrorKind {
         }
     }
 
-    /// Can trying again help? Cancelling and a budget can be retried, an I/O failure when its cause is transient, a file that is not sealed yet (it can be once the build ends) and a file
+    /// Can trying again help? Cancelling and a budget can be retried, an I/O failure when its cause is transient, an archive that is not finished yet (it can be once the build ends) and a file
     /// that changed (open it again), and nothing else.
     pub fn default_retryable(&self) -> bool {
         match self {
@@ -288,7 +288,7 @@ impl fmt::Display for ErrorKind {
                 f,
                 "the file is {found}, but {expected} is expected: {detail}"
             ),
-            ErrorKind::Unsealed { detail } => write!(f, "the archive is not sealed: {detail}"),
+            ErrorKind::Unsealed { detail } => write!(f, "the archive is not finished: {detail}"),
             ErrorKind::FileChanged { detail } => {
                 write!(f, "the file changed after it was opened: {detail}")
             }

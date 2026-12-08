@@ -13,17 +13,14 @@
 
 use std::io;
 
-use build_log_model::{Error, ErrorKind, Violation};
+use build_log_model::{Error, ErrorKind};
 
+use crate::header::{LblHeader, HEADER_LIMIT, HEADER_MEMBER};
 use crate::manifest::{Manifest, CONTAINER_VERSION, MANIFEST_MEMBER};
 use crate::member::Member;
 use crate::read_at::ReadAt;
 use crate::zip::{corrupt, io_error, read_members, SIG_LOCAL};
 
-/// The size of the userblock of a working file, and so where the HDF5 data starts in an archive: 4096. HDF5 looks for its superblock at 0 and then at every power of two from 512, so a stock HDF5 opens the archive at this offset by itself.
-pub const USERBLOCK: u64 = 4096;
-/// The default name of the HDF5 member.
-pub const DEFAULT_PRIMARY: &str = "build.h5";
 /// The name that the machine configuration member is given.
 pub const MACHINE_CONFIG_MEMBER: &str = "machine_config.h5";
 
@@ -33,22 +30,20 @@ pub const MIMETYPE: &str = "application/vnd.lbl+zip";
 pub const MIMETYPE_MEMBER: &str = "mimetype";
 
 /// The signature of an HDF5 file.
-pub(crate) const HDF5_SIGNATURE: [u8; 8] = [0x89, b'H', b'D', b'F', b'\r', b'\n', 0x1a, b'\n'];
+const HDF5_SIGNATURE: [u8; 8] = [0x89, b'H', b'D', b'F', b'\r', b'\n', 0x1a, b'\n'];
 
 /// The largest manifest that is believed.
 const MANIFEST_LIMIT: u64 = 1 << 20;
 
-/// What a file is, from its first bytes (and, for the working file of a build, the bytes at [`USERBLOCK`]).
-// closed: the four things a file of this library can be, and what is left over
+/// What a file is, from its first bytes.
+// closed: the two kinds of file this library reads, and what is left over
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sniff {
     /// An HDF5 file: its signature is at byte 0.
     Hdf5,
-    /// A ZIP file: a sealed archive, or one whose seal was interrupted (opening it tells which).
+    /// A ZIP file: an archive, finished or still being written (opening it tells which).
     Archive,
-    /// A working file: zeros where an archive's headers go, and an HDF5 file at byte [`USERBLOCK`].
-    WorkingFile,
-    /// None of these.
+    /// Neither.
     Unknown,
 }
 
@@ -63,102 +58,100 @@ impl Sniff {
         if n >= 4 && head[..4] == SIG_LOCAL.to_le_bytes() {
             return Ok(Sniff::Archive);
         }
-        let mut at_userblock = [0u8; 8];
-        let m = reader.read_at(USERBLOCK, &mut at_userblock)?;
-        if m >= 8 && at_userblock == HDF5_SIGNATURE {
-            return Ok(Sniff::WorkingFile);
-        }
         Ok(Sniff::Unknown)
     }
 }
 
-/// A sealed archive: the directory of its members, and the reader that reads their bytes. Opening reads the central directory, the `mimetype` and the manifest, and nothing else, so it costs the same for an archive of a megabyte and of a terabyte.
+/// What an archive without `lbl-header.json` is: one of container version 1, whose build was one HDF5 member, which this library no longer reads.
+pub(crate) fn no_header() -> Error {
+    Error::new(ErrorKind::UnsupportedInVersion {
+        version: "archive format 1".to_string(),
+        feature: format!(
+            "reading an archive with no `{HEADER_MEMBER}`: it is of container version 1 (the build as one HDF5 member), which this library no longer reads. It reads container version {CONTAINER_VERSION}"
+        ),
+    })
+}
+
+/// A finished archive: the directory of its members, and the reader that reads their bytes. Opening reads the central directory, the `mimetype`, the header and the manifest, and nothing else, so it costs the same for an archive of a megabyte and of a terabyte.
 pub struct Archive<R: ReadAt> {
     reader: R,
     members: Vec<Member>,
     manifest: Manifest,
-    primary: usize,
+    header: LblHeader,
 }
 
 impl<R: ReadAt> std::fmt::Debug for Archive<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Archive")
             .field("members", &self.members.len())
-            .field("primary", &self.members[self.primary].name)
+            .field("file_version", &self.header.file_version)
             .finish_non_exhaustive()
     }
 }
 
 impl<R: ReadAt> Archive<R> {
-    /// Opens an archive. `Unsealed` if the file is the working file of a build, or a seal that was interrupted; `Corrupt` if it is damaged or is a ZIP file that is not an `.lbl`; `UnsupportedInVersion` for an archive of a newer
-    /// format, or whose HDF5 member is compressed.
+    /// Opens a finished archive. `Unsealed` if the file is an archive that is still being written, or whose writing was interrupted (it has no end records yet); `Corrupt` if it is damaged, is a ZIP file that is not an `.lbl`, or has no
+    /// manifest; `UnsupportedInVersion` for an archive of a newer format, and for one with no `lbl-header.json` (container version 1, which this library no longer reads).
     pub fn open(reader: R) -> Result<Self, Error> {
         let Some(members) = read_members(&reader)? else {
             return Err(match Sniff::of(&reader).map_err(|e| io_error("reading the start of the file", &e))? {
-                Sniff::WorkingFile => Error::new(ErrorKind::Unsealed {
-                    detail: format!("the file holds an HDF5 file at byte {USERBLOCK} and no archive directory: it is the working file of a build"),
+                Sniff::Archive if crate::walk::is_growing(&reader) => Error::new(ErrorKind::Unsealed {
+                    detail: "the file is an archive that is still being written, or whose writing was interrupted: it has no end records yet. Follow it as a growing file, or recover it".to_string(),
                 }),
                 Sniff::Archive => Error::new(ErrorKind::Unsealed {
-                    detail: "the file starts like an archive and has no end records: sealing it was interrupted".to_string(),
+                    detail: "the file starts like an archive and has no end records: it is still being created, or it was cut short".to_string(),
                 }),
                 Sniff::Hdf5 => corrupt("the file is an HDF5 file, not an archive"),
                 Sniff::Unknown => corrupt("the file is not an archive: it has no ZIP end records"),
             });
         };
-        let mut archive = Archive {
-            reader,
-            members,
-            manifest: Manifest::default(),
-            primary: 0,
-        };
-        if let Some(mime) = archive.find(MIMETYPE_MEMBER).cloned() {
-            let text = archive.read_member(&mime, 256)?;
-            if text != MIMETYPE.as_bytes() {
+        let find = |name: &str| members.iter().find(|m| m.name == name).cloned();
+        let read = |member: &Member, limit: u64| read_stored(&reader, member, limit);
+        if let Some(mime) = find(MIMETYPE_MEMBER) {
+            if read(&mime, 256)? != MIMETYPE.as_bytes() {
                 return Err(corrupt(
                     "the file is a ZIP archive but not an .lbl archive: its `mimetype` is another",
                 ));
             }
         }
-        if let Some(entry) = archive.find(MANIFEST_MEMBER).cloned() {
-            let bytes = archive.read_member(&entry, MANIFEST_LIMIT)?;
-            archive.manifest = Manifest::from_json(&bytes)?;
-        }
-        if archive.manifest.container_version > CONTAINER_VERSION {
+        let manifest = match find(MANIFEST_MEMBER) {
+            Some(entry) => Some(Manifest::from_json(&read(&entry, MANIFEST_LIMIT)?)?),
+            None => None,
+        };
+        if let Some(manifest) = manifest
+            .as_ref()
+            .filter(|m| m.container_version > CONTAINER_VERSION)
+        {
             return Err(Error::new(ErrorKind::UnsupportedInVersion {
-                version: format!("archive format {}", archive.manifest.container_version),
+                version: format!("archive format {}", manifest.container_version),
                 feature: format!("reading an archive newer than the format {CONTAINER_VERSION} this library reads"),
             }));
         }
-        archive.primary = archive.choose_primary()?;
-        let primary = &archive.members[archive.primary];
-        if !primary.stored {
+        let entry = find(HEADER_MEMBER).ok_or_else(no_header)?;
+        let header = LblHeader::from_json(&read(&entry, HEADER_LIMIT)?)?;
+        if header.container_version > CONTAINER_VERSION {
             return Err(Error::new(ErrorKind::UnsupportedInVersion {
-                version: format!("archive format {}", archive.manifest.container_version),
-                feature: format!("reading `{}`, which is compressed or encrypted: the HDF5 member of an archive is stored", primary.name),
+                version: format!("archive format {}", header.container_version),
+                feature: format!("reading an archive newer than the format {CONTAINER_VERSION} this library reads"),
             }));
         }
-        Ok(archive)
-    }
-
-    fn choose_primary(&self) -> Result<usize, Error> {
-        let named = |name: &str| {
-            self.members
-                .iter()
-                .position(|m| m.name == name)
-                .ok_or_else(|| {
-                    Error::new(ErrorKind::ValidationError {
-                        violations: vec![Violation::new(format!("the manifest names `{name}` as the build's HDF5 member and the archive has none"))],
-                    })
-                })
-        };
-        match &self.manifest.primary {
-            Some(name) => named(name),
-            None => self
-                .members
-                .iter()
-                .position(|m| m.name.ends_with(".h5") && m.name != MACHINE_CONFIG_MEMBER)
-                .ok_or_else(|| corrupt("the archive has no HDF5 member")),
+        let manifest = manifest.ok_or_else(|| {
+            corrupt(format!(
+                "the archive has `{HEADER_MEMBER}` and no `{MANIFEST_MEMBER}`: a finished archive ends with its manifest"
+            ))
+        })?;
+        if header.container_version != manifest.container_version {
+            return Err(corrupt(format!(
+                "the header says container version {} and the manifest {}",
+                header.container_version, manifest.container_version
+            )));
         }
+        Ok(Archive {
+            reader,
+            members,
+            manifest,
+            header,
+        })
     }
 
     /// The reader the archive reads through.
@@ -166,7 +159,7 @@ impl<R: ReadAt> Archive<R> {
         &self.reader
     }
 
-    /// The members, in the order of the directory (the HDF5 member first in an archive this library wrote).
+    /// The members, in the order of the directory (`mimetype` and `lbl-header.json` first, in an archive this library wrote).
     pub fn members(&self) -> &[Member] {
         &self.members
     }
@@ -176,21 +169,14 @@ impl<R: ReadAt> Archive<R> {
         self.members.iter().find(|m| m.name == name)
     }
 
-    /// What the manifest says (the defaults, if the archive has none).
+    /// What the manifest says.
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
 
-    /// The member that holds the build's HDF5 file.
-    pub fn primary(&self) -> &Member {
-        &self.members[self.primary]
-    }
-
-    /// Where HDF5 finds the superblock of the primary member **by itself**, with no help from this library, if it does: `Some(offset)` when the member starts at byte 0 or at a power of two of 512 or more, the offsets at which
-    /// HDF5 looks. The members of an archive this library sealed start at [`USERBLOCK`]. `None`: only a reader that maps the member (a virtual file driver) can open it.
-    pub fn primary_userblock(&self) -> Option<u64> {
-        let at = self.primary().data_offset;
-        (at == 0 || (at >= 512 && at.is_power_of_two())).then_some(at)
+    /// What the file says it is (`lbl-header.json`). Every archive that opens has one, so this is always `Some`.
+    pub fn header(&self) -> Option<&LblHeader> {
+        Some(&self.header)
     }
 
     /// The machine configuration file's member, if the archive has one: the manifest's `machine_config`, or else a member named `machine_config.h5`. This library never reads it; it is for the machine configuration library.
@@ -208,42 +194,12 @@ impl<R: ReadAt> Archive<R> {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, Error> {
-        if !member.stored {
-            return Err(Error::new(ErrorKind::UnsupportedInVersion {
-                version: "archive".to_string(),
-                feature: format!(
-                    "reading `{}` by range: it is compressed or encrypted",
-                    member.name
-                ),
-            }));
-        }
-        if offset > member.size {
-            return Err(Error::new(ErrorKind::InvalidIndex {
-                what: format!(
-                    "byte {offset} of `{}`, which has {} bytes",
-                    member.name, member.size
-                ),
-            }));
-        }
-        let n = (buf.len() as u64).min(member.size - offset) as usize;
-        self.reader
-            .read_exact_at(member.data_offset + offset, &mut buf[..n])
-            .map_err(|e| io_error(&format!("reading `{}`", member.name), &e))?;
-        Ok(n)
+        read_stored_at(&self.reader, member, offset, buf)
     }
 
     /// The whole member, if it is no larger than `limit` bytes (`BudgetExceeded` otherwise, so that a caller never reads a terabyte into memory by mistake).
     pub fn read_member(&self, member: &Member, limit: u64) -> Result<Vec<u8>, Error> {
-        if member.size > limit {
-            return Err(Error::new(ErrorKind::BudgetExceeded {
-                limit_bytes: limit,
-                needed_bytes: member.size,
-            }));
-        }
-        let mut bytes = vec![0u8; member.size as usize];
-        let n = self.read_member_at(member, 0, &mut bytes)?;
-        bytes.truncate(n);
-        Ok(bytes)
+        read_stored(&self.reader, member, limit)
     }
 
     /// Checks a member's bytes against the CRC-32 that the archive records. It **reads the whole member**: it is for ingest and archival, not for every query.
@@ -269,7 +225,7 @@ impl<R: ReadAt> Archive<R> {
         Ok(())
     }
 
-    /// The archive's part of the **done** check (decision F41): reads every member once and checks it against its CRC-32, and compares what the manifest expects with what the archive holds. **It reads the whole archive**, the HDF5 member too, so it is
+    /// The archive's part of the **done** check (decision F41): reads every member once and checks it against its CRC-32, and compares what the manifest expects with what the archive holds. **It reads the whole archive**, so it is
     /// for the final verification before a capture deletes its local copy, and not for every query. A damaged member is reported in [`DoneReport::damaged`] and does not stop the check; only a failure to read is an error.
     ///
     /// **It is about the bytes that were opened.** If the file changed in place before or while it was read, what was read mixes two versions, and the answer is `FileChanged`, never a report that
@@ -344,6 +300,55 @@ impl DoneReport {
     }
 }
 
+/// Reads up to `buf.len()` bytes of `member` from `offset` within it; fewer only at its end. Only a stored member can be read this way.
+fn read_stored_at<R: ReadAt + ?Sized>(
+    reader: &R,
+    member: &Member,
+    offset: u64,
+    buf: &mut [u8],
+) -> Result<usize, Error> {
+    if !member.stored {
+        return Err(Error::new(ErrorKind::UnsupportedInVersion {
+            version: "archive".to_string(),
+            feature: format!(
+                "reading `{}` by range: it is compressed or encrypted",
+                member.name
+            ),
+        }));
+    }
+    if offset > member.size {
+        return Err(Error::new(ErrorKind::InvalidIndex {
+            what: format!(
+                "byte {offset} of `{}`, which has {} bytes",
+                member.name, member.size
+            ),
+        }));
+    }
+    let n = (buf.len() as u64).min(member.size - offset) as usize;
+    reader
+        .read_exact_at(member.data_offset + offset, &mut buf[..n])
+        .map_err(|e| io_error(&format!("reading `{}`", member.name), &e))?;
+    Ok(n)
+}
+
+/// The whole member, if it is no larger than `limit` bytes.
+fn read_stored<R: ReadAt + ?Sized>(
+    reader: &R,
+    member: &Member,
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
+    if member.size > limit {
+        return Err(Error::new(ErrorKind::BudgetExceeded {
+            limit_bytes: limit,
+            needed_bytes: member.size,
+        }));
+    }
+    let mut bytes = vec![0u8; member.size as usize];
+    let n = read_stored_at(reader, member, 0, &mut bytes)?;
+    bytes.truncate(n);
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,9 +361,6 @@ mod tests {
         let mut zip = SIG_LOCAL.to_le_bytes().to_vec();
         zip.extend_from_slice(&[0; 32]);
         assert_eq!(Sniff::of(&zip).unwrap(), Sniff::Archive);
-        let mut working = vec![0u8; USERBLOCK as usize];
-        working.extend_from_slice(&HDF5_SIGNATURE);
-        assert_eq!(Sniff::of(&working).unwrap(), Sniff::WorkingFile);
         assert_eq!(Sniff::of(&b"hello"[..]).unwrap(), Sniff::Unknown);
         assert_eq!(Sniff::of(&Vec::<u8>::new()).unwrap(), Sniff::Unknown);
     }

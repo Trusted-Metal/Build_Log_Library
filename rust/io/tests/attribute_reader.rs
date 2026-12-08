@@ -334,7 +334,7 @@ fn file_version_reads_as_a_scalar_or_an_array_of_one_with_its_encoding_kept() {
     let oracle = oracle();
     let marker = |name: &str| {
         let file = File::open(miniature_path(name)).expect("a miniature opens");
-        let top = if name == miniature::V18 {
+        let top = if name == miniature::V18_FIRST_FORM {
             "/Build"
         } else {
             "/Built_Part"
@@ -358,7 +358,7 @@ fn file_version_reads_as_a_scalar_or_an_array_of_one_with_its_encoding_kept() {
         }
     );
     assert_eq!(
-        marker(miniature::V18),
+        marker(miniature::V18_FIRST_FORM),
         Stored {
             encoding: int32(Shape::Scalar),
             value: Value::I32(vec![18])

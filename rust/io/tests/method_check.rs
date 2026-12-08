@@ -218,7 +218,7 @@ struct EquationConstant {
 #[test]
 fn a_compound_dataset_with_a_fixed_string_field_reads_with_a_derived_type() {
     // probe 6: a compound of a fixed-length name (64 bytes, null-padded, so the typed read is exact) and a `float64`, in the order stored
-    let file = File::open(miniature_path(miniature::V18)).expect("the V18 miniature");
+    let file = File::open(miniature_path(miniature::V18_FIRST_FORM)).expect("the V18 miniature");
     let dataset = file
         .dataset(
             "/Build/Lasers/Laser_1/Corrections/Power_Calibration/Derivation_Equation_Constants",

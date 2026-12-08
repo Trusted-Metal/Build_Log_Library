@@ -25,11 +25,14 @@
 //! | [`marker`] | the marker reader and the version key | 4B |
 //! | [`registry`] | the registry, the production list and exact-match resolution | 4C |
 //! | [`open`] | `open_at` and `open`, the typed outcomes, the explicit probe | 4D |
+//! | [`follow`] | `follow`: a growing archive, read as it grows | V18 Phase 2d |
 
+pub mod follow;
 pub mod marker;
 pub mod open;
 pub mod registry;
 
+pub use follow::{follow, Following};
 pub use marker::{peek_marker, VersionKey};
 pub use open::{open, open_at, open_probing, Opened};
 pub use registry::{production, resolve, resolve_for_create, Registry};
