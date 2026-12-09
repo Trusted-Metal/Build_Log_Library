@@ -26,12 +26,18 @@
 //!   adapter does not read them as numbers, says so in the origin `light_source.power_limits`, and keeps the two attributes as they are (decision D13-16).
 //! * **What is not typed is kept**, in the snapshot's `extra`, by its path below the optical train: the correction grids, the attributes that are not in the tables
 //!   and any group or dataset that is not known. Nothing is dropped.
-//! * **A train that cannot be read is reported on its laser** (decision D13-21): the laser has no snapshot, an origin says why, and the whole train is kept in the
-//!   build's `extra`. Only damage to the file itself stops the open.
+//! * **An attribute that cannot be read is reported alone, and the rest of its train is read** (decision D13-21, amended): each attribute is read on its own. What the file holds
+//!   where a number, a whole number or a flag belongs, and is not one, leaves that field unset, says why in the snapshot's origin of the field (`NotRead`, with what the reader said), and
+//!   **stays as the file has it** in the snapshot's `extra`, with its unit attribute. The same fault is also told on the laser (`parameters.<field>`), where the report looks for what was
+//!   not read. **An attribute that holds an empty text where a number belongs is "not recorded", not a fault** (`PlaceholderDropped`, with the raw empty text): it is how a writer says it has
+//!   no value (the ClearBox writer of September 2026 writes an empty text for every beam value it does not hold, with the unit beside it). Two attributes that hold one name give it to
+//!   neither. The equation follows the same rule: its algorithm is typed, and constants that cannot be read leave it with no constants and their text in `extra`.
+//! * **A train whose structure cannot be read is reported on its laser** (decision D13-21): the laser has no snapshot, an origin says why, and the whole train is kept in the
+//!   build's `extra`. That is a group that is not a group, or damage to the file itself, which stops the open.
 //!
 //! Every name comes from [`super::layout`].
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use build_log_model::{
     parse_embedded, BuildMeta, CorrectionGrid, Equation, EquationKind, Error, ErrorKind,
@@ -411,30 +417,100 @@ fn read_value(
     Ok(value.map(|value| (value, None)))
 }
 
+/// Why a row has no typed value, as the snapshot says it. **An attribute that holds an empty text where a number belongs is "not recorded"** (`PlaceholderDropped`, with the empty text as the
+/// file spelled it): it is how a writer says that it has no value, and the file is not at fault. **Anything else that is not what the row's kind needs is "not read"**, with what the reader
+/// said (a text that is not empty, several values where one belongs, a flag that is neither 0 nor 1, a unit that is not text). A text row has no such case: an empty text is a value of text.
+fn why_not_typed(group: &Group, row: &Row, error: &Error) -> Origin {
+    let wants_a_number = matches!(
+        row.kind,
+        Kind::Quantity | Kind::Plain | Kind::Whole | Kind::Flag | Kind::Period
+    );
+    if wants_a_number {
+        if let Ok(Some(Written::Text(text))) = optional_written(group, row.attribute) {
+            if text.is_empty() {
+                return Origin::placeholder_dropped(text);
+            }
+        }
+    }
+    Origin::not_read(error)
+}
+
+/// Records why a field has no typed value in the snapshot, under the field's name. **A fault is also kept in `faults`**, for the laser to be told (see [`read_all`]); a value that is
+/// "not recorded" is not a fault and is told only here.
+fn record_not_typed(
+    parameters: &mut LaserParameters,
+    faults: &mut Vec<(String, Origin)>,
+    name: &str,
+    origin: Origin,
+) {
+    if matches!(origin, Origin::NotRead { .. }) {
+        faults.push((name.to_string(), origin.clone()));
+    }
+    parameters.origins.record(name, origin);
+}
+
+/// What one row gave: its value and the unit attribute that the value consumed, or why it has none.
+type RowOutcome = Result<(ParameterValue, Option<&'static str>), Origin>;
+
 /// Reads the rows of one group into the snapshot. `prefix` goes before each row's name (`galvo_x.` for a galvo), and the attributes that were read, units
 /// included, are added to `typed`.
+///
+/// **Each row is read on its own** (decision D13-21, amended): one that cannot be read as the kind it should be leaves its field unset and says why ([`why_not_typed`]), and the rest of
+/// the group is read. Its attribute, and its unit's, are not in `typed`, so they stay as the file has them in the snapshot's `extra`. **Two attributes that hold one name give it to
+/// neither** (decision D13-15): the name says so, and both attributes stay as they are. Only an error that is not about the content of the file stops the read.
 fn read_rows(
     group: &Group,
     rows: &[Row],
     prefix: &str,
     parameters: &mut LaserParameters,
     typed: &mut Vec<&'static str>,
+    faults: &mut Vec<(String, Origin)>,
 ) -> Result<(), Error> {
-    let mut given: BTreeSet<String> = BTreeSet::new();
+    let mut outcomes: Vec<(&Row, String, RowOutcome)> = Vec::new();
     for row in rows {
-        let Some((value, unit)) = read_value(group, row)? else {
-            continue;
-        };
         let name = format!("{prefix}{}", row.name);
-        if !given.insert(name.clone()) {
-            // two names for one value: neither is taken (decision D13-15)
-            return Err(corrupt(format!(
-                "two attributes of one group hold `{name}`; the first is not taken"
-            )));
+        match read_value(group, row) {
+            Ok(Some(read)) => outcomes.push((row, name, Ok(read))),
+            Ok(None) => {}
+            Err(error) if is_about_the_content(&error) => {
+                outcomes.push((row, name, Err(why_not_typed(group, row, &error))));
+            }
+            Err(error) => return Err(error),
         }
-        parameters.set(&name, value)?;
-        typed.push(row.attribute);
-        typed.extend(unit);
+    }
+    // the names that a value was read for, and by how many attributes
+    let mut holders: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, name, outcome) in &outcomes {
+        if outcome.is_ok() {
+            *holders.entry(name.clone()).or_default() += 1;
+        }
+    }
+    for (name, held) in &holders {
+        if *held > 1 {
+            let error = corrupt(format!(
+                "two attributes of one group hold `{name}`; neither is taken"
+            ));
+            record_not_typed(parameters, faults, name, Origin::not_read(&error));
+        }
+    }
+    for (row, name, outcome) in outcomes {
+        match outcome {
+            Ok(_) if holders[&name] > 1 => {}
+            Ok((value, unit)) => {
+                parameters.set(&name, value)?;
+                typed.push(row.attribute);
+                typed.extend(unit);
+            }
+            Err(origin) => {
+                // a name that another attribute holds a value for keeps that value: the fault of this attribute is told under its own name
+                let field = if holders.contains_key(&name) {
+                    format!("{name} ({})", row.attribute)
+                } else {
+                    name
+                };
+                record_not_typed(parameters, faults, &field, origin);
+            }
+        }
     }
     Ok(())
 }
@@ -485,8 +561,12 @@ fn describe_one_grid(
     )))
 }
 
-/// The snapshot of the optical train `train`, which is the one of the laser numbered `number`.
-pub fn read_train(train: &Group, number: u32) -> Result<LaserParameters, Error> {
+/// The snapshot of the optical train `train`, which is the one of the laser numbered `number`, and **the faults of single attributes** that it reports (the field's name and its `NotRead`
+/// origin), for the laser to be told too (see [`read_all`]). An attribute that cannot be read is not a fault of the train: the rest is read.
+pub fn read_train(
+    train: &Group,
+    number: u32,
+) -> Result<(LaserParameters, Vec<(String, Origin)>), Error> {
     let mut parameters = LaserParameters::new();
     parameters.optical_train_number = Some(number);
     // the files do not say which train a laser uses: laser N is paired with train N, by the owner's word (decision D13-18)
@@ -494,8 +574,16 @@ pub fn read_train(train: &Group, number: u32) -> Result<LaserParameters, Error> 
         .origins
         .record("optical_train_number", Origin::DeclaredByAdapter);
 
+    let mut faults: Vec<(String, Origin)> = Vec::new();
     let mut typed: Vec<&'static str> = Vec::new();
-    read_rows(train, TRAIN_ROWS, "", &mut parameters, &mut typed)?;
+    read_rows(
+        train,
+        TRAIN_ROWS,
+        "",
+        &mut parameters,
+        &mut typed,
+        &mut faults,
+    )?;
     // the correction grids (IP-24 phase 24B): a grid that the engine reads is described here and is not kept as an untyped node; one that it does not read stays where it is, and the snapshot says why
     let mut children: Vec<&str> = vec![layout::SCANNER, layout::SCANNER_CARD, layout::LIGHT_SOURCE];
     for (name, role) in GRIDS {
@@ -519,14 +607,28 @@ pub fn read_train(train: &Group, number: u32) -> Result<LaserParameters, Error> 
 
     if let Some(scanner) = child(train, layout::SCANNER)? {
         let mut typed: Vec<&'static str> = Vec::new();
-        read_rows(&scanner, SCANNER_ROWS, "", &mut parameters, &mut typed)?;
+        read_rows(
+            &scanner,
+            SCANNER_ROWS,
+            "",
+            &mut parameters,
+            &mut typed,
+            &mut faults,
+        )?;
         let mut galvos: Vec<&str> = Vec::new();
         for (name, prefix) in GALVOS {
             let Some(galvo) = child(&scanner, name)? else {
                 continue;
             };
             let mut typed: Vec<&'static str> = Vec::new();
-            read_rows(&galvo, GALVO_ROWS, prefix, &mut parameters, &mut typed)?;
+            read_rows(
+                &galvo,
+                GALVO_ROWS,
+                prefix,
+                &mut parameters,
+                &mut typed,
+                &mut faults,
+            )?;
             keep_group_remainder(
                 &galvo,
                 &[],
@@ -547,7 +649,14 @@ pub fn read_train(train: &Group, number: u32) -> Result<LaserParameters, Error> 
 
     if let Some(card) = child(train, layout::SCANNER_CARD)? {
         let mut typed: Vec<&'static str> = Vec::new();
-        read_rows(&card, CARD_ROWS, "", &mut parameters, &mut typed)?;
+        read_rows(
+            &card,
+            CARD_ROWS,
+            "",
+            &mut parameters,
+            &mut typed,
+            &mut faults,
+        )?;
         keep_group_remainder(
             &card,
             &[],
@@ -559,8 +668,15 @@ pub fn read_train(train: &Group, number: u32) -> Result<LaserParameters, Error> 
 
     if let Some(light) = child(train, layout::LIGHT_SOURCE)? {
         let mut typed: Vec<&'static str> = Vec::new();
-        read_rows(&light, LIGHT_ROWS, "", &mut parameters, &mut typed)?;
-        read_equation(&light, &mut parameters, &mut typed)?;
+        read_rows(
+            &light,
+            LIGHT_ROWS,
+            "",
+            &mut parameters,
+            &mut typed,
+            &mut faults,
+        )?;
+        read_equation(&light, &mut parameters, &mut typed, &mut faults)?;
         // the March files hold the limits as text, which is not a number: the two attributes stay as they are, and the snapshot says it has no limits to give
         let limits_are_text =
             light.attr(layout::POWER_MIN).is_ok() || light.attr(layout::POWER_MAX).is_ok();
@@ -586,17 +702,59 @@ pub fn read_train(train: &Group, number: u32) -> Result<LaserParameters, Error> 
     }
 
     parameters.extra = extra;
-    Ok(parameters)
+    Ok((parameters, faults))
+}
+
+/// The constants of an equation of a named algorithm, by name, from the positional text: `b` then `a` for a line, `c0`, `c1` and so on for a polynomial. An error is about the content of the
+/// file: the text is not there, it is not a list of numbers, or it has another count than the algorithm takes.
+fn constants_of(light: &Group, kind: &EquationKind) -> Result<Vec<(String, f64)>, Error> {
+    let text = optional_text(light, layout::VOLTS_TO_WATTS_PARAMS)?.ok_or_else(|| {
+        corrupt("the volts-to-watts algorithm is named and its constants are not given".into())
+    })?;
+    let mut values = Vec::new();
+    for part in text.split(',') {
+        let value: f64 = part.trim().parse().map_err(|_| {
+            corrupt(format!(
+                "the volts-to-watts constants `{text}` are not a list of numbers"
+            ))
+        })?;
+        values.push(value);
+    }
+    let names: Vec<String> = match kind {
+        EquationKind::Linear => vec!["b".to_string(), "a".to_string()],
+        _ => (0..values.len()).map(|i| format!("c{i}")).collect(),
+    };
+    if names.len() != values.len() || values.is_empty() {
+        return Err(corrupt(format!(
+            "the volts-to-watts algorithm takes {} constants and the file gives {}",
+            names.len().max(1),
+            values.len()
+        )));
+    }
+    Ok(names.into_iter().zip(values).collect())
 }
 
 /// The volts-to-watts equation: the algorithm, and the constants of the two algorithms that are named, from the positional text, by name.
+///
+/// **A fault in it is the equation's alone** (decision D13-21, amended). The algorithm is typed whatever the constants are. Constants that cannot be read (not there, not a list of numbers, or
+/// of another count than the algorithm takes) leave the equation with its kind and **no constants**: the field says why, and their text stays as the file has it in the snapshot's `extra`.
+/// An empty text of constants is "not recorded" (the writer has none), as for any value; an algorithm that cannot be read as text leaves no equation. A consumer that evaluates an equation
+/// with no constants is refused by the evaluation, so nothing wrong is calculated.
 fn read_equation(
     light: &Group,
     parameters: &mut LaserParameters,
     typed: &mut Vec<&'static str>,
+    faults: &mut Vec<(String, Origin)>,
 ) -> Result<(), Error> {
-    let Some(algorithm) = optional_text(light, layout::VOLTS_TO_WATTS_ALGORITHM)? else {
-        return Ok(());
+    const FIELD: &str = "light_source.volts_to_watts";
+    let algorithm = match optional_text(light, layout::VOLTS_TO_WATTS_ALGORITHM) {
+        Ok(Some(algorithm)) => algorithm,
+        Ok(None) => return Ok(()),
+        Err(error) if is_about_the_content(&error) => {
+            record_not_typed(parameters, faults, FIELD, Origin::not_read(&error));
+            return Ok(());
+        }
+        Err(error) => return Err(error),
     };
     typed.push(layout::VOLTS_TO_WATTS_ALGORITHM);
     let kind = match algorithm.as_str() {
@@ -606,37 +764,26 @@ fn read_equation(
     };
     let mut equation = Equation::new(kind.clone());
     if !matches!(kind, EquationKind::Other(_)) {
-        let text = optional_text(light, layout::VOLTS_TO_WATTS_PARAMS)?.ok_or_else(|| {
-            corrupt("the volts-to-watts algorithm is named and its constants are not given".into())
-        })?;
-        let mut values = Vec::new();
-        for part in text.split(',') {
-            let value: f64 = part.trim().parse().map_err(|_| {
-                corrupt(format!(
-                    "the volts-to-watts constants `{text}` are not a list of numbers"
-                ))
-            })?;
-            values.push(value);
+        match constants_of(light, &kind) {
+            Ok(constants) => {
+                for (name, value) in constants {
+                    equation = equation.with_constant(name, value);
+                }
+                typed.push(layout::VOLTS_TO_WATTS_PARAMS);
+                // the constants are named by the adapter, from the order of the text
+                parameters.origins.record(FIELD, Origin::DeclaredByAdapter);
+            }
+            Err(error) if is_about_the_content(&error) => {
+                let origin = match optional_written(light, layout::VOLTS_TO_WATTS_PARAMS) {
+                    Ok(Some(Written::Text(text))) if text.is_empty() => {
+                        Origin::placeholder_dropped(text)
+                    }
+                    _ => Origin::not_read(&error),
+                };
+                record_not_typed(parameters, faults, FIELD, origin);
+            }
+            Err(error) => return Err(error),
         }
-        let names: Vec<String> = match kind {
-            EquationKind::Linear => vec!["b".to_string(), "a".to_string()],
-            _ => (0..values.len()).map(|i| format!("c{i}")).collect(),
-        };
-        if names.len() != values.len() || values.is_empty() {
-            return Err(corrupt(format!(
-                "the volts-to-watts algorithm takes {} constants and the file gives {}",
-                names.len().max(1),
-                values.len()
-            )));
-        }
-        for (name, value) in names.into_iter().zip(values) {
-            equation = equation.with_constant(name, value);
-        }
-        typed.push(layout::VOLTS_TO_WATTS_PARAMS);
-        // the constants are named by the adapter, from the order of the text
-        parameters
-            .origins
-            .record("light_source.volts_to_watts", Origin::DeclaredByAdapter);
     }
     parameters.light_source.volts_to_watts = Some(equation);
     Ok(())
@@ -667,7 +814,11 @@ pub fn add_calibrated_lasers(mount: &Group, build: &mut BuildMeta) -> Result<(),
 }
 
 /// Reads the snapshot of every laser that has an optical train, and returns the names of the trains that were read into a snapshot: the rest of the calibration group
-/// is kept in the build's `extra`, and a train that could not be read is kept whole there (decision D13-21).
+/// is kept in the build's `extra`, and a train whose structure could not be read is kept whole there (decision D13-21).
+///
+/// **A fault in a single attribute is told on the laser as well** (`parameters.<field>`, with the origin `NotRead` that the snapshot holds for the field): the report looks for what was not read
+/// on the build, the layers and the lasers, not inside a snapshot, so without this a fault that used to unread the train would be seen by nobody. An attribute that is "not recorded" is not a
+/// fault and is not told here.
 pub fn read_all(mount: &Group, build: &mut BuildMeta) -> Result<Vec<String>, Error> {
     let mut read = Vec::new();
     let Some(calibration) = child(mount, layout::CALIBRATION_DATA)? else {
@@ -683,8 +834,11 @@ pub fn read_all(mount: &Group, build: &mut BuildMeta) -> Result<Vec<String>, Err
         };
         let laser = build.laser_mut(&key).expect("a laser of the build");
         match outcome {
-            Ok(parameters) => {
+            Ok((parameters, faults)) => {
                 laser.parameters = Some(parameters);
+                for (field, origin) in faults {
+                    laser.origins.record(format!("parameters.{field}"), origin);
+                }
                 read.push(name);
             }
             Err(error) if is_about_the_content(&error) => {
