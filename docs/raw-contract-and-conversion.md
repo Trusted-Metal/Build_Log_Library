@@ -1,0 +1,184 @@
+# Raw data, the writer and conversion: plan
+
+**Status:** plan, 2026-12-09. Nothing here is built. It is for the owner's review before any code.
+**Owner:** Richard O'Connell.
+**Builds on:** [`layouts/v18-members.md`](layouts/v18-members.md), [`archive.md`](archive.md), [`migrations/README.md`](migrations/README.md) (the migration manifests and requirement BL-VA-07) and the registry's exact-match rule (BL-VA-10).
+
+## 1. What this is for
+
+- **One stable raw shape.** Every version of the Build Log returns the same shape for data that has not been converted from codes to millimetres or corrected. An app opts in to that raw payload and either passes it through the library's public processing functions or does its own conversion.
+- **One shape, three jobs.** The raw payload is what the reader returns, what the writer is handed and what a conversion moves. It is defined once.
+- **Conversion is a capability of a loaded build.** Any version with a reader can be converted to any version with a writer. The library never prompts. It reports what would be lost and the caller decides, interactively or in a headless batch.
+- **The library is a query and preprocessing engine.** Raw data is the base. Corrections and conversions are opt-in stages the caller chooses.
+
+## 2. Decisions
+
+All by Richard O'Connell, 2026-12-09, unless marked **proposed**.
+
+| # | Decision |
+|---|---|
+| C1 | The reader presents the same shape for every version. Where a version stores nothing for a field, the answer is null or empty. |
+| C2 | **Raw is as captured:** position codes, power in volts, state, timestamps. No correction, no unit conversion. Channels are addressed by **kind**, not by the name a version spells. Position codes are widened to `i32` and the width they were captured in is recorded. |
+| C3 | **The scanner shape is per axis**, not fixed X, Y, Z arrays. Scanners come as XY, XYZ and XYZ plus focus, so nothing hard-wires three axes. |
+| C4 | The raw payload type is also the writer's input and the converter's exchange shape (DRY). |
+| C5 | Conversion is a method on a loaded (opened) build. The library never prompts: `plan` returns the losses, and the caller passes the policy. The default refuses a lossy conversion. |
+| C6 | Conversion reads and writes the raw stage only. It never applies processing. |
+| C7 | An interrupted conversion can resume when the target is V18. A V17 target restarts (one HDF5 file is not crash-safe). |
+| C8 | Targets: V18 first. A V17 writer is in this effort, built second, which makes V18 to V17 possible. |
+| C9 | **The MCF and the build log stay independent.** A build must process without an MCF. An app holding both libraries combines them. The library offers the archive's MCF member (bytes, and a hook for the MCF library's `FileSource`). **Using MCF values is future work.** |
+| C10 | A conversion never makes an MCF. The MCF is the source of truth on machine state. |
+| C11 | V18 stores each laser's bit resolutions **per axis**, actual and commanded. They decode the codes, so they stay in the data file. |
+| C12 | Anything V18 would store beyond the V18 fixture is discussed first, because some V17 attributes were removed on purpose. |
+| C13 | V18 has one Rayleigh length (a circular beam). The elliptical models are not in scope. |
+| C14 | Processing requests take an explicit stage to stop at. |
+| C15 | The MCF member's hook is built the way the spike proved (section 8). |
+
+**Proposed, not yet confirmed:** a V17 file's single Rayleigh length in V18 is its major axis value, with the minor reported as dropped (C13).
+
+## 3. What is true today
+
+Checked on 2026-12-09.
+
+- **Writers:** only V18 has one (`adapters::v18::write::BuildWriter`). V16 is registered "read-only: the library never writes it". V17 is registered "the V17 writer arrives with IP-08". V18's writer is not behind the registry, so callers name `adapters::v18`.
+- **BL-VA-10:** "nothing upgrades or downgrades a file". A conversion writes a new file and leaves the source untouched. It is recorded here as an explicit exception.
+- **Stored raw data is already uniform.** The V16, V17 and V18 miniatures all store six position channels as `int32` codes, power as `float32` (volts) and state as `uint8`. Sensor events are `uint64` nanosecond timestamps and text values.
+- **What is not uniform:**
+  - Channel names: V17 `Laser_Power` and `Laser_State`, V18 `Power` and `State`. The Model has no look-up by kind.
+  - Width: tauri's baseline test records that the XY2-100E stores commanded positions as `int16` in V17 and `int32` in V18 (not re-checked through the reader).
+  - Hard-wired three axes: the Model's `Axis` is a closed X, Y, Z enum, and V18's writer takes `[bool; 3]` and `[Option<&[i32]>; 6]` (`input.rs`, `members/laser.rs`, `leaves.rs`, `verify.rs`).
+- **The V18 reader does not return what V18 stores.** It returns no laser parameters, no build context, no images (`read_image` is not implemented), no correction grids and no blobs. The V18 reader before Phase 2f did not either, so this is a gap from the start, not a regression. The converter made on 2026-12-08 wrote laser attributes into `build.json` that nothing reads back.
+- **V18 as captured by tauri stores little.** tauri's sink writes two laser attributes (single bit resolutions). Offsets, wavelength, optics and corrections exist only in the sealed MCF member.
+- **Processing is already opt-in and staged.** `Stage` is raw, physical, corrected or shifted, and results say what was applied. `XyCorrection`, `ZConverter` and `time_shift::shift_channel` are public and take plain slices with explicit inputs. Gaps: no "bits to millimetres only" stage for X and Y (even `Identity` rotates, offsets and flips), and no power conversion from volts to watts.
+- **The MCF rule.** The library never depends on the MCF library, enforced by the `no_mcf_dependency` guard. The MCF library's `FileSource` is merged (v1.0.0-rc.2).
+
+## 4. The raw contract
+
+One set of types in the Model, used by the reader, the writer and the converter.
+
+```rust
+/// What a version holds of one laser in one layer, as captured.
+pub struct RawLaser<S> {
+    pub layer: LayerId,
+    pub laser: LaserKey,
+    pub window: Option<TimeWindow>,     // first and last stored sample, as the version gives them
+    pub period: Option<Quantity>,       // the sample period
+    pub axes: Vec<RawAxis<S>>,          // the scanner's axes, in its order
+    pub power: Option<RawStream<f32, S>>,   // volts
+    pub state: Option<RawStream<u8, S>>,
+}
+
+pub struct RawAxis<S> {
+    pub axis: AxisKind,                          // X, Y, Z now; open to more
+    pub actual: Option<RawStream<i32, S>>,
+    pub commanded: Option<RawStream<i32, S>>,
+}
+
+pub struct RawStream<T, S> {
+    pub values: S,                       // owned, shared or borrowed: one type for reading and writing
+    pub captured: CapturedWidth,         // bits and encoding as captured; values are widened to i32
+}
+```
+
+- **`S` is the storage.** A read returns shared buffers. A write passes borrowed slices. The type is the same.
+- **Per axis, not per direction.** A laser holds the axes its scanner has. A scanner with no Z has no Z entry. Processing finds X and Y by kind, since the correction needs them together.
+- **`Axis` is closed today** by an explicit comment ("the physical axes do not grow"). Opening it is a recorded change under the CDM evolution checklist ([`models/cdm.md`](models/cdm.md)). A focus axis has no recorded channels anywhere yet, so the shape needs none now.
+- **Decode inputs travel with it:** each axis's bit resolutions, the galvo protocol where the version knows it, and units. A version that does not hold one returns null.
+- **Sensors** keep their raw shape: `u64` nanosecond timestamps, stored text and the typed view.
+- **Conformance:** the same raw payload is read from the V16, V17 and V18 miniatures and compared. This replaces any per-version special case in a consumer.
+
+## 5. The V18 reader returns what V18 stores
+
+Under C1, V18 returns the Model's shape for everything the data file holds, and null otherwise.
+
+| In the V18 fixture | Model field (proposed mapping, to confirm) |
+|---|---|
+| `Actual_Bit_Resolution`, `Commanded_Bit_Resolution` | per axis (C11); the reader accepts the old single value and applies it to every axis |
+| `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | `scanner.offset_x`, `offset_y`, `rotation` (no Z offset in V18) |
+| `Wavelength` | `light_source.wavelength` |
+| `Rayleigh_Length` | `optics.rayleigh_length_major` (one value; C13) |
+| `Nominal_Working_Distance` | V18 only; no V17 counterpart |
+| `Corrections/Inverse_Correction_Data` | the correction grids (`read_grid`) |
+| `Corrections/Correction_File` and its attributes | opaque blobs |
+| `Corrections/Power_Calibration` | `light_source.volts_to_watts` |
+| Images (`images/<camera>/layer_NNNNN/<phase>.png`) | `read_image` |
+
+V17 values with no V18 slot (build context such as machine serial and plate, and about 45 laser parameters such as beam waist, M², galvo smoothing and field sizes) read as null from V18. They live in the MCF.
+
+## 6. The neutral writer (IP-08)
+
+- A facade call creates a writer for a version through the registry (`create(version, path, description)`), replacing V18's `without_writer` registration. A writer trait is implemented by V18, and later by V17.
+- **Its input is the raw contract** (C4): the build description, then `RawLaser` blocks, sensor records and attachments.
+- The writer accepts the **original** layer end time. Today it stamps the time of writing, which is wrong for a conversion.
+- clearbox-tauri then writes through the facade and never names `adapters::v18`.
+
+## 7. Conversion
+
+```rust
+let plan = opened.conversion_plan(Target::new(version, path))?;   // nothing is written
+// the app inspects plan.losses and decides, or a headless batch passes its policy
+let report = opened.convert(Target::new(version, path), policy)?; // `.part`, then rename
+```
+
+- **Plan.** Lists what is carried, what is dropped and what is unknown, each with a category and a reason: *bulk data* (samples, images, OPC UA records), *descriptive metadata* (parameters the target cannot hold) and *derived or unknown* (for example a layer end time). It is cheap and runs before 25 GB are written.
+- **Policy** is the caller's. The default refuses any loss. A caller can allow each category.
+- **Report** after the write: what was carried and dropped, the source's identity and the library version. The same facts are recorded in the output as provenance.
+- **Never in place.** Output is written to a `.part` file and renamed on success. A disk-space check comes first. Cancel and progress use the existing `ReadContext`.
+- **Resume (V18 target).** A conversion records which source it came from (identity and size). On restart it keeps the complete layers, as `recover` does, and continues at the next layer and its missing images. It refuses to resume against a changed source.
+- **Verify.** After writing, the output is reopened and compared with the source through the raw contract, then the library's done check runs. This also gives the library a general "compare two builds" capability.
+- **Images.** Only V17 and V18 support them. A target without images drops them, which the plan reports as bulk data. V17 does not name its camera, so the default is `camera_1`. Frames are 8-bit grayscale PNG, each decoded and compared with the source pixels before it is attached. The PNG codec becomes a dependency of the `io` crate only, like Parquet.
+- **Same-version conversion** covers "a copy without images" (the open item in `layouts/v18-members.md`), with a fast path that copies members unchanged.
+- **Migration manifests** (`migrations/vX_to_vY.md`, requirement BL-VA-07) are the human-readable counterpart of the plan: a change table with a lossy column, the rules, and the API impact. One is written per supported transition.
+- **Evidence so far:** a standalone converter (not in this repository) converted the 894-layer, 32 GB V17 file of Story14.1.1.1 to a 23.6 GiB V18 file, verified against the source and by independent Python readers. It was neither a library capability nor in the V18 vocabulary, and its output is to be regenerated by the real implementation.
+
+## 8. The machine configuration
+
+The library does not use MCF values (C9). It gives an app what it needs to read the MCF with the MCF library.
+
+- **Member handle** on an opened V18 archive: the member the manifest names, its size, the hash the build recorded, and a check that the member matches it.
+- **Bytes** of the member, and a **hook** for the MCF library's `FileSource::with_fapl_hook` together with a **virtual file name**.
+- **Spike, 2026-12-09** (`C:\repo\mcf-spike`, not in any repository): the MCF library's reference configuration (6.3 MB) was put in a V18 archive and read back through the hook, which gives HDF5 an in-memory image of the stored member (`H5Pset_fapl_core` and `H5Pset_file_image`). The parse took 160 ms and was identical to parsing the file on disk. It **fails with the archive's own path** and works with a virtual name that names no file.
+- **HDF5 binding:** the MCF library pins `hdf5-metno-sys 0.11`, and this repository's lock has 0.12.4. Both link libhdf5, so an app that holds both libraries pins `hdf5-metno 0.12.5` (sys 0.11.4), as clearbox-tauri already does. A CI job should build this library against that pin.
+- **Guards:** `no_mcf_dependency` stays. Nothing in this repository names the MCF library.
+
+## 9. Processing: choosing the stage
+
+- Requests (`PositionRequest` and the XY and Z accessors) take an explicit stage to stop at: raw, physical, corrected or shifted. Results already name the stage they reached.
+- A **physical-only stage for X and Y** (codes to millimetres without rotation, offset or flips) does not exist yet. Whether it is wanted is open.
+- Power conversion from volts to watts is not built.
+- The pure functions (`XyCorrection`, `ZConverter`, `shift_channel`) are documented as a public contract, so an app holding a raw payload can call them without a source.
+
+## 10. Phases
+
+| Phase | Work | Exit |
+|---|---|---|
+| 0 | This plan, reviewed. The open items in section 11 answered. | Reviewed plan. |
+| 1 | The raw contract in the Model, `Axis` opened, a read addressed by kind in every adapter, and the V18 reader completed (section 5). | The same raw payload from the V16, V17 and V18 miniatures; V18 returns what it stores. |
+| 2 | The neutral writer on the raw contract; V18 implements it; the original layer end time. | tauri's sink writes through the facade. |
+| 3 | The conversion engine: plan, policy, report, provenance, `.part`, resume, verify, images. Manifests for V16 to V18 and V17 to V18. | A V17 miniature with images converts to V18 and compares equal; the 32 GB file converts. |
+| 4 | The MCF member handle and hook. Independent of phases 1 to 3. | The spike's check as a test, on the MCF library's reference configuration. |
+| 5 | Stage choice in processing. Independent. | Requests stop at the chosen stage. |
+| 6 | A V17 writer and V18 to V17, with parity tests against files tauri writes. | A V18 file converts to V17 and reads equal on the carried data. |
+
+Phases 1, 2, 3 and 6 are in that order. Phases 4 and 5 can go at any point.
+
+## 11. Open items for the owner
+
+1. **The list of V17 attributes that were removed on purpose**, so no writer carries them and no plan reports them as lost.
+2. **The mapping in section 5,** especially per-axis against per-laser values, and the names of the new per-axis attributes (proposed `Actual_Bit_Resolution_X`, `_Y`, `_Z`).
+3. **Layer-level fields.** V17's layer start and end times and its two thicknesses against V18's. Not compared yet.
+4. **Rayleigh length:** confirm that V17 to V18 keeps the major value.
+5. **Axes.** Does `Axis` gain a `Focus` variant, or does the shape only allow for more later? A focus axis has no recorded channels today.
+6. **Camera name.** Is `camera_1` the default, and what does V18 to V17 do with a second camera?
+7. **The PNG dependency** in the `io` crate.
+8. **The converted file on the Z: share** has laser attributes outside the V18 vocabulary. It is regenerated after phase 3.
+9. **V16 as a source.** Its raw shape is the same stored types as V17 in the miniature. Its conversion rules are not written.
+
+## 12. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Widening position codes to `i32` hides a width that matters | The captured width is recorded on every stream and the conversion plan reports it. |
+| Opening `Axis` breaks consumers that match on it | It is a recorded CDM change with the evolution checklist, and `#[non_exhaustive]`. |
+| A 25 GB conversion that fails late | The plan runs first, output goes to `.part`, resume keeps complete layers, and verification runs before the rename. |
+| Two V17 writers (the library's and tauri's) disagree | Parity tests read files from both through the library. |
+| The raw contract is too narrow for a later version | `S`, the axis kind and `Other` channel kinds are open, and a new version adds a producer, not a new shape. |
