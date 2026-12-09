@@ -50,7 +50,7 @@ use super::layout;
 use super::KEY;
 use crate::columns::describe_grid;
 use crate::hdf5::{from_binding, keep_group_remainder, keep_other_attributes, keep_other_nodes};
-use crate::toolkit::content::is_about_the_content;
+use crate::toolkit::content::{is_about_the_content, why_not_a_value};
 use crate::toolkit::values::{
     optional_integer, optional_number, optional_text, optional_written, Written,
 };
@@ -426,13 +426,10 @@ fn why_not_typed(group: &Group, row: &Row, error: &Error) -> Origin {
         Kind::Quantity | Kind::Plain | Kind::Whole | Kind::Flag | Kind::Period
     );
     if wants_a_number {
-        if let Ok(Some(Written::Text(text))) = optional_written(group, row.attribute) {
-            if text.is_empty() {
-                return Origin::placeholder_dropped(text);
-            }
-        }
+        why_not_a_value(group, row.attribute, error)
+    } else {
+        Origin::not_read(error)
     }
-    Origin::not_read(error)
 }
 
 /// Records why a field has no typed value in the snapshot, under the field's name. **A fault is also kept in `faults`**, for the laser to be told (see [`read_all`]); a value that is
@@ -774,12 +771,7 @@ fn read_equation(
                 parameters.origins.record(FIELD, Origin::DeclaredByAdapter);
             }
             Err(error) if is_about_the_content(&error) => {
-                let origin = match optional_written(light, layout::VOLTS_TO_WATTS_PARAMS) {
-                    Ok(Some(Written::Text(text))) if text.is_empty() => {
-                        Origin::placeholder_dropped(text)
-                    }
-                    _ => Origin::not_read(&error),
-                };
+                let origin = why_not_a_value(light, layout::VOLTS_TO_WATTS_PARAMS, &error);
                 record_not_typed(parameters, faults, FIELD, origin);
             }
             Err(error) => return Err(error),

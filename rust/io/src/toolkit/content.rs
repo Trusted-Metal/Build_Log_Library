@@ -11,12 +11,27 @@
 
 //! What a file's own content says about a failure and about a type (IP-12 phase 12A; from the laser reader of IP-13 phase 13D, decision D13-21).
 
-use build_log_model::{Error, ErrorKind, NumericType};
+use build_log_model::{Error, ErrorKind, NumericType, Origin};
+use hdf5::Location;
 
+use super::values::{optional_written, Written};
 use crate::hdf5::Class;
 
 fn corrupt(detail: String) -> Error {
     Error::new(ErrorKind::Corrupt { detail })
+}
+
+/// Why an attribute that should hold a number (or a text of numbers) gave none, as the snapshot says it. **An attribute that holds an empty text there is "not recorded"**
+/// (`PlaceholderDropped`, with the empty text as the file spelled it): it is how a writer says that it has no value, and the file is not at fault. **Anything else is "not read"**, with what the
+/// reader said (`error`): a text that is not empty, a text of spaces, several values where one belongs, a number of the wrong kind. The caller decides whether the row wants a number: a row of
+/// text never fails this way, because an empty text is a value of text.
+pub fn why_not_a_value(location: &Location, attribute: &str, error: &Error) -> Origin {
+    if let Ok(Some(Written::Text(text))) = optional_written(location, attribute) {
+        if text.is_empty() {
+            return Origin::placeholder_dropped(text);
+        }
+    }
+    Origin::not_read(error)
 }
 
 /// Can this failure be reported on the laser or the channel it happened in? A file that is not what its version says it is can; damage to the file itself cannot.
