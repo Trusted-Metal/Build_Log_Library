@@ -19,7 +19,7 @@ All by Richard O'Connell, 2026-12-09, unless marked **proposed**.
 |---|---|
 | C1 | The reader presents the same shape for every version. Where a version stores nothing for a field, the answer is null or empty. |
 | C2 | **Raw is as captured:** position codes, power in volts, state, timestamps. No correction, no unit conversion. Channels are addressed by **kind**, not by the name a version spells. Position codes are widened to `i32` and the width they were captured in is recorded. |
-| C3 | **The scanner shape is per axis**, not fixed X, Y, Z arrays. Scanners come as XY, XYZ and XYZ plus focus, so nothing hard-wires three axes. |
+| C3 | **The scanner shape is per axis**, not fixed X, Y, Z arrays. There are four possible axes, X, Y, Z and Focus, all with the same shape: an actual and a commanded stream, each with its own bit resolution. A scanner has some subset (XY with an f-theta lens, XYZ, XYZ plus focus, possibly XY plus focus), so nothing hard-wires three axes. |
 | C4 | The raw payload type is also the writer's input and the converter's exchange shape (DRY). |
 | C5 | Conversion is a method on a loaded (opened) build. The library never prompts: `plan` returns the losses, and the caller passes the policy. The default refuses a lossy conversion. |
 | C6 | Conversion reads and writes the raw stage only. It never applies processing. |
@@ -27,13 +27,14 @@ All by Richard O'Connell, 2026-12-09, unless marked **proposed**.
 | C8 | Targets: V18 first. A V17 writer is in this effort, built second, which makes V18 to V17 possible. |
 | C9 | **The MCF and the build log stay independent.** A build must process without an MCF. An app holding both libraries combines them. The library offers the archive's MCF member (bytes, and a hook for the MCF library's `FileSource`). **Using MCF values is future work.** |
 | C10 | A conversion never makes an MCF. The MCF is the source of truth on machine state. |
-| C11 | V18 stores each laser's bit resolutions **per axis**, actual and commanded. They decode the codes, so they stay in the data file. |
+| C11 | V18's `build.json` lists each laser's **axes** (`Axes`), and each axis entry holds what decodes its streams: the **bit resolution and encoding** of the actual and the commanded stream, and the axis's **smoothing** (kernel and parameters). The list is the laser's axes: a stream's columns are `Actual_<Axis>` and `Commanded_<Axis>`. These facts stay in the data file so a build decodes, and smooths, without an MCF. Range of motion, control type and the rest of the MCF's per-axis facts stay in the MCF. |
 | C12 | Anything V18 would store beyond the V18 fixture is discussed first, because some V17 attributes were removed on purpose. |
-| C13 | V18 has one Rayleigh length (a circular beam). The elliptical models are not in scope. |
+| C13 | The stable interface exposes **one Rayleigh length**, not major and minor. Where V17 holds both, the reader returns their mean and says so in the field's origin. V18 stores one value. The MCF library keeps the major and minor for callers who want that detail. The elliptical models are not in scope. **Open:** the effect on the spot-size code, which uses both (section 11). |
 | C14 | Processing requests take an explicit stage to stop at. |
 | C15 | The MCF member's hook is built the way the spike proved (section 8). |
-
-**Proposed, not yet confirmed:** a V17 file's single Rayleigh length in V18 is its major axis value, with the minor reported as dropped (C13).
+| C16 | **What the axes are.** X and Y steer the beam. **Z** is typically used in place of an f-theta lens: it moves the focus along the beam path as the galvo steers, so the spot stays in focus as the distance to the last mirror changes. It is not the height of the build. **Focus** is a separate axis that focuses the raw beam and changes the diameter of the beam waist while it stays in focus. It usually accompanies Z and may work with an f-theta lens. Without it, a Z system can change the spot size only by moving Z out of focus, which is unstable. |
+| C17 | No capture records a Focus stream yet. Doing so needs hardware and software changes to the capture device, which are outside this effort. The shape allows Focus now, and a file lists Focus only when it records it. |
+| C18 | The width and encoding of a stream as the hardware delivered it (the Model's `CapturedWidth`) is **the same fact** as the axis's bit resolution plus its encoding. It is one type, populated from them, not a second field. |
 
 ## 3. What is true today
 
@@ -45,7 +46,8 @@ Checked on 2026-12-09.
 - **What is not uniform:**
   - Channel names: V17 `Laser_Power` and `Laser_State`, V18 `Power` and `State`. The Model has no look-up by kind.
   - Width: tauri's baseline test records that the XY2-100E stores commanded positions as `int16` in V17 and `int32` in V18 (not re-checked through the reader).
-  - Hard-wired three axes: the Model's `Axis` is a closed X, Y, Z enum, and V18's writer takes `[bool; 3]` and `[Option<&[i32]>; 6]` (`input.rs`, `members/laser.rs`, `leaves.rs`, `verify.rs`).
+  - Hard-wired three axes: the Model's `Axis` is a closed X, Y, Z enum (its doc calls Z "the focus axis", which does not match C16), and V18's writer takes `[bool; 3]` and `[Option<&[i32]>; 6]` (`input.rs`, `members/laser.rs`, `leaves.rs`, `verify.rs`).
+- **`CapturedWidth` is defined and unused.** The Model has it on channel descriptors (bits and an encoding such as offset binary), but no adapter sets it and nothing reads it. Its own documentation says no file we hold records it yet.
 - **The V18 reader does not return what V18 stores.** It returns no laser parameters, no build context, no images (`read_image` is not implemented), no correction grids and no blobs. The V18 reader before Phase 2f did not either, so this is a gap from the start, not a regression. The converter made on 2026-12-08 wrote laser attributes into `build.json` that nothing reads back.
 - **V18 as captured by tauri stores little.** tauri's sink writes two laser attributes (single bit resolutions). Offsets, wavelength, optics and corrections exist only in the sealed MCF member.
 - **Processing is already opt-in and staged.** `Stage` is raw, physical, corrected or shifted, and results say what was applied. `XyCorrection`, `ZConverter` and `time_shift::shift_channel` are public and take plain slices with explicit inputs. Gaps: no "bits to millimetres only" stage for X and Y (even `Identity` rotates, offsets and flips), and no power conversion from volts to watts.
@@ -68,23 +70,33 @@ pub struct RawLaser<S> {
 }
 
 pub struct RawAxis<S> {
-    pub axis: AxisKind,                          // X, Y, Z now; open to more
+    pub axis: AxisKind,                          // X, Y, Z or Focus; open to more
     pub actual: Option<RawStream<i32, S>>,
     pub commanded: Option<RawStream<i32, S>>,
+    pub smoothing: Option<Smoothing>,            // kernel and parameters, as the version holds them
 }
 
 pub struct RawStream<T, S> {
     pub values: S,                       // owned, shared or borrowed: one type for reading and writing
-    pub captured: CapturedWidth,         // bits and encoding as captured; values are widened to i32
+    pub captured: CapturedWidth,         // bit resolution and encoding as the hardware delivered it (C18); values are widened to i32
 }
 ```
 
 - **`S` is the storage.** A read returns shared buffers. A write passes borrowed slices. The type is the same.
-- **Per axis, not per direction.** A laser holds the axes its scanner has. A scanner with no Z has no Z entry. Processing finds X and Y by kind, since the correction needs them together.
-- **`Axis` is closed today** by an explicit comment ("the physical axes do not grow"). Opening it is a recorded change under the CDM evolution checklist ([`models/cdm.md`](models/cdm.md)). A focus axis has no recorded channels anywhere yet, so the shape needs none now.
-- **Decode inputs travel with it:** each axis's bit resolutions, the galvo protocol where the version knows it, and units. A version that does not hold one returns null.
+- **Per axis, not per direction.** A laser holds the axes its scanner has, and the list is its `Axes` entry in `build.json` (C11). A scanner with no Z has no Z entry; one without a Focus stream has no Focus entry. Processing finds X and Y by kind, since the correction needs them together.
+- **`Axis` is closed today** by an explicit comment ("the physical axes do not grow"), and its doc misdescribes Z. It becomes X, Y, Z and Focus, open to more, with the definitions of C16. That is a recorded change under the CDM evolution checklist ([`models/cdm.md`](models/cdm.md)).
+- **Decode inputs travel with each stream:** one `CapturedWidth` (bit resolution and encoding, C18), and with the axis its smoothing. A version that does not hold one returns null. The encoding comes from the galvo protocol (offset binary for a 16-bit XY2-100E commanded position, two's complement for the SL2-100, to be confirmed).
 - **Sensors** keep their raw shape: `u64` nanosecond timestamps, stored text and the typed view.
 - **Conformance:** the same raw payload is read from the V16, V17 and V18 miniatures and compared. This replaces any per-version special case in a consumer.
+
+An axis entry in V18's `build.json`:
+
+```json
+{ "Axis": "X",
+  "Actual":    { "Bit_Resolution": 20, "Encoding": "TwosComplement" },
+  "Commanded": { "Bit_Resolution": 20, "Encoding": "TwosComplement" },
+  "Smoothing": { "Kernel": "GAUSSIAN", "Parameters": 60.0 } }
+```
 
 ## 5. The V18 reader returns what V18 stores
 
@@ -92,17 +104,17 @@ Under C1, V18 returns the Model's shape for everything the data file holds, and 
 
 | In the V18 fixture | Model field (proposed mapping, to confirm) |
 |---|---|
-| `Actual_Bit_Resolution`, `Commanded_Bit_Resolution` | per axis (C11); the reader accepts the old single value and applies it to every axis |
+| `Actual_Bit_Resolution`, `Commanded_Bit_Resolution` | per axis, as `Axes[].Actual` and `Commanded` (C11), filling each stream's `CapturedWidth` (C18). The fixture's single value is not read: V18 is unreleased and the fixture is the first form. |
 | `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | `scanner.offset_x`, `offset_y`, `rotation` (no Z offset in V18) |
 | `Wavelength` | `light_source.wavelength` |
-| `Rayleigh_Length` | `optics.rayleigh_length_major` (one value; C13) |
+| `Rayleigh_Length` | `optics.rayleigh_length` (one value; C13). The V17 reader returns the mean of its major and minor. |
 | `Nominal_Working_Distance` | V18 only; no V17 counterpart |
 | `Corrections/Inverse_Correction_Data` | the correction grids (`read_grid`) |
 | `Corrections/Correction_File` and its attributes | opaque blobs |
 | `Corrections/Power_Calibration` | `light_source.volts_to_watts` |
 | Images (`images/<camera>/layer_NNNNN/<phase>.png`) | `read_image` |
 
-V17 values with no V18 slot (build context such as machine serial and plate, and about 45 laser parameters such as beam waist, M², galvo smoothing and field sizes) read as null from V18. They live in the MCF.
+V17 values with no V18 slot (build context such as machine serial and plate, and about 45 laser parameters such as beam waist, M², range of motion and field sizes) read as null from V18. They live in the MCF. Per-axis smoothing is the exception: V18 stores it (C11).
 
 ## 6. The neutral writer (IP-08)
 
@@ -163,15 +175,17 @@ Phases 1, 2, 3 and 6 are in that order. Phases 4 and 5 can go at any point.
 
 ## 11. Open items for the owner
 
-1. **The list of V17 attributes that were removed on purpose**, so no writer carries them and no plan reports them as lost.
-2. **The mapping in section 5,** especially per-axis against per-laser values, and the names of the new per-axis attributes (proposed `Actual_Bit_Resolution_X`, `_Y`, `_Z`).
-3. **Layer-level fields.** V17's layer start and end times and its two thicknesses against V18's. Not compared yet.
-4. **Rayleigh length:** confirm that V17 to V18 keeps the major value.
-5. **Axes.** Does `Axis` gain a `Focus` variant, or does the shape only allow for more later? A focus axis has no recorded channels today.
-6. **Camera name.** Is `camera_1` the default, and what does V18 to V17 do with a second camera?
-7. **The PNG dependency** in the `io` crate.
-8. **The converted file on the Z: share** has laser attributes outside the V18 vocabulary. It is regenerated after phase 3.
-9. **V16 as a source.** Its raw shape is the same stored types as V17 in the miniature. Its conversion rules are not written.
+1. **The list of V17 attributes that were removed on purpose** (in progress), so no writer carries them and no plan reports them as lost.
+2. **The rest of the mapping in section 5.** The axis shape and its JSON names are settled (C11, C16 to C18).
+3. **Rayleigh length and the spot-size code.** `beam.rs` computes the spot size from both Rayleigh lengths and checks that they agree within a tolerance, and its Vision-derived vectors use `Rayleigh_Length_Major`. With one value in the stable interface, either the resolver takes the single value (which can change the vector-held numbers), or the caller passes major and minor explicitly, from the MCF library, and only the resolver's fill from the Model changes.
+4. **Encodings.** Confirm which galvo protocol uses which encoding (offset binary for the XY2-100E's 16-bit commanded position, two's complement for the SL2-100 are from an example in the Model), and whether the actual stream of an axis can differ from its commanded stream.
+5. **Smoothing.** Which streams it applies to (commanded, actual or both), whether its kernel names are a closed list (the files hold `GAUSSIAN`), and the unit of its parameter (the files hold `60.0`).
+6. **XY plus focus.** The MCF library's `axis_configuration` allows only "2D", "3D" and "3D+Focus", and "3D+Focus" requires X, Y and Z. A scanner with an f-theta lens and a focus axis cannot be described there. The `Axes` list here has no such limit. This is worth telling the MCF library's owner.
+7. **Layer-level fields.** V17's layer start and end times and its two thicknesses against V18's. Not compared yet.
+8. **Camera name.** Is `camera_1` the default, and what does V18 to V17 do with a second camera?
+9. **The PNG dependency** in the `io` crate.
+10. **The converted file on the Z: share** has laser attributes outside the V18 vocabulary. It is regenerated after phase 3.
+11. **V16 as a source.** Its raw shape is the same stored types as V17 in the miniature. Its conversion rules are not written.
 
 ## 12. Risks
 
