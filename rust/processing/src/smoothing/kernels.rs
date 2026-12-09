@@ -13,8 +13,8 @@ use super::{invalid, KernelDirection, KernelOrder, KernelShape, SmoothingParams}
 use build_log_model::Error;
 use std::f64::consts::LN_2;
 
-fn gaussian_edges(width: f64, sample_scale: f64) -> Result<Vec<f64>, Error> {
-    let raw = (width / sample_scale).ceil();
+fn gaussian_edges(width_samples: f64) -> Result<Vec<f64>, Error> {
+    let raw = width_samples.ceil();
     if !raw.is_finite() || raw >= usize::MAX as f64 {
         return Err(invalid(
             "generate_kernel",
@@ -30,15 +30,8 @@ fn gaussian_edges(width: f64, sample_scale: f64) -> Result<Vec<f64>, Error> {
             )
         })?;
     }
-    let actual_width = (edge_count - 1) as f64 * sample_scale;
-    let start = -0.5 * actual_width;
-    let end = 0.5 * actual_width;
-    Ok((0..edge_count)
-        .map(|i| {
-            let fraction = i as f64 / (edge_count - 1) as f64;
-            start * (1.0 - fraction) + end * fraction
-        })
-        .collect())
+    let half_width = 0.5 * (edge_count - 1) as f64;
+    Ok((0..edge_count).map(|i| i as f64 - half_width).collect())
 }
 
 fn erf(x: f64) -> f64 {
@@ -64,44 +57,19 @@ fn erf(x: f64) -> f64 {
     sign * value
 }
 
-fn normalize_smoothing(mut kernel: Vec<f64>) -> Vec<f64> {
+fn normalize_smoothing(kernel: &mut [f64]) {
     let sum = kernel.iter().sum::<f64>();
     if sum.abs() > 1e-15 {
-        for value in &mut kernel {
+        for value in kernel {
             *value /= sum;
         }
     }
-    kernel
 }
 
-fn normalize_derivative_with_edges(mut kernel: Vec<f64>, edges: &[f64]) -> Vec<f64> {
-    if kernel.is_empty() {
-        return kernel;
-    }
-    let mean = kernel.iter().sum::<f64>() / kernel.len() as f64;
-    for value in &mut kernel {
-        *value -= mean;
-    }
-    let half_bin = 0.5 * (edges[1] - edges[0]);
-    let norm = (0..kernel.len())
-        .map(|i| kernel[kernel.len() - 1 - i] * (edges[i] + half_bin))
-        .sum::<f64>();
-    if norm.abs() > 1e-15 {
-        let scale = 1.0 / norm;
-        for value in &mut kernel {
-            *value *= scale;
-        }
-    }
-    kernel
-}
-
-fn normalize_derivative(mut kernel: Vec<f64>) -> Vec<f64> {
-    if kernel.is_empty() {
-        return kernel;
-    }
+fn normalize_derivative(kernel: &mut [f64]) {
     let center = kernel.len() / 2;
     let mean = kernel.iter().sum::<f64>() / kernel.len() as f64;
-    for value in &mut kernel {
+    for value in kernel.iter_mut() {
         *value -= mean;
     }
     let norm = (0..kernel.len())
@@ -109,11 +77,10 @@ fn normalize_derivative(mut kernel: Vec<f64>) -> Vec<f64> {
         .sum::<f64>();
     if norm.abs() > 1e-15 {
         let scale = 1.0 / norm;
-        for value in &mut kernel {
+        for value in kernel {
             *value *= scale;
         }
     }
-    kernel
 }
 
 fn checked_boxcar_width(params: &SmoothingParams) -> Result<usize, Error> {
@@ -138,14 +105,14 @@ fn checked_boxcar_width(params: &SmoothingParams) -> Result<usize, Error> {
 }
 
 fn gaussian_kernel(params: &SmoothingParams, order: KernelOrder) -> Result<Vec<f64>, Error> {
-    let sigma = params.fwhm / (8.0 * LN_2).sqrt();
-    if sigma < 1e-12 {
+    let sigma = (params.fwhm / params.sample_scale) / (8.0 * LN_2).sqrt();
+    if sigma == 0.0 {
         return Ok(match order {
             KernelOrder::Smoothing => vec![1.0],
             KernelOrder::Derivative => vec![0.0],
         });
     }
-    let edges = gaussian_edges(6.0 * sigma, params.sample_scale)?;
+    let edges = gaussian_edges(6.0 * sigma)?;
     let length = edges.len() - 1;
     if order == KernelOrder::Smoothing {
         let sqrt_two_inverse = std::f64::consts::FRAC_1_SQRT_2;
@@ -156,7 +123,7 @@ fn gaussian_kernel(params: &SmoothingParams, order: KernelOrder) -> Result<Vec<f
             kernel.push(current - previous);
             previous = current;
         }
-        return Ok(normalize_smoothing(kernel));
+        return Ok(kernel);
     }
     if length < 3 {
         return Ok(vec![0.0]);
@@ -170,7 +137,7 @@ fn gaussian_kernel(params: &SmoothingParams, order: KernelOrder) -> Result<Vec<f
         kernel.push(-(current - previous));
         previous = current;
     }
-    Ok(normalize_derivative_with_edges(kernel, &edges))
+    Ok(kernel)
 }
 
 fn boxcar_kernel(params: &SmoothingParams, order: KernelOrder) -> Result<Vec<f64>, Error> {
@@ -196,20 +163,29 @@ fn boxcar_kernel(params: &SmoothingParams, order: KernelOrder) -> Result<Vec<f64
 }
 
 fn direct_directional_kernel(
-    kernel: Vec<f64>,
+    mut kernel: Vec<f64>,
     direction: KernelDirection,
     order: KernelOrder,
 ) -> Vec<f64> {
     let center = kernel.len() / 2;
-    let directed = match direction {
-        KernelDirection::Bidirectional => kernel,
-        KernelDirection::Forward => kernel[center..].to_vec(),
-        KernelDirection::Backward => kernel[..=center].to_vec(),
+    let active = match direction {
+        KernelDirection::Bidirectional => &mut kernel[..],
+        KernelDirection::Forward => {
+            let (discarded, active) = kernel.split_at_mut(center);
+            discarded.fill(0.0);
+            active
+        }
+        KernelDirection::Backward => {
+            let (active, discarded) = kernel.split_at_mut(center + 1);
+            discarded.fill(0.0);
+            active
+        }
     };
     match order {
-        KernelOrder::Smoothing => normalize_smoothing(directed),
-        KernelOrder::Derivative => normalize_derivative(directed),
+        KernelOrder::Smoothing => normalize_smoothing(active),
+        KernelOrder::Derivative => normalize_derivative(active),
     }
+    kernel
 }
 
 pub(super) fn generate(params: &SmoothingParams, order: KernelOrder) -> Result<Vec<f64>, Error> {
@@ -294,8 +270,27 @@ mod tests {
         )
         .expect("valid kernel");
         assert_eq!(forward.len(), backward.len());
+        let center = forward.len() / 2;
+        assert!(forward[..center].iter().all(|&weight| weight == 0.0));
+        assert!(forward[center + 1..].iter().all(|&weight| weight > 0.0));
         for (a, b) in forward.iter().zip(backward.iter().rev()) {
             assert!((a - b).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn gaussian_kernels_are_invariant_under_unit_changes() {
+        let reference = params(KernelShape::Gaussian, KernelDirection::Bidirectional, 10.0);
+        for (fwhm, sample_scale) in [(1e-12, 1e-13), (1e308, 1e307)] {
+            let rescaled = reference.with_fwhm(fwhm).with_sample_scale(sample_scale);
+            for order in [KernelOrder::Smoothing, KernelOrder::Derivative] {
+                let expected = generate(&reference, order).unwrap();
+                let actual = generate(&rescaled, order).unwrap();
+                assert_eq!(actual.len(), expected.len());
+                for (actual, expected) in actual.iter().zip(expected) {
+                    assert!((actual - expected).abs() < 1e-12);
+                }
+            }
         }
     }
 

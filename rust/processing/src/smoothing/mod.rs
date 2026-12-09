@@ -26,9 +26,9 @@
 //!
 //! The CPU implementation retains the source algorithm's shape-specific `sample_scale`
 //! convention: it is physical width per sample for Gaussian kernels, and samples per physical
-//! unit for Boxcar kernels. They coincide at 1.0. It also retains symmetric edge padding for
-//! even-length half-kernels, where the first output sample can include one zero rather than an
-//! additional OLS-extrapolated sample.
+//! unit for Boxcar kernels. They coincide at 1.0. At the edges, linear extrapolation supplies
+//! samples outside the column. Directional kernels use the original center, so Forward uses
+//! current and earlier samples and Backward uses current and later samples.
 
 mod convolution;
 mod kernels;
@@ -44,9 +44,9 @@ pub enum KernelDirection {
     /// The full symmetric kernel.
     #[default]
     Bidirectional,
-    /// Keep the kernel from its center onward.
+    /// Keep the kernel from its center onward, using current and earlier samples.
     Forward,
-    /// Keep the kernel through its center.
+    /// Keep the kernel through its center, using current and later samples.
     Backward,
 }
 
@@ -301,6 +301,8 @@ fn apply_kernel(data: &[f64], kernel: &[f64], fit_n: usize) -> Result<Vec<f64>, 
 }
 
 /// Generate the normalized Gaussian or Boxcar smoothing/derivative kernel.
+///
+/// Directional kernels have zeros on the discarded side to preserve the center tap.
 pub fn generate_kernel(params: &SmoothingParams, order: KernelOrder) -> Result<Vec<f64>, Error> {
     validate_params(params, "generate_kernel")?;
     kernels::generate(params, order)
@@ -515,7 +517,39 @@ mod tests {
     }
 
     #[test]
-    fn even_half_kernel_keeps_the_first_sample_padding_quirk() {
+    fn directional_boxcar_uses_only_the_selected_side_of_an_impulse() {
+        let input = selected(
+            (0..30).map(|i| if i == 15 { 1.0 } else { 0.0 }).collect(),
+            NativeIndex::Strided { step: 1, len: 30 },
+        );
+        for (direction, start) in [
+            (KernelDirection::Forward, 15),
+            (KernelDirection::Backward, 11),
+        ] {
+            let params = SmoothingParams::new(KernelShape::Boxcar, direction, 9.0, 1.0, 4);
+            let smoothed = smooth_column(&input, &params).unwrap();
+            let velocity = velocity_column(&input, &params, 1.0).unwrap();
+            for (i, (&value, &derivative)) in smoothed
+                .values
+                .as_f64()
+                .unwrap()
+                .iter()
+                .zip(velocity.values.as_f64().unwrap())
+                .enumerate()
+            {
+                let (expected_value, expected_derivative) = if (start..start + 5).contains(&i) {
+                    (0.2, (2.0 - (i - start) as f64) / 10.0)
+                } else {
+                    (0.0, 0.0)
+                };
+                assert!((value - expected_value).abs() < 1e-12);
+                assert!((derivative - expected_derivative).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn directional_gaussian_extrapolates_at_the_used_edge() {
         let params = SmoothingParams::new(
             KernelShape::Gaussian,
             KernelDirection::Forward,
@@ -527,26 +561,18 @@ mod tests {
             (0..100).map(|i| i as f64).collect(),
             NativeIndex::Strided { step: 1, len: 100 },
         );
-        let output = smooth_column(&input, &params).unwrap();
-        let kernel = generate_kernel(&params, KernelOrder::Smoothing).unwrap();
-        assert_eq!(kernel.len() % 2, 0);
-        let values = output.values.as_f64().unwrap();
-        let expected = kernel
-            .iter()
-            .enumerate()
-            .map(|(j, weight)| {
-                let pad = (kernel.len() - 1) / 2;
-                let padded_index = (2 * pad) as isize - j as isize;
-                let source = if padded_index < 0 {
-                    0.0
-                } else if (padded_index as usize) < pad {
-                    padded_index as f64 - pad as f64
-                } else {
-                    (padded_index as usize - pad) as f64
-                };
-                weight * source
-            })
-            .sum::<f64>();
-        assert!((values[0] - expected).abs() < 1e-10);
+        for direction in [KernelDirection::Forward, KernelDirection::Backward] {
+            let params = params.with_direction(direction);
+            let smoothed = smooth_column(&input, &params).unwrap();
+            let values = smoothed.values.as_f64().unwrap();
+            let offset = values[50] - 50.0;
+            assert!(match direction {
+                KernelDirection::Forward => offset < 0.0,
+                KernelDirection::Backward => offset > 0.0,
+                KernelDirection::Bidirectional => false,
+            });
+            assert!((values[0] - offset).abs() < 1e-10);
+            assert!((values[99] - 99.0 - offset).abs() < 1e-10);
+        }
     }
 }

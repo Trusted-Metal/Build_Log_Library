@@ -78,9 +78,15 @@ fn fft_full(signal: &[f64], kernel: &[f64], full_length: usize) -> Result<Vec<f6
 
 fn direct_full(signal: &[f64], kernel: &[f64], full_length: usize) -> Vec<f64> {
     let mut result = vec![0.0; full_length];
+    // Keep directional padding from spreading NaNs beyond the active taps.
+    let first = kernel.iter().position(|&weight| weight != 0.0).unwrap_or(0);
+    let end = kernel
+        .iter()
+        .rposition(|&weight| weight != 0.0)
+        .map_or(kernel.len(), |last| last + 1);
     for (i, &signal_value) in signal.iter().enumerate() {
-        for (j, &kernel_value) in kernel.iter().enumerate() {
-            result[i + j] += signal_value * kernel_value;
+        for (j, &kernel_value) in kernel[first..end].iter().enumerate() {
+            result[i + first + j] += signal_value * kernel_value;
         }
     }
     result
@@ -114,6 +120,17 @@ mod tests {
         let result = convolve_same(&signal, &[0.25, 0.5, 0.25]).expect("direct path succeeds");
         assert!(result[9].is_nan() && result[10].is_nan() && result[11].is_nan());
         assert_eq!(result[5], 1.0);
+    }
+
+    #[test]
+    fn directional_padding_does_not_spread_non_finite_inputs_to_the_discarded_side() {
+        let signal = [1.0, 1.0, f64::NAN, 1.0, 1.0];
+        let forward = convolve_same(&signal, &[0.0, 0.5, 0.5]).unwrap();
+        let backward = convolve_same(&signal, &[0.5, 0.5, 0.0]).unwrap();
+        assert_eq!(forward[1], 1.0);
+        assert!(forward[2].is_nan() && forward[3].is_nan());
+        assert!(backward[1].is_nan() && backward[2].is_nan());
+        assert_eq!(backward[3], 1.0);
     }
 
     #[test]
