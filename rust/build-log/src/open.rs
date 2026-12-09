@@ -20,8 +20,9 @@ use std::path::Path;
 use build_log_io::binding::Group;
 use build_log_io::container::Done;
 use build_log_io::dispatch;
+use build_log_io::live::{LiveSource, Refresh};
 use build_log_model::{
-    BuildSource, Capabilities, ContainerKind, Error, VersionReport, CDM_VERSION,
+    BuildSource, Capabilities, ContainerKind, Error, ReadContext, VersionReport, CDM_VERSION,
 };
 
 use crate::{Registry, VersionKey, PACKAGE_VERSION};
@@ -84,6 +85,62 @@ impl Opened {
     pub fn check_done(&self) -> Result<Done, Error> {
         self.inner.check_done()
     }
+
+    /// The done check with a context: its token cancels the check of the content between members (`Cancelled`), and its progress hears the bytes read of all. For a build of
+    /// a terabyte, give it both.
+    pub fn check_done_with(&self, context: &ReadContext) -> Result<Done, Error> {
+        self.inner.check_done_with(context)
+    }
+}
+
+/// A build that is followed while its writer appends to it: the source as of the last refresh, which version the file is, the adapter that reads it and what that
+/// version can do.
+#[derive(Debug)]
+pub struct Following {
+    inner: dispatch::Following,
+}
+
+impl Following {
+    /// The build as of the last refresh, as the Model's own source of metadata and columns; it answers as the finished file will.
+    pub fn source(&self) -> &dyn LiveSource {
+        self.inner.source()
+    }
+
+    /// The same, handed over.
+    pub fn into_source(self) -> Box<dyn LiveSource> {
+        self.inner.into_source()
+    }
+
+    /// Reads what the file holds now that was not there at the last refresh: the layers that became complete, and whether the build ended or the file is finished.
+    pub fn refresh(&self) -> Result<Refresh, Error> {
+        self.inner.refresh()
+    }
+
+    /// The version of the file: the key of the adapter that reads it.
+    pub fn key(&self) -> &VersionKey {
+        self.inner.key()
+    }
+
+    /// The adapter in use, by name.
+    pub fn adapter(&self) -> &str {
+        self.inner.adapter()
+    }
+
+    /// What this version can read and write.
+    pub fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    /// The three version numbers and the adapter in use (BL-AR-08).
+    pub fn report(&self) -> VersionReport {
+        VersionReport::new(self.key().to_string(), self.adapter(), PACKAGE_VERSION)
+    }
+
+    /// Whether the file is still the one that was opened: `Modified` if it became shorter than it was (the source then answers [`crate::ErrorKind::FileChanged`]),
+    /// otherwise whether the path still names it.
+    pub fn check_file(&self) -> crate::archive::FileState {
+        self.inner.check_file()
+    }
 }
 
 /// What the library is, without a file: the version of the Common Data Model, the version of this package and the versions of a file that it can open.
@@ -123,6 +180,18 @@ pub fn open_with(registry: &Registry, path: impl AsRef<Path>) -> Result<Opened, 
 /// [`open_at`] with a registry of the caller's choosing.
 pub fn open_at_with(registry: &Registry, mount: &Group) -> Result<Opened, Error> {
     dispatch::open_at(registry, mount).map(|inner| Opened { inner })
+}
+
+/// Follows the build at `path` while its writer appends to it (a growing `.lbl` archive, V18 on), with the adapter of the version its header names. The source holds every
+/// layer that is complete now, and more after each [`Following::refresh`](crate::Following::refresh). `NotPresent` if the file is not a growing archive or its writer has not
+/// written its start yet; `UnsupportedVersion` if no adapter reads its version.
+pub fn follow(path: impl AsRef<Path>) -> Result<Following, Error> {
+    follow_with(dispatch::production(), path)
+}
+
+/// [`follow`] with a registry of the caller's choosing.
+pub fn follow_with(registry: &Registry, path: impl AsRef<Path>) -> Result<Following, Error> {
+    dispatch::follow(registry, path).map(|inner| Following { inner })
 }
 
 /// The versions of a file that this library can open, in the order of the versions.

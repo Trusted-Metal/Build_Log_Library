@@ -182,7 +182,7 @@ fn columns_of(place: &Place) -> EventColumns {
             Shared::new(
                 (0..n)
                     .map(|i| {
-                        if (i + seed as usize) % 3 == 0 {
+                        if (i + seed as usize).is_multiple_of(3) {
                             "True"
                         } else {
                             "False"

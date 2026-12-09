@@ -9,16 +9,16 @@
 //
 // See the accompanying LICENSE file for the full terms of this agreement.
 
-//! Appending to a sealed archive and the done state (decision F41): `append_members` leaves the HDF5 member and every other member where they are, the manifest holds whether the archive is final and what it expects, `check_done` reads the whole archive
-//! once, and an append that was interrupted is made whole by `recover_append`.
+//! Appending to a finished archive and the done state (decision F41): `append_members` leaves every member where it is, the manifest holds whether the archive is final and what it
+//! expects, `check_done` reads the whole archive once, and an append that was interrupted is made whole by `recover_append`.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use build_log_archive::{
-    append_members, recover_append, seal, unseal, AppendOptions, ExpectedMember, FileArchive,
-    MemberSource, Recovery, SealOptions, USERBLOCK,
+    append_members, recover_append, AppendOptions, ExpectedMember, FileArchive, GrowingArchive,
+    LblHeader, Manifest, MemberSource, Recovery, CONTAINER_VERSION,
 };
 use build_log_model::ErrorKind;
 
@@ -59,23 +59,8 @@ fn filler(seed: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// A working file: a zeroed userblock, then an HDF5 version 3 superblock whose end-of-file address is the file's length, then filler.
-fn working_file(dir: &TempDir, hdf5_len: usize) -> PathBuf {
-    let total = USERBLOCK as usize + hdf5_len;
-    let mut bytes = vec![0u8; USERBLOCK as usize];
-    let mut sb = filler(1, hdf5_len);
-    sb[..8].copy_from_slice(&[0x89, b'H', b'D', b'F', b'\r', b'\n', 0x1a, b'\n']);
-    sb[8] = 3;
-    sb[9] = 8;
-    sb[10] = 8;
-    sb[12..20].copy_from_slice(&USERBLOCK.to_le_bytes());
-    sb[20..28].copy_from_slice(&u64::MAX.to_le_bytes());
-    sb[28..36].copy_from_slice(&(total as u64).to_le_bytes());
-    bytes.extend_from_slice(&sb);
-    let path = dir.path("build.lbl");
-    fs::write(&path, &bytes).unwrap();
-    path
-}
+const DATA: &str = "build/data.bin";
+const MACHINE_CONFIG: &str = "machine_configuration/machine_config.h5";
 
 fn kind<T>(result: Result<T, build_log_model::Error>) -> ErrorKind {
     result.err().expect("an error").kind().clone()
@@ -88,35 +73,39 @@ fn read(archive: &FileArchive, name: &str) -> Vec<u8> {
     archive.read_member(member, 1 << 30).unwrap()
 }
 
-/// A sealed archive with a machine configuration, expecting an image folder and a log, and not final.
-fn sealed(dir: &TempDir) -> PathBuf {
-    let path = working_file(dir, 200_000);
-    seal(
-        &path,
-        &SealOptions::new()
-            .with_machine_config_at(
-                "machine_configuration/machine_config.h5",
-                MemberSource::Bytes(filler(2, 5_000)),
-            )
-            .expect_member("images/")
-            .expect_member("logs/capture.log")
-            .with_schema_version(18),
-    )
-    .unwrap();
+/// A growing archive with the build's data and a machine configuration, not finished.
+fn growing(dir: &TempDir) -> (PathBuf, GrowingArchive) {
+    let path = dir.path("build.lbl");
+    let mut archive =
+        GrowingArchive::create(&path, &LblHeader::new(CONTAINER_VERSION, 18)).unwrap();
+    archive.append(DATA, &filler(1, 200_000)).unwrap();
+    archive.append(MACHINE_CONFIG, &filler(2, 5_000)).unwrap();
+    (path, archive)
+}
+
+/// A finished archive with the build's data and a machine configuration, expecting an image folder and a log, and not final.
+fn finished(dir: &TempDir) -> PathBuf {
+    let (path, archive) = growing(dir);
+    let mut manifest = Manifest::new(CONTAINER_VERSION);
+    manifest.machine_config = Some(MACHINE_CONFIG.into());
+    manifest.schema_version = Some(18);
+    manifest.final_state = Some(false);
+    manifest.expected = vec![
+        ExpectedMember::present("images/"),
+        ExpectedMember::present("logs/capture.log"),
+    ];
+    archive.finish(&manifest).unwrap();
     path
 }
 
 #[test]
 fn appending_adds_members_and_leaves_everything_else_where_it_was() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     let before = fs::read(&path).unwrap();
-    let (hdf5_before, config_before) = {
+    let (data_before, config_before) = {
         let a = FileArchive::open_path(&path).unwrap();
-        (
-            read(&a, "build.h5"),
-            read(&a, "machine_configuration/machine_config.h5"),
-        )
+        (read(&a, DATA), read(&a, MACHINE_CONFIG))
     };
 
     let image = filler(3, 70_000);
@@ -144,11 +133,8 @@ fn appending_adds_members_and_leaves_everything_else_where_it_was() {
     assert_eq!(report.archive_len, after.len() as u64);
 
     let a = FileArchive::open_path(&path).unwrap();
-    assert_eq!(read(&a, "build.h5"), hdf5_before);
-    assert_eq!(
-        read(&a, "machine_configuration/machine_config.h5"),
-        config_before
-    );
+    assert_eq!(read(&a, DATA), data_before);
+    assert_eq!(read(&a, MACHINE_CONFIG), config_before);
     assert_eq!(read(&a, "images/camera_1/layer_00001/pre.png"), image);
     assert_eq!(read(&a, "logs/capture.log"), b"started\n");
     let manifest = a.manifest();
@@ -157,10 +143,7 @@ fn appending_adds_members_and_leaves_everything_else_where_it_was() {
     assert!(manifest
         .attachments
         .contains(&"images/camera_1/layer_00001/pre.png".to_string()));
-    assert_eq!(
-        manifest.machine_config.as_deref(),
-        Some("machine_configuration/machine_config.h5")
-    );
+    assert_eq!(manifest.machine_config.as_deref(), Some(MACHINE_CONFIG));
     // the member names are the directory's: the old manifest is not a second member
     assert_eq!(
         a.members()
@@ -179,7 +162,7 @@ fn appending_adds_members_and_leaves_everything_else_where_it_was() {
 #[test]
 fn an_archive_can_be_appended_to_many_times_until_it_is_final_and_a_final_archive_takes_no_more() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     for i in 0..3 {
         append_members(
             &path,
@@ -203,8 +186,8 @@ fn an_archive_can_be_appended_to_many_times_until_it_is_final_and_a_final_archiv
     assert_eq!(a.manifest().final_state, Some(true));
     assert_eq!(
         a.members().len(),
-        2 + 1 + 3 + 1 + 1,
-        "mimetype, h5, config, 3 images, the log, the manifest"
+        2 + 2 + 3 + 1 + 1,
+        "mimetype, header, data, config, 3 images, the log, the manifest"
     );
     drop(a);
 
@@ -221,23 +204,28 @@ fn an_archive_can_be_appended_to_many_times_until_it_is_final_and_a_final_archiv
 #[test]
 fn saying_only_that_the_archive_is_final_changes_the_manifest_and_nothing_else() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     let report = append_members(&path, &AppendOptions::new().with_final(true)).unwrap();
     assert_eq!(report.members_added, 0);
     let a = FileArchive::open_path(&path).unwrap();
     assert_eq!(a.manifest().final_state, Some(true));
-    assert_eq!(a.members().len(), 4, "mimetype, h5, config, manifest");
+    assert_eq!(
+        a.members().len(),
+        5,
+        "mimetype, header, data, config, manifest"
+    );
 }
 
 #[test]
 fn a_member_is_never_replaced_and_reserved_and_bad_names_are_refused() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     let before = fs::read(&path).unwrap();
     for name in [
-        "build.h5",
-        "machine_configuration/machine_config.h5",
+        DATA,
+        MACHINE_CONFIG,
         "mimetype",
+        "lbl-header.json",
         "lbl-manifest.json",
         "../x",
         "/x",
@@ -271,7 +259,7 @@ fn a_member_is_never_replaced_and_reserved_and_bad_names_are_refused() {
 #[test]
 fn an_append_that_fails_puts_the_file_back() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     let before = fs::read(&path).unwrap();
     let result = append_members(
         &path,
@@ -286,9 +274,26 @@ fn an_append_that_fails_puts_the_file_back() {
 }
 
 #[test]
+fn a_member_copied_in_from_a_file_reads_back() {
+    let dir = TempDir::new();
+    let path = finished(&dir);
+    let source = dir.path("frame.png");
+    let image = filler(5, 120_000);
+    fs::write(&source, &image).unwrap();
+    append_members(
+        &path,
+        &AppendOptions::new().with_member("images/frame.png", MemberSource::File(source)),
+    )
+    .unwrap();
+    let a = FileArchive::open_path(&path).unwrap();
+    assert_eq!(read(&a, "images/frame.png"), image);
+    a.verify(a.find("images/frame.png").unwrap()).unwrap();
+}
+
+#[test]
 fn the_done_check_needs_final_intact_members_and_every_expected_member_present_or_skipped() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
 
     // not final, and two expected members are missing
     let report = FileArchive::open_path(&path).unwrap().check_done().unwrap();
@@ -318,7 +323,7 @@ fn the_done_check_needs_final_intact_members_and_every_expected_member_present_o
             "the log was larger than the cap".to_string()
         )]
     );
-    assert_eq!(report.members_checked, 5);
+    assert_eq!(report.members_checked, 6);
     assert!(report.is_done(), "{report:?}");
 
     // a member whose bytes changed is damaged, and the archive is not done
@@ -339,7 +344,7 @@ fn the_done_check_needs_final_intact_members_and_every_expected_member_present_o
 #[test]
 fn a_skipped_expectation_can_become_present_when_the_member_arrives_later() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     append_members(
         &path,
         &AppendOptions::new().skip_member("logs/capture.log", "not ready"),
@@ -367,7 +372,7 @@ fn a_skipped_expectation_can_become_present_when_the_member_arrives_later() {
 #[test]
 fn an_append_that_was_cut_short_is_refused_everywhere_and_rolled_back_by_recovery() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     let before = fs::read(&path).unwrap();
 
     // what an interrupted append leaves: the note, and a tail that is members and no end records
@@ -384,11 +389,7 @@ fn an_append_that_was_cut_short_is_refused_everywhere_and_rolled_back_by_recover
     assert!(
         matches!(kind(opened), ErrorKind::Unsealed { detail } if detail.contains("recover_append"))
     );
-    // a seal would cut the archive's members off, so it and a second append refuse
-    assert!(matches!(
-        kind(seal(&path, &SealOptions::new())),
-        ErrorKind::ValidationError { .. }
-    ));
+    // a second append would build on bytes that are not the archive's, so it refuses
     assert!(matches!(
         kind(append_members(&path, &AppendOptions::new())),
         ErrorKind::ValidationError { .. }
@@ -404,7 +405,7 @@ fn an_append_that_was_cut_short_is_refused_everywhere_and_rolled_back_by_recover
 #[test]
 fn recovery_finds_an_append_that_had_finished_and_only_lost_its_note() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     let before_len = fs::metadata(&path).unwrap().len();
     append_members(
         &path,
@@ -424,56 +425,35 @@ fn recovery_finds_an_append_that_had_finished_and_only_lost_its_note() {
 }
 
 #[test]
-fn the_done_state_survives_an_unseal_and_a_seal() {
-    let dir = TempDir::new();
-    let path = sealed(&dir);
-    append_members(
-        &path,
-        &AppendOptions::new()
-            .with_member(
-                "images/a/layer_00001/pre.png",
-                MemberSource::Bytes(vec![1; 50]),
-            )
-            .skip_member("logs/capture.log", "none")
-            .with_final(false),
-    )
-    .unwrap();
-    let detached = unseal(&path, 1 << 20).unwrap();
-    let options = detached.to_options();
-    seal(&path, &options).unwrap();
-    detached.finish().unwrap();
-    let a = FileArchive::open_path(&path).unwrap();
-    assert_eq!(a.manifest().final_state, Some(false));
-    assert_eq!(a.manifest().expected.len(), 2);
-    assert!(a.find("images/a/layer_00001/pre.png").is_some());
-}
-
-#[test]
 fn an_archive_with_zip64_fields_is_appended_to_and_reads_back() {
     let dir = TempDir::new();
-    let path = working_file(&dir, 200_000);
-    seal(&path, &SealOptions::new().with_zip64(true)).unwrap();
+    let path = finished(&dir);
     append_members(
         &path,
         &AppendOptions::new()
             .with_zip64(true)
             .with_member("a.bin", MemberSource::Bytes(filler(4, 9_000)))
-            .with_final(true),
+            .with_member("images/a.png", MemberSource::Bytes(filler(5, 100)))
+            .skip_member("logs/capture.log", "none was written"),
     )
     .unwrap();
+    append_members(&path, &AppendOptions::new().with_final(true)).unwrap();
     let a = FileArchive::open_path(&path).unwrap();
     assert_eq!(read(&a, "a.bin"), filler(4, 9_000));
     assert!(a.check_done().unwrap().is_done());
 }
 
 #[test]
-fn a_working_file_and_a_file_that_is_not_an_archive_cannot_be_appended_to() {
+fn a_growing_file_and_a_file_that_is_not_an_archive_cannot_be_appended_to() {
     let dir = TempDir::new();
-    let working = working_file(&dir, 10_000);
+    let (path, archive) = growing(&dir);
+    drop(archive);
+    let before = fs::read(&path).unwrap();
     assert!(matches!(
-        kind(append_members(&working, &AppendOptions::new())),
+        kind(append_members(&path, &AppendOptions::new())),
         ErrorKind::ValidationError { .. }
     ));
+    assert_eq!(fs::read(&path).unwrap(), before);
     assert!(append_members(&dir.path("missing.lbl"), &AppendOptions::new()).is_err());
 }
 
@@ -481,7 +461,7 @@ fn a_working_file_and_a_file_that_is_not_an_archive_cannot_be_appended_to() {
 fn a_note_makes_the_archive_unusable_until_it_is_recovered_whatever_the_file_looks_like() {
     // the append died before it wrote a byte: the file is the old archive, which parses, and only the note says it is not to be used
     let dir = TempDir::new();
-    let path = sealed(&dir);
+    let path = finished(&dir);
     let len = fs::metadata(&path).unwrap().len();
     fs::write(
         dir.path("build.lbl.append"),
@@ -512,7 +492,7 @@ fn a_note_makes_the_archive_unusable_until_it_is_recovered_whatever_the_file_loo
 
     // a torn end record reads as damage on its own; with the note it says what to do
     let dir2 = TempDir::new();
-    let path2 = sealed(&dir2);
+    let path2 = finished(&dir2);
     let good = fs::read(&path2).unwrap();
     fs::write(
         dir2.path("build.lbl.append"),
@@ -529,10 +509,10 @@ fn a_note_makes_the_archive_unusable_until_it_is_recovered_whatever_the_file_loo
 }
 
 #[test]
-fn a_skipped_attachment_needs_a_reason_to_be_written_and_to_be_read() {
+fn a_skipped_attachment_needs_a_reason() {
     let dir = TempDir::new();
-    let path = sealed(&dir);
-    // written: an empty or blank reason is refused by an append and by a seal, and the file is left as it was
+    let path = finished(&dir);
+    // an empty or blank reason is refused, and the file is left as it was
     let before = fs::read(&path).unwrap();
     for reason in ["", "   "] {
         assert!(matches!(
@@ -544,12 +524,4 @@ fn a_skipped_attachment_needs_a_reason_to_be_written_and_to_be_read() {
         ));
     }
     assert_eq!(fs::read(&path).unwrap(), before);
-    let working = working_file(&dir, 200_000);
-    assert!(matches!(
-        kind(seal(
-            &working,
-            &SealOptions::new().skip_member("images/", "")
-        )),
-        ErrorKind::ValidationError { .. }
-    ));
 }

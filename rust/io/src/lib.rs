@@ -33,15 +33,20 @@ pub mod adapters;
 /// layout word. Internal: a consumer reaches columns through the facade's `ColumnSource`.
 #[doc(hidden)]
 pub mod columns;
-/// The container of a build log (V18 on): which kind of file a path is (a bare HDF5 file or an `.lbl` archive), the guard of an archive's source, and the working file a writer creates, sealed into an archive when the build is done.
+/// The container of a build log (V18 on): which kind of file a path is (a bare HDF5 file or an `.lbl` archive), the guard of an archive's source, and the done check's answer.
 /// The archive format itself is in the `build-log-archive` crate, which this layer uses and re-exports from here.
 pub mod container;
+/// The content digest of a build (version 0 of the live feed's contract, now owned by the library): leaves, the root and the deep check's report. Public: a consumer
+/// (the central service, the capture) computes and compares the same digest.
+pub mod digest;
 /// The dispatch core (IP-04): the marker reader, the registry and the choice of an adapter. Internal: the facade's `open` is the contract.
 #[doc(hidden)]
 pub mod dispatch;
 /// The HDF5 primitives (IP-03). Internal: the adapters of this crate and its tests use them; they are not part of the facade's contract.
 #[doc(hidden)]
 pub mod hdf5;
+/// A build that grows while it is read (V18 on): the live source that `dispatch::follow` gives back, and what a refresh found. The facade re-exports both.
+pub mod live;
 /// The toolkit of the adapters (IP-12): the code that more than one version uses, which names no attribute, no group and no version. Internal: the adapters of this crate use it.
 #[doc(hidden)]
 pub mod toolkit;

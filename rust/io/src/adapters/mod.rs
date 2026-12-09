@@ -27,4 +27,7 @@ pub mod v16;
 pub mod v17;
 pub mod v18;
 
-pub use set::{AdapterSet, AdapterSetBuilder, MarkerPlace, ProbeFn, ReaderFn, Surface};
+pub use set::{
+    AdapterSet, AdapterSetBuilder, ArchiveReaderFn, ContentCheckFn, LiveReaderFn, MarkerPlace,
+    ProbeFn, ReaderFn, Surface,
+};

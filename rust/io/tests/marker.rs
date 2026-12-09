@@ -55,7 +55,7 @@ fn a_marker_stored_as_a_scalar_or_an_array_of_one_gives_the_same_key() {
         Some("17")
     );
     assert_eq!(
-        key_of_miniature(miniature::V18, "Build").as_deref(),
+        key_of_miniature(miniature::V18_FIRST_FORM, "Build").as_deref(),
         Some("18")
     );
     for tauri in [

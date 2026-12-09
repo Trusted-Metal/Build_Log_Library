@@ -23,7 +23,9 @@
 //! unsupported for good.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 
+use build_log_archive::FileArchive;
 use build_log_model::{BuildSource, Capabilities, ContainerKind, Error, ErrorKind, Violation};
 use hdf5::Group;
 
@@ -32,6 +34,23 @@ use crate::dispatch::VersionKey;
 /// A reader: given the mount of a file (the group that holds the library's data), the build as a source of metadata and columns. The mount is a group, so
 /// that the adapter can open the groups and datasets below it: **every path it reads is relative to the mount** (decision D04-9).
 pub type ReaderFn = fn(&Group) -> Result<Box<dyn BuildSource>, Error>;
+
+/// A reader of an archive whose build is in members of its own (container version 2, `docs/layouts/v18-members.md`): given the open archive, the build. Such a file holds no HDF5 file to
+/// mount: the dispatcher finds its version in the archive's header (`lbl-header.json`), not in a marker.
+pub type ArchiveReaderFn = fn(Arc<FileArchive>) -> Result<Box<dyn BuildSource>, Error>;
+
+/// A follower of a growing archive (container version 2) whose writer is still appending: given the file, the build as of now, which grows with each refresh. The dispatcher finds
+/// the version in the archive's header, as for [`ArchiveReaderFn`].
+pub type LiveReaderFn =
+    fn(Arc<build_log_archive::LiveFile>) -> Result<Box<dyn crate::live::LiveSource>, Error>;
+
+/// The deep check of the content of an archive whose build is in members of its own (container version 2): every member's bytes, every leaf of the content digest recomputed,
+/// the root. Part of the done check.
+/// It reads every member: `ReadContext` cancels it between members and hears its progress.
+pub type ContentCheckFn = fn(
+    &Arc<FileArchive>,
+    &build_log_model::ReadContext,
+) -> Result<crate::digest::ContentCheck, Error>;
 
 /// A probe: does the structure under a mount look like this version? It runs only when the caller asks for it (decision D04-8), for a file that has no
 /// marker.
@@ -86,6 +105,9 @@ pub struct AdapterSet {
     container: ContainerKind,
     capabilities: Capabilities,
     reader: Surface<ReaderFn>,
+    archive_reader: Option<ArchiveReaderFn>,
+    live_reader: Option<LiveReaderFn>,
+    content_check: Option<ContentCheckFn>,
     writer: Surface<Infallible>,
     patcher: Surface<Infallible>,
     probe: Option<ProbeFn>,
@@ -105,6 +127,9 @@ impl AdapterSet {
             container: ContainerKind::BareHdf5,
             capabilities: Capabilities::new(),
             reader: None,
+            archive_reader: None,
+            live_reader: None,
+            content_check: None,
             writer: None,
             patcher: None,
             probe: None,
@@ -137,6 +162,21 @@ impl AdapterSet {
         &self.reader
     }
 
+    /// The reader of an archive whose build is in members of its own (container version 2), if the version has one.
+    pub fn archive_reader(&self) -> Option<ArchiveReaderFn> {
+        self.archive_reader
+    }
+
+    /// The follower of a growing archive (container version 2), if the version has one.
+    pub fn live_reader(&self) -> Option<LiveReaderFn> {
+        self.live_reader
+    }
+
+    /// The deep check of the content of an archive of container version 2, if the version has one.
+    pub fn content_check(&self) -> Option<ContentCheckFn> {
+        self.content_check
+    }
+
     pub fn writer(&self) -> &Surface<Infallible> {
         &self.writer
     }
@@ -159,6 +199,9 @@ pub struct AdapterSetBuilder {
     container: ContainerKind,
     capabilities: Capabilities,
     reader: Option<Surface<ReaderFn>>,
+    archive_reader: Option<ArchiveReaderFn>,
+    live_reader: Option<LiveReaderFn>,
+    content_check: Option<ContentCheckFn>,
     writer: Option<Surface<Infallible>>,
     patcher: Option<Surface<Infallible>>,
     probe: Option<ProbeFn>,
@@ -179,6 +222,24 @@ impl AdapterSetBuilder {
     /// The version has a reader, this one.
     pub fn reader(mut self, reader: ReaderFn) -> Self {
         self.reader = Some(Surface::Provided(reader));
+        self
+    }
+
+    /// The version also reads archives whose build is in members of its own (container version 2), with this reader. It needs ContainerKind::Archive.
+    pub fn archive_reader(mut self, reader: ArchiveReaderFn) -> Self {
+        self.archive_reader = Some(reader);
+        self
+    }
+
+    /// The version also follows growing archives (container version 2) while their writer appends, with this follower. It needs ContainerKind::Archive.
+    pub fn live_reader(mut self, reader: LiveReaderFn) -> Self {
+        self.live_reader = Some(reader);
+        self
+    }
+
+    /// The version checks the content of its archives of container version 2 with this, in the done check. It needs ContainerKind::Archive.
+    pub fn content_check(mut self, check: ContentCheckFn) -> Self {
+        self.content_check = Some(check);
         self
     }
 
@@ -246,6 +307,21 @@ impl AdapterSetBuilder {
                 Some(_) => {}
             }
         }
+        if self.archive_reader.is_some() && self.container != ContainerKind::Archive {
+            violations.push(Violation::new(
+                "a reader of archives is given to a version that does not live in an archive",
+            ));
+        }
+        if self.content_check.is_some() && self.container != ContainerKind::Archive {
+            violations.push(Violation::new(
+                "a check of archives' content is given to a version that does not live in an archive",
+            ));
+        }
+        if self.live_reader.is_some() && self.container != ContainerKind::Archive {
+            violations.push(Violation::new(
+                "a follower of growing archives is given to a version that does not live in an archive",
+            ));
+        }
         declared(&self.reader, "reader", &mut violations);
         declared(&self.writer, "writer", &mut violations);
         declared(&self.patcher, "patcher", &mut violations);
@@ -258,6 +334,9 @@ impl AdapterSetBuilder {
                     container: self.container,
                     capabilities: self.capabilities,
                     reader,
+                    archive_reader: self.archive_reader,
+                    live_reader: self.live_reader,
+                    content_check: self.content_check,
                     writer,
                     patcher,
                     probe: self.probe,

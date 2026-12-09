@@ -14,6 +14,8 @@
 use build_log_archive::{DoneReport, FileState};
 use build_log_model::Outcome;
 
+use crate::digest::ContentCheck;
+
 /// What `Opened::check_done` found.
 // constructed-by: library
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +28,9 @@ pub struct Done {
     /// What the path names now, compared with the file that was verified (asked **after** the verification): `None` for a bare HDF5 file. Only `Unchanged` means that the file
     /// at the path is the one that was checked; a file that was replaced (`Superseded`) or deleted (`Removed`) after it was opened was verified, but it is not the one a capture would delete.
     pub file: Option<FileState>,
+    /// The content's part, for a build whose version checks it (an archive of container version 2): every member's bytes, every leaf of the content digest recomputed from the
+    /// decoded values, the root. `None` where there is nothing of the kind to check.
+    pub content: Option<ContentCheck>,
 }
 
 impl Done {
@@ -35,5 +40,6 @@ impl Done {
         self.outcome == Outcome::Complete
             && self.archive.as_ref().is_some_and(DoneReport::is_done)
             && self.file == Some(FileState::Unchanged)
+            && self.content.as_ref().is_none_or(ContentCheck::is_ok)
     }
 }

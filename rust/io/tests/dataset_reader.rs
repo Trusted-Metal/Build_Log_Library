@@ -280,8 +280,8 @@ fn variable_length_strings_equal_the_oracle() {
 
 #[test]
 fn a_dataset_that_is_not_what_a_reader_reads_is_named_not_guessed() {
-    let file =
-        File::open(miniature_path(build_log_testkit::miniature::V18)).expect("the V18 miniature");
+    let file = File::open(miniature_path(build_log_testkit::miniature::V18_FIRST_FORM))
+        .expect("the V18 miniature");
     // a dataset of numbers is neither a compound nor strings
     let (_, numbers) = datasets(&file)
         .into_iter()

@@ -11,9 +11,9 @@
 
 //! The committed miniatures are held to `testdata/SHA256SUMS` (IP-01 task T01.6; IP-00 decisions D00-5, D00-9 and D00-10).
 //!
-//! `testdata_matches_checksums` fails if an `.h5` file in `testdata/` differs from its listed hash, is not listed, or has no sidecar; if a listed file is
+//! `testdata_matches_checksums` fails if an `.h5` file or an `.lbl` archive in `testdata/` differs from its listed hash, is not listed, or has no sidecar; if a listed file is
 //! missing; or if one file is over 12 MB or the files together are over 75 MB. It runs on every operating system in CI, so it is also the proof that a checkout
-//! with `core.autocrlf=true` did not change a byte (`*.h5` is marked binary in `.gitattributes`). A miniature is committed and never rebuilt: changing one needs
+//! with `core.autocrlf=true` did not change a byte (`*.h5` and `*.lbl` are marked binary in `.gitattributes`). A miniature is committed and never rebuilt: changing one needs
 //! the owner's approval and a new line in `SHA256SUMS`.
 //!
 //! The checking is in `verify`, a function over a folder, so the tests below can run it on folders made to be wrong.
@@ -94,9 +94,13 @@ fn verify(dir: &Path, file_limit: u64, total_limit: u64) -> Vec<String> {
     let mut total = 0_u64;
     for entry in fs::read_dir(dir).expect("a readable folder").flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.ends_with(".h5") {
+        // a miniature is an HDF5 file or an `.lbl` archive
+        let Some(stem) = name
+            .strip_suffix(".h5")
+            .or_else(|| name.strip_suffix(".lbl"))
+        else {
             continue;
-        }
+        };
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         total += size;
         if size > file_limit {
@@ -104,14 +108,8 @@ fn verify(dir: &Path, file_limit: u64, total_limit: u64) -> Vec<String> {
                 "{name} is {size} bytes, over the {file_limit} limit for one file"
             ));
         }
-        if !dir
-            .join(format!("{}.sidecar.json", name.trim_end_matches(".h5")))
-            .is_file()
-        {
-            problems.push(format!(
-                "{name} has no sidecar ({}.sidecar.json)",
-                name.trim_end_matches(".h5")
-            ));
+        if !dir.join(format!("{stem}.sidecar.json")).is_file() {
+            problems.push(format!("{name} has no sidecar ({stem}.sidecar.json)"));
         }
         match listed.get(&name) {
             None => problems.push(format!("{name} is not listed in {SUMS}")),

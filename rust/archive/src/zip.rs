@@ -27,9 +27,6 @@ pub(crate) const SIG_EOCD64: u32 = 0x0606_4B50;
 pub(crate) const SIG_EOCD64_LOCATOR: u32 = 0x0706_4B50;
 /// The id of the ZIP64 extra field.
 pub(crate) const EXTRA_ZIP64: u16 = 0x0001;
-/// The id that Android's `zipalign` uses for the padding that puts a member's data at a multiple of an alignment: `u16 alignment`, then zero bytes.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const EXTRA_ALIGN: u16 = 0xD935;
 pub(crate) const FLAG_ENCRYPTED: u16 = 0x0001;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const FLAG_UTF8: u16 = 0x0800;
@@ -66,15 +63,15 @@ pub(crate) fn io_error(what: &str, e: &io::Error) -> Error {
     .with_source(io::Error::new(e.kind(), e.to_string()))
 }
 
-fn u16_at(b: &[u8], at: usize) -> u16 {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
 }
 
-fn u32_at(b: &[u8], at: usize) -> u32 {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-fn u64_at(b: &[u8], at: usize) -> u64 {
+pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
     let mut a = [0u8; 8];
     a.copy_from_slice(&b[at..at + 8]);
     u64::from_le_bytes(a)
@@ -87,7 +84,7 @@ struct EndRecords {
     entries: u64,
 }
 
-/// Reads the end records. `None` when the file has none: it is not an archive, or it is one that was never sealed.
+/// Reads the end records. `None` when the file has none: it is not an archive, or it is one that is not finished.
 fn read_end_records<R: ReadAt + ?Sized>(reader: &R) -> Result<Option<EndRecords>, Error> {
     let len = reader
         .len()
@@ -376,8 +373,6 @@ pub(crate) struct HeaderSpec<'a> {
     pub crc32: u32,
     /// Write the ZIP64 fields even for a member that does not need them.
     pub force_zip64: bool,
-    /// The member's data starts at a multiple of this (1: anywhere).
-    pub align: u64,
     pub dos_time: u16,
     pub dos_date: u16,
 }
@@ -389,7 +384,7 @@ impl HeaderSpec<'_> {
     }
 }
 
-/// The local header of a member, with the padding that puts its data at a multiple of `align`, and where the data then starts. The CRC is at byte 14 of the header, for a writer that learns it while it copies.
+/// The local header of a member, and where its data then starts: right after it. The CRC is at byte 14 of the header, for a writer that learns it while it copies.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn local_header(spec: &HeaderSpec<'_>) -> (Vec<u8>, u64) {
     let name = spec.name.as_bytes();
@@ -400,15 +395,6 @@ pub(crate) fn local_header(spec: &HeaderSpec<'_>) -> (Vec<u8>, u64) {
         extra.extend_from_slice(&16u16.to_le_bytes());
         extra.extend_from_slice(&spec.size.to_le_bytes());
         extra.extend_from_slice(&spec.size.to_le_bytes());
-    }
-    if spec.align > 1 {
-        // 4 bytes of extra-field header and 2 of alignment value, then zeros up to the multiple
-        let base = spec.offset + 30 + name.len() as u64 + extra.len() as u64 + 6;
-        let pad = (spec.align - base % spec.align) % spec.align;
-        extra.extend_from_slice(&EXTRA_ALIGN.to_le_bytes());
-        extra.extend_from_slice(&((2 + pad) as u16).to_le_bytes());
-        extra.extend_from_slice(&(spec.align.min(U16_MAX) as u16).to_le_bytes());
-        extra.resize(extra.len() + pad as usize, 0);
     }
     let mut header = Vec::with_capacity(30 + name.len() + extra.len());
     header.extend_from_slice(&SIG_LOCAL.to_le_bytes());

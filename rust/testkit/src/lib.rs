@@ -52,8 +52,11 @@ pub mod miniature {
     pub const V17_TRIGGERED_2026_10_19: &str = "v17_triggered_2026_10_19.h5";
     /// V17 of 2026-08-18 as tauri writes it, the fullest one: three layers with the camera images (`Pre_Exposure/raw`, `Post_Exposure/raw`) and the OPC UA events inside each layer.
     pub const V17_2026_08_18_IMAGES: &str = "v17_2026_08_18_images.h5";
-    /// V18, which is provisional: its owner is still finalizing it.
-    pub const V18: &str = "v18.h5";
+    /// V18 (provisional, decision F15): an `.lbl` archive of per-layer members, the library's `v18_sample` with `--layers 3 --exposure-ms 50`: two lasers, eleven sensors,
+    /// images streamed in during the build, logs appended after the end.
+    pub const V18: &str = "v18_members.lbl";
+    /// V18's first form, one HDF5 file (replaced before release; the library does not open it): kept as an HDF5 file for the primitives' tests.
+    pub const V18_FIRST_FORM: &str = "v18.h5";
     /// Layers 1964 to 1967 and 2006 to 2008 of the V17 original: a 39.9-hour pause and a laser that did not fire.
     pub const V17_SPECIAL_LAYERS: &str = "special_layers_v17.h5";
 }

@@ -1,0 +1,442 @@
+{
+  "version": 0,
+  "notes": [
+    "meta: build_id, channels and attributes as in the Hello message.",
+    "samples: the column bytes of each block, in the order they arrived; a leaf hashes their concatenation, except for a laser in stored_samples.",
+    "stored_samples: layer -> laser -> N. Only the first N samples of that laser in that layer are kept, so the leaf of each of its channels hashes the first N * width bytes of the concatenated blocks, not everything that was sent. A laser that is absent keeps everything.",
+    "opcua: the records, in any order (the leaf of a layer does not depend on it); the stored JSON form is used here. A record belongs to the layer it names, and a layer has a leaf opcua/<layer> only if it has records. node_id is the flat sensor name.",
+    "The digest of an OPC UA record covers node_id, the canonical text of its value, source_ts_ns and layer, and nothing else (not quality, server_ts_ns or the value type): str node_id | str text | i64 source_ts_ns | u32 layer.",
+    "canonical_text: null is empty, bool is True or False, i64 is decimal, f64 is NaN, inf, -inf, -0, or the shortest round-trip decimal digits as a plain decimal with no exponent (Rust format!(\"{}\")), str is unchanged, bytes is lowercase hex.",
+    "expected: SHA-256 leaves in hex keyed by leaf key, the layer digests keyed by layer, and the root."
+  ],
+  "meta": {
+    "build_id": "vector-build",
+    "channels": [
+      {
+        "laser": 1,
+        "key": "position/commanded/x",
+        "dtype": "I32",
+        "captured_bits": 16
+      },
+      {
+        "laser": 1,
+        "key": "state",
+        "dtype": "U8",
+        "captured_bits": 1
+      },
+      {
+        "laser": 2,
+        "key": "power",
+        "dtype": "F32",
+        "captured_bits": 0
+      }
+    ],
+    "attributes": {
+      "operator": "vector",
+      "alloy": "IN718"
+    }
+  },
+  "samples": [
+    {
+      "layer": 1,
+      "laser": 1,
+      "channel": "position/commanded/x",
+      "blocks_hex": [
+        "0100000002000000",
+        "ffffffff00000080"
+      ]
+    },
+    {
+      "layer": 1,
+      "laser": 1,
+      "channel": "state",
+      "blocks_hex": [
+        "00010100"
+      ]
+    },
+    {
+      "layer": 2,
+      "laser": 2,
+      "channel": "power",
+      "blocks_hex": [
+        "0000803f",
+        "000000c0"
+      ]
+    },
+    {
+      "layer": 3,
+      "laser": 1,
+      "channel": "position/commanded/x",
+      "blocks_hex": [
+        "0a0000000b000000",
+        "0c0000000d000000",
+        "0e0000000f000000"
+      ]
+    },
+    {
+      "layer": 3,
+      "laser": 1,
+      "channel": "state",
+      "blocks_hex": [
+        "0102",
+        "0304",
+        "0506"
+      ]
+    },
+    {
+      "layer": 4,
+      "laser": 2,
+      "channel": "power",
+      "blocks_hex": [
+        "0000803f00000040",
+        "0000403f000080bf"
+      ]
+    },
+    {
+      "layer": 5,
+      "laser": 2,
+      "channel": "power",
+      "blocks_hex": [
+        "0000803f00000040"
+      ]
+    }
+  ],
+  "stored_samples": {
+    "3": {
+      "1": "5"
+    },
+    "4": {
+      "2": "2"
+    },
+    "5": {
+      "2": "0"
+    }
+  },
+  "opcua": [
+    {
+      "node_id": "Pre",
+      "t": "f64",
+      "v": "000000000000f8bf",
+      "quality": 0,
+      "source_ts_ns": "500",
+      "server_ts_ns": "600",
+      "layer": 0
+    },
+    {
+      "node_id": "Gas.O2",
+      "t": "f64",
+      "v": "0000000000803440",
+      "quality": 0,
+      "source_ts_ns": "1000",
+      "server_ts_ns": "1500",
+      "layer": 1
+    },
+    {
+      "node_id": "Door",
+      "t": "bool",
+      "v": true,
+      "quality": 0,
+      "source_ts_ns": "2000",
+      "server_ts_ns": "2500",
+      "layer": 1
+    },
+    {
+      "node_id": "Count",
+      "t": "i64",
+      "v": "-9223372036854775808",
+      "quality": 1,
+      "source_ts_ns": "3000",
+      "server_ts_ns": "3500",
+      "layer": 2
+    },
+    {
+      "node_id": "Text",
+      "t": "str",
+      "v": "héllo ✓",
+      "quality": 0,
+      "source_ts_ns": "4000",
+      "server_ts_ns": "4500",
+      "layer": 2
+    },
+    {
+      "node_id": "Blob",
+      "t": "bytes",
+      "v": "AP8B",
+      "quality": 0,
+      "source_ts_ns": "5000",
+      "server_ts_ns": "5500",
+      "layer": 2
+    },
+    {
+      "node_id": "Empty",
+      "t": "null",
+      "v": null,
+      "quality": 2,
+      "source_ts_ns": "6000",
+      "server_ts_ns": "6500",
+      "layer": 2
+    }
+  ],
+  "canonical_text": [
+    {
+      "t": "null",
+      "v": null,
+      "text": ""
+    },
+    {
+      "t": "bool",
+      "v": true,
+      "text": "True"
+    },
+    {
+      "t": "bool",
+      "v": false,
+      "text": "False"
+    },
+    {
+      "t": "i64",
+      "v": "0",
+      "text": "0"
+    },
+    {
+      "t": "i64",
+      "v": "5",
+      "text": "5"
+    },
+    {
+      "t": "i64",
+      "v": "-5",
+      "text": "-5"
+    },
+    {
+      "t": "i64",
+      "v": "-9223372036854775808",
+      "text": "-9223372036854775808"
+    },
+    {
+      "t": "i64",
+      "v": "9223372036854775807",
+      "text": "9223372036854775807"
+    },
+    {
+      "t": "f64",
+      "v": "0000000000000000",
+      "text": "0"
+    },
+    {
+      "t": "f64",
+      "v": "0000000000000080",
+      "text": "-0"
+    },
+    {
+      "t": "f64",
+      "v": "000000000000f87f",
+      "text": "NaN"
+    },
+    {
+      "t": "f64",
+      "v": "000000000000f07f",
+      "text": "inf"
+    },
+    {
+      "t": "f64",
+      "v": "000000000000f0ff",
+      "text": "-inf"
+    },
+    {
+      "t": "f64",
+      "v": "000000000000f03f",
+      "text": "1"
+    },
+    {
+      "t": "f64",
+      "v": "0000000000005940",
+      "text": "100"
+    },
+    {
+      "t": "f64",
+      "v": "9a9999999999b93f",
+      "text": "0.1"
+    },
+    {
+      "t": "f64",
+      "v": "000000000000f8bf",
+      "text": "-1.5"
+    },
+    {
+      "t": "f64",
+      "v": "0000000000803440",
+      "text": "20.5"
+    },
+    {
+      "t": "f64",
+      "v": "343333333333d33f",
+      "text": "0.30000000000000004"
+    },
+    {
+      "t": "f64",
+      "v": "00008054346f9d41",
+      "text": "123456789.125"
+    },
+    {
+      "t": "f64",
+      "v": "50efe2d6e41a4b44",
+      "text": "1000000000000000000000"
+    },
+    {
+      "t": "f64",
+      "v": "48afbc9af2d77a3e",
+      "text": "0.0000001"
+    },
+    {
+      "t": "f64",
+      "v": "0100000000000000",
+      "text": "0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005"
+    },
+    {
+      "t": "f64",
+      "v": "0000000000004043",
+      "text": "9007199254740992"
+    },
+    {
+      "t": "f64",
+      "v": "ffffffffffffef7f",
+      "text": "179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "t": "str",
+      "v": "",
+      "text": ""
+    },
+    {
+      "t": "str",
+      "v": "5",
+      "text": "5"
+    },
+    {
+      "t": "str",
+      "v": "héllo ✓",
+      "text": "héllo ✓"
+    },
+    {
+      "t": "bytes",
+      "v": "",
+      "text": ""
+    },
+    {
+      "t": "bytes",
+      "v": "AP8B",
+      "text": "00ff01"
+    }
+  ],
+  "opcua_same_leaf": [
+    {
+      "records": [
+        {
+          "node_id": "Chamber.O2",
+          "t": "f64",
+          "v": "0000000000803440",
+          "quality": 0,
+          "source_ts_ns": "7000",
+          "server_ts_ns": "7500",
+          "layer": 3
+        },
+        {
+          "node_id": "Chamber.O2",
+          "t": "f64",
+          "v": "0000000000803440",
+          "quality": 192,
+          "source_ts_ns": "7000",
+          "server_ts_ns": "9999",
+          "layer": 3
+        }
+      ],
+      "leaf": "bca50c123275860844f65e37916370fb65e223d609fdb86b8f011ff39f9c9a73"
+    },
+    {
+      "records": [
+        {
+          "node_id": "Chamber.O2",
+          "t": "i64",
+          "v": "5",
+          "quality": 0,
+          "source_ts_ns": "7000",
+          "server_ts_ns": "7500",
+          "layer": 3
+        },
+        {
+          "node_id": "Chamber.O2",
+          "t": "str",
+          "v": "5",
+          "quality": 1,
+          "source_ts_ns": "7000",
+          "server_ts_ns": "8000",
+          "layer": 3
+        }
+      ],
+      "leaf": "e4bd618bc45d36c3ec9e1a45dde9f26660b6de8a73de72f2f2f5d59cba1cc2f6"
+    },
+    {
+      "records": [
+        {
+          "node_id": "Chamber.O2",
+          "t": "bool",
+          "v": true,
+          "quality": 0,
+          "source_ts_ns": "7000",
+          "server_ts_ns": "7500",
+          "layer": 3
+        },
+        {
+          "node_id": "Chamber.O2",
+          "t": "str",
+          "v": "True",
+          "quality": 0,
+          "source_ts_ns": "7000",
+          "server_ts_ns": "7501",
+          "layer": 3
+        }
+      ],
+      "leaf": "d01b767149f75f3225a82003d751e8c2374a3ac98f135e2990d1c7d2ffb03a63"
+    }
+  ],
+  "expected": {
+    "opcua_encoded_hex": [
+      "03000000507265040000002d312e35f40100000000000000000000",
+      "060000004761732e4f320400000032302e35e80300000000000001000000",
+      "04000000446f6f720400000054727565d00700000000000001000000",
+      "05000000436f756e74140000002d39323233333732303336383534373735383038b80b00000000000002000000",
+      "04000000546578740a00000068c3a96c6c6f20e29c93a00f00000000000002000000",
+      "04000000426c6f6206000000303066663031881300000000000002000000",
+      "05000000456d70747900000000701700000000000002000000"
+    ],
+    "leaves": {
+      "meta": "33dfe5cad36ea21ae27631c50d822b3bac4a8246152789c3bc1574f4a267c719",
+      "opcua/0": "176d460019a34ea819bf9f7a2bf1d56ec8f96ff5cff3dab9480f516d11aeb628",
+      "opcua/1": "12bc2c556cd26dfe73e4df02c168038da599b63bfc8a713f8d00fd70023843fb",
+      "opcua/2": "e0ec319b00791d9b3aeaa7fe9db53764af7a385b0922270c7262b80898dc675c",
+      "samples/1/1/position/commanded/x": "e33176a780358da9b08c3e45295ef712269a14031225324a4c28fd9f2f6ee731",
+      "samples/1/1/state": "d5e2d2ac07b741be58f6b9e50ede5fdcf16f3e8053ecef9350e7744b0d8bd90c",
+      "samples/2/2/power": "ee4ac73c2bd27756ab82780f27c73a7bc4d3f0bb6acb37e008bc27eccd7e588b",
+      "samples/3/1/position/commanded/x": "440ecef6b28c1863e61fda9fa2d871d74911b6f0b291099dca26be322144a2ed",
+      "samples/3/1/state": "74f81fe167d99b4cb41d6d0ccda82278caee9f3e2f25d5e5a3936ff3dcec60d0",
+      "samples/4/2/power": "b9c80b5adeca450753a16950c3cc655d271f7bef7a485bc83f112b72fef21d37",
+      "samples/5/2/power": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "untrimmed_leaves": {
+      "samples/3/1/position/commanded/x": "ea822c38ff3c03d4a5dabdb79891bf7ffb036a1bb654d5ace124000579b392cf",
+      "samples/3/1/state": "7192385c3c0605de55bb9476ce1d90748190ecb32a8eed7f5207b30cf6a1fe89",
+      "samples/4/2/power": "f4cfee6211da2c64855d1a6f60b0e74a5a51acc4861eefffe438b4ca22e0f555",
+      "samples/5/2/power": "b9c80b5adeca450753a16950c3cc655d271f7bef7a485bc83f112b72fef21d37"
+    },
+    "layer_digests": {
+      "0": "aedb787f57486c16b5148c0e57c287f7110682d62d0cdee456c9bf3317b918e8",
+      "1": "723647ac3156bd5d6889baa1f9bee9e8b01aae745fa1eed9729cbf4a5d9a2ad2",
+      "2": "8a0880f473316356c6fd34a416c0f148a877f8e912fc39aecda4de24cb62ce1e",
+      "3": "0851e60720c8a628b6420e5b98ea89842eaa31aa054f474bee7d8efca3ab4313",
+      "4": "2865bb8de3b98d579498babef29cf64fc45309b4d96fb3edbab9cab9bbd1c2fd",
+      "5": "3320af17efa6b36b5d01944528c26e28e4d38c0ea91063fe4b4dbc8fb4adb26c"
+    },
+    "root": "9a2333e4f37186529adc2970d199497ced5e8dc3f30e66eb735d888227ab3cfb"
+  }
+}
