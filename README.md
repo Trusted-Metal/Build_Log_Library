@@ -2,7 +2,7 @@
 
 A versioned library for the per-build records of laser powder bed fusion (LPBF) builds, stored as HDF5. It reads every version of the Build Log file format and writes the current ones, through one common data model. Rust first.
 
-**Status: early.** The repository scaffold is in place: the workspace and its layers, the guards that keep them apart, the test data, the CI and the commit conventions. The file adapters, the writers and the processing are not written yet.
+**Status: early.** The repository scaffold is in place: the workspace and its layers, the guards that keep them apart, the test data, the CI and the commit conventions. The file adapters and writers are still being built; Processing includes CPU kernel smoothing and the existing position-processing operations.
 
 ## Layout
 
@@ -11,7 +11,7 @@ A versioned library for the per-build records of laser powder bed fusion (LPBF) 
 | [`rust/model`](rust/model) | `build-log-model`: the Model, plain data types with no HDF5. Builds for wasm32. |
 | [`rust/archive`](rust/archive) | `build-log-archive`: the `.lbl` archive of V18 on (a stored ZIP64 file that grows a member at a time while the build runs, readable by any ZIP tool). Writing it as it grows, following it, reading, appending after the end, the done check; no HDF5. See [`docs/archive.md`](docs/archive.md). |
 | [`rust/io`](rust/io) | `build-log-io`: the IO layer, HDF5 files to and from the Model. So far the HDF5 binding and a check of which libhdf5 is linked; the file adapters are not written. |
-| [`rust/processing`](rust/processing) | `build-log-processing`: derived computation over Model data. A skeleton. |
+| [`rust/processing`](rust/processing) | `build-log-processing`: derived computation over Model data, including CPU signal smoothing and position processing. Smoothing consumes and returns the CDM's selected numeric columns, preserving native sample indices; it does not add another position request/result model. |
 | [`rust/build-log`](rust/build-log) | `build-log`: the public entry point; the one crate consumers depend on. Features choose the layers. Its tests are the architecture guards. |
 | [`rust/testkit`](rust/testkit) | `build-log-testkit`: where tests find their data. Dev-only. |
 | [`schema/`](schema) | The language-neutral specification (not written yet); outside every language folder. |
