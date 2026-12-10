@@ -211,16 +211,18 @@ Input: Vision's audit of 2026-12-09, the V17 miniatures and the V18 fixture. Rul
 |---|---|
 | `Machine_Serial` | **Carry** (cheap to copy; stored in the LBL as well as the MCF). |
 | `Build_Plate_X/Y_Dimension`, `Corner_Radius`, `Thickness` | **Not migrated** to V18 (MCF only). The reader returns null. |
-| `Scanner_Offset_Z` | Vision uses it: the Z conversion is `mm = code x field_size_z / (2^bits - 1) - offset_z`. **Carry**, unless a replacement is named. |
-| `Sample_Period` | **Carry, for lasers.** A V18 sample has no timestamp; its time is `Start_Laser_Time + index x Sample_Period` (`v18.md` 5.3). |
+| `Scanner_Offset_Z` | Vision uses it: the Z conversion is `mm = code x field_size_z / (2^bits - 1) - offset_z`. Owner: `Nominal_Working_Distance` is this value under a better name (an "offset" is a poor word for a working distance). **Open:** the fixture holds 670 mm while every V17 file holds -1.0 mm (X and Y offsets and the rotation match exactly), so they are not the same number as recorded; see below. |
+| `Sample_Period` | **Carry, one value per build** (owner: the lasers never differ). This is the build-level addition already in `v18.md`. A V18 sample has no timestamp; its time is `Start_Laser_Time + index x Sample_Period` (5.3). |
 | `Actual/Commanded_Position_Timing_Offset` | **Carry.** |
 | `Communication_Protocol` | **Carry** (see the sign rule below). |
 | `Power_Min/Max(_Actual)` | **Carry.** |
-| `Beam_Waist_Major/Minor`, `Beam_Waist_Offset_Z`, `M2_Major/Minor`, `Major_Axis_Angle` | Owner's instinct: **carry**. Under discussion (spot-size use below). |
-| `Thermal_Lensing_*` | Under discussion. |
+| `Beam_Waist_Major/Minor`, `Beam_Waist_Offset_Z`, `M2_Major/Minor`, `Major_Axis_Angle` | **Carry** as recorded (may change later). |
+| `Thermal_Lensing_*` | **Carry** (focal-plane shift, threshold and test result, with units). |
 | `X_Min/Max`, `Y_Min/Max`, `Grid_Points_X/Y` | **Gone.** They belong to an older sub-group layout; none of the V16/V17 miniatures carries them, and the current 257 x 257 x 2 dataset needs none. |
 | `Actual/Commanded_Layer_Thickness` | Owner: layer thickness cannot be had from recorded data. Not carried. `Start/End_Layer_Time`: to decide. |
-| `Scanner_Field_Size_X/Y/Z` | Under discussion. |
+| `Scanner_Field_Size_X/Y/Z` | **Carry** (Z always needs it; X and Y for a laser without a correction grid). |
+
+**Working distance against the Z offset.** V17 files (all five miniatures with a Z offset) hold `Scanner_Offset_Z = -1.0` mm with `Scanner_Field_Size_Z = 76.5` mm. The V18 fixture holds `Nominal_Working_Distance = 670` mm, described in `v18.md` as "scan head to build plane". In Vision's formula an offset of 670 would put every Z about 671 mm away, so either V18 defines Z differently (for example measured from the scan head) or the two are different quantities. Needed from the owner: which one, and how a V17 value converts.
 
 **How Vision uses them (read from `clearbox_vision` main).**
 * *Timing-offset sign* (`process_layer.rs` 94 to 124): the offsets are stored as the scanner card writes them. An SL2-100 card stores the offset **opposite** to the shifter's convention, an XY2-100 card stores it in that convention already (found empirically), so Vision negates the offsets unless the protocol contains `XY2`. The sign is that of the **time shift**, not of any position value.
