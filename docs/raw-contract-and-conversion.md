@@ -219,7 +219,7 @@ Input: Vision's audit of 2026-12-09, the V17 miniatures and the V18 fixture. Rul
 | `Beam_Waist_Major/Minor`, `Beam_Waist_Offset_Z`, `M2_Major/Minor`, `Major_Axis_Angle` | **Carry** as recorded (may change later). |
 | `Thermal_Lensing_*` | **Carry** (focal-plane shift, threshold and test result, with units). |
 | `X_Min/Max`, `Y_Min/Max`, `Grid_Points_X/Y` | **Gone.** They belong to an older sub-group layout; none of the V16/V17 miniatures carries them, and the current 257 x 257 x 2 dataset needs none. |
-| `Actual/Commanded_Layer_Thickness` | Owner: layer thickness cannot be had from recorded data. Not carried. `Start/End_Layer_Time`: to decide. |
+| `Actual/Commanded_Layer_Thickness`, `Start/End_Layer_Time` | **Not carried as layer attributes** (settled by the owner). Layer thickness cannot be had from recorded data. The laser's `Start/End_Laser_Time` are kept, and the V18 layer record holds `ended_utc` (the writer's clock). Consequence for the reader: Vision's layer duration and recoating time have no layer start to use, so the reader derives what it can from the laser windows and `ended_utc` and returns the rest as null. |
 | `Scanner_Field_Size_X/Y/Z` | **Carry** (Z always needs it; X and Y for a laser without a correction grid). |
 
 **How Vision uses them (read from `clearbox_vision` main).**
