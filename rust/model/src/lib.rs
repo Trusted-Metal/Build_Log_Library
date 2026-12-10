@@ -42,6 +42,7 @@ mod overview;
 mod params;
 mod provenance;
 mod quality;
+mod raw;
 mod selection;
 mod time;
 mod units;
@@ -83,6 +84,7 @@ pub use params::{
 };
 pub use provenance::{JoinStatus, NotReadCause, Origin, Origins, Provenance};
 pub use quality::{Outcome, QualityRecord};
+pub use raw::{read_raw_laser, RawAxis, RawLaser, RawStream, Smoothing};
 pub use selection::{
     select_rows, LaserRows, NativeIndex, ReadSelection, SelectedColumn, StateRows,
 };

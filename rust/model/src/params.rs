@@ -37,6 +37,7 @@
 //! The policy guards in `tests/policy_guards.rs` scan this file from now on: every enum is `#[non_exhaustive]` or says `// closed: <reason>`, every public struct says
 //! `// constructed-by: producer|library|caller-options` and follows that rule, and none holds bulk data.
 
+use crate::channel::Axis;
 use crate::error::{Error, ErrorKind, Violation};
 use crate::extra::Extra;
 use crate::grids::CorrectionGrid;
@@ -249,6 +250,8 @@ pub struct LaserParameters {
     pub galvo_x: GalvoParameters,
     pub galvo_y: GalvoParameters,
     pub galvo_z: GalvoParameters,
+    /// The focus axis (decision C16 of the raw contract): the same shape as the others. No capture records one yet, so it is empty.
+    pub galvo_focus: GalvoParameters,
     pub scanner_card: ScannerCardParameters,
     pub light_source: LightSourceParameters,
     /// How a value came to be what it is, when that is not simply "the file said so", by the name of the value (`light_source.volts_to_watts`).
@@ -263,6 +266,16 @@ pub struct LaserParameters {
 impl LaserParameters {
     pub fn new() -> Self {
         LaserParameters::default()
+    }
+
+    /// The parameters of one axis's galvo. An axis added to [Axis] is a compile error here until it has a home.
+    pub fn galvo(&self, axis: Axis) -> &GalvoParameters {
+        match axis {
+            Axis::X => &self.galvo_x,
+            Axis::Y => &self.galvo_y,
+            Axis::Z => &self.galvo_z,
+            Axis::Focus => &self.galvo_focus,
+        }
     }
 
     /// Every value that is set, by name, in name order. A value that is absent is not listed, and the equation is not here (see
@@ -353,6 +366,7 @@ impl LaserParameters {
             ("galvo_x", &self.galvo_x),
             ("galvo_y", &self.galvo_y),
             ("galvo_z", &self.galvo_z),
+            ("galvo_focus", &self.galvo_focus),
         ] {
             let name = |what: &str| format!("{prefix}.{what}");
             add(&name("actual_bit_resolution"), w(&g.actual_bit_resolution));
@@ -497,6 +511,7 @@ impl LaserParameters {
                     "galvo_x" => &mut self.galvo_x,
                     "galvo_y" => &mut self.galvo_y,
                     "galvo_z" => &mut self.galvo_z,
+                    "galvo_focus" => &mut self.galvo_focus,
                     _ => return Err(refuse(format!("`{other}` is not a parameter"))),
                 };
                 match field {

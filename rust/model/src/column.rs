@@ -50,6 +50,7 @@ use crate::identity::{ChannelKey, LaserKey, LayerId};
 use crate::image_regions::{ImageData, ImageRegion, ImageRequest};
 use crate::meta::BuildMeta;
 use crate::overview::{BuildOverview, LayerDetail};
+use crate::raw::{read_raw_laser, RawLaser};
 use crate::selection::{
     laser_rows, read_rows, read_selected, LaserRows, NativeIndex, ReadSelection, SelectedColumn,
 };
@@ -738,6 +739,18 @@ pub trait BuildSource: ColumnSource {
                 .with_laser(laser.clone())
                 .with_operation("discover"))),
         }
+    }
+
+    /// What the version holds of one laser in one layer, **as captured**, in the one shape of every version (the raw contract, module `raw`): the scanner's axes with their actual and
+    /// commanded streams (positions widened to `i32`, each with the width it was captured in), the power in volts and the state. Streams are found by kind, not by the name a version spells.
+    /// Provided over [`ColumnSource::read`] and the channel descriptors, so every source has it and no adapter has its own. Errors: see [`read_raw_laser`].
+    fn read_raw_laser(
+        &self,
+        layer: LayerId,
+        laser: &LaserKey,
+        context: &ReadContext,
+    ) -> Result<RawLaser, Error> {
+        read_raw_laser(self, layer, laser, context)
     }
 
     /// Reads the column a request names, **keeping only the samples a selection keeps** (IP-27 phase 27C): every `stride`-th sample of the native grid, then the strided

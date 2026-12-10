@@ -31,7 +31,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// The modules of the Common Data Model (IP-02 Appendix A). Each is a file in `src/`, and each is scanned.
-const CDM_MODULES: [&str; 23] = [
+const CDM_MODULES: [&str; 24] = [
     "availability",
     "capabilities",
     "channel",
@@ -51,6 +51,7 @@ const CDM_MODULES: [&str; 23] = [
     "params",
     "provenance",
     "quality",
+    "raw",
     "selection",
     "time",
     "units",
