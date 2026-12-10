@@ -21,8 +21,10 @@
 //! Every name comes from [`super::super::layout`].
 
 use build_log_model::{
-    Axis, CapturedEncoding, CapturedWidth, Error, ErrorKind, GalvoProtocol, LaserParameters,
-    Origin, ParameterValue, Quantity, BIT_RESOLUTION_GLOBAL, RAYLEIGH_LENGTH_ONE_VALUE,
+    AttrValue, Axis, CapturedEncoding, CapturedWidth, CorrectionGrid, Dims, Equation, EquationKind,
+    Error, ErrorKind, ExtraAttribute, GalvoProtocol, GridRole, LaserParameters, NumericType,
+    Origin, ParameterValue, Quantity, StoredAs, TextCharset, BIT_RESOLUTION_GLOBAL,
+    RAYLEIGH_LENGTH_ONE_VALUE,
 };
 
 use super::super::layout::{self, JsonAttr, LaserJson};
@@ -369,5 +371,70 @@ pub(crate) fn parameters_of(laser: &LaserJson, period: Option<Quantity>) -> Lase
             }
         }
     }
+    parameters.light_source.volts_to_watts = laser
+        .corrections
+        .as_ref()
+        .and_then(|c| c.power.as_ref())
+        .and_then(equation_of);
+    if let Some(corrections) = &laser.corrections {
+        keep_correction_file(corrections, &mut parameters);
+        if let Some(inverse) = &corrections.inverse {
+            let extents: Vec<u64> = inverse.shape.iter().map(|n| *n as u64).collect();
+            if let Ok(extents) = Dims::new(&extents) {
+                parameters.grids.push(CorrectionGrid::new(
+                    layout::GRID_INVERSE,
+                    Some(GridRole::Inverse),
+                    NumericType::F64,
+                    extents,
+                ));
+            }
+        }
+    }
     parameters
+}
+
+/// How a power in volts becomes watts: the algorithm the calibration names, with its constants by name. An algorithm the Model has no name for is kept as written, with no
+/// constants (their names mean nothing to this library), as V17's is.
+fn equation_of(power: &layout::PowerCalibrationJson) -> Option<Equation> {
+    let kind = match power.attributes.get(layout::ALGORITHM_TYPE)? {
+        JsonAttr::Text(text) => match text.as_str() {
+            layout::ALGORITHM_LINEAR => EquationKind::Linear,
+            layout::ALGORITHM_POLYNOMIAL => EquationKind::Polynomial,
+            other => EquationKind::Other(other.to_string()),
+        },
+        _ => return None,
+    };
+    let named = !matches!(kind, EquationKind::Other(_));
+    let mut equation = Equation::new(kind);
+    if named {
+        for (name, value) in &power.constants {
+            equation = equation.with_constant(name.clone(), *value);
+        }
+    }
+    Some(equation)
+}
+
+/// The correction file is bytes, kept as an attachment of the archive; what the parameters keep of it is where it is and what its document says. Every value is kept as text.
+fn keep_correction_file(corrections: &layout::CorrectionsJson, parameters: &mut LaserParameters) {
+    let file = &corrections.correction_file;
+    let text = |value: String| {
+        ExtraAttribute::new(
+            AttrValue::Text(vec![value]),
+            StoredAs::variable_text(Some(TextCharset::Utf8)),
+        )
+    };
+    let _ = parameters.extra.set_attribute(
+        layout::CORRECTION_FILE_MEMBER_KEY,
+        text(file.member.clone()),
+    );
+    for (key, value) in &file.attributes {
+        let shown = match value {
+            JsonAttr::Int(v) => v.to_string(),
+            JsonAttr::Float(v) => v.to_string(),
+            JsonAttr::Text(v) => v.clone(),
+        };
+        let _ = parameters
+            .extra
+            .set_attribute(layout::correction_file_attribute(key), text(shown));
+    }
 }

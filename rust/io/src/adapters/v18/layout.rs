@@ -320,6 +320,80 @@ pub fn encoding_from_name(name: &str) -> CapturedEncoding {
     }
 }
 
+// ---------------------------------------------------------------- the camera frames, the grid and the power equation
+
+/// The folder of the camera frames: `images/<camera>/layer_<NNNNN>/<phase>.png`, appended as they arrive (8-bit or 16-bit grayscale PNG).
+pub const IMAGES_FOLDER: &str = "images/";
+const IMAGE_LAYER_FOLDER: &str = "layer_";
+const IMAGE_EXTENSION: &str = ".png";
+/// The two phases of a layer's frames, as the member names spell them.
+const IMAGE_PRE: &str = "pre";
+const IMAGE_POST: &str = "post";
+/// The same two phases as the Model's image channels name them (V17's names, so a consumer finds the phase the same way in either version).
+pub const PHASE_PRE_EXPOSURE: &str = "Pre_Exposure";
+pub const PHASE_POST_EXPOSURE: &str = "Post_Exposure";
+
+/// A camera frame's place in the archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageMember {
+    pub camera: String,
+    pub layer: u32,
+    /// The phase as a channel names it: [`PHASE_PRE_EXPOSURE`] or [`PHASE_POST_EXPOSURE`].
+    pub phase: &'static str,
+}
+
+/// The place a member name says it is, or `None` for any other name.
+pub fn parse_image_member(name: &str) -> Option<ImageMember> {
+    let rest = name.strip_prefix(IMAGES_FOLDER)?;
+    let mut parts = rest.split('/');
+    let camera = parts.next().filter(|c| !c.is_empty())?;
+    let layer = parts
+        .next()?
+        .strip_prefix(IMAGE_LAYER_FOLDER)?
+        .parse::<u32>()
+        .ok()?;
+    let file = parts.next()?.strip_suffix(IMAGE_EXTENSION)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let phase = match file {
+        IMAGE_PRE => PHASE_PRE_EXPOSURE,
+        IMAGE_POST => PHASE_POST_EXPOSURE,
+        _ => return None,
+    };
+    Some(ImageMember {
+        camera: camera.to_string(),
+        layer,
+        phase,
+    })
+}
+
+/// The name of the member that holds a frame.
+pub fn image_member(camera: &str, layer: u32, phase: &str) -> Option<String> {
+    let file = match phase {
+        PHASE_PRE_EXPOSURE => IMAGE_PRE,
+        PHASE_POST_EXPOSURE => IMAGE_POST,
+        _ => return None,
+    };
+    Some(format!(
+        "{IMAGES_FOLDER}{camera}/{IMAGE_LAYER_FOLDER}{layer:05}/{file}{IMAGE_EXTENSION}"
+    ))
+}
+
+/// The name a laser's inverse correction grid goes by (the key of its entry in [`CorrectionsJson`]).
+pub const GRID_INVERSE: &str = "Inverse_Correction_Data";
+/// The attribute of a laser's power calibration that names its algorithm, and the two algorithms the Model knows.
+pub const ALGORITHM_TYPE: &str = "Algorithm_Type";
+pub const ALGORITHM_LINEAR: &str = "LINEAR";
+pub const ALGORITHM_POLYNOMIAL: &str = "POLYNOMIAL";
+/// Where a laser's correction file is kept in the parameters' remainder: the member that holds it, and the attributes of its document.
+pub const CORRECTION_FILE_MEMBER_KEY: &str = "Correction_File/Member";
+
+/// The key of one attribute of the correction file's document in the parameters' remainder.
+pub fn correction_file_attribute(name: &str) -> String {
+    format!("Correction_File/{name}")
+}
+
 /// A value of an attribute that a writer is handed and stores as it is: a whole number, a number or text.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]

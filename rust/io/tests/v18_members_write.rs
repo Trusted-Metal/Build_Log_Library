@@ -93,7 +93,10 @@ fn info() -> BuildInfo {
         inverse: (0..12).map(f64::from).collect(),
         inverse_shape: [2, 3, 2],
         power: Some(PowerCalibration {
-            attributes: vec![("Units".into(), Attr::Text("W".into()))],
+            attributes: vec![
+                ("Units".into(), Attr::Text("W".into())),
+                ("Algorithm_Type".into(), Attr::Text("LINEAR".into())),
+            ],
             constants: vec![("a".into(), 1.5), ("b".into(), -0.25)],
         }),
     });
@@ -1144,4 +1147,174 @@ fn what_a_laser_was_written_with_is_what_the_reader_gives_back() {
         Some((16, CapturedEncoding::Unknown))
     );
     assert_eq!(width("Actual_Y"), None);
+}
+
+/// A grayscale PNG of `columns` by `rows` whose pixel at (row, column) is `row * 16 + column`, at 8 or 16 bits.
+fn png_frame(rows: u32, columns: u32, sixteen: bool) -> (Vec<u8>, Vec<u16>) {
+    let values: Vec<u16> = (0..rows)
+        .flat_map(|r| {
+            (0..columns).map(move |c| (r * 16 + c) as u16 * if sixteen { 257 } else { 1 })
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, columns, rows);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(if sixteen {
+        png::BitDepth::Sixteen
+    } else {
+        png::BitDepth::Eight
+    });
+    let mut writer = encoder.write_header().unwrap();
+    let raw: Vec<u8> = if sixteen {
+        values.iter().flat_map(|v| v.to_be_bytes()).collect()
+    } else {
+        values.iter().map(|v| *v as u8).collect()
+    };
+    writer.write_image_data(&raw).unwrap();
+    writer.finish().unwrap();
+    (bytes, values)
+}
+
+#[test]
+fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written() {
+    use build_log_model::{
+        ChannelKey, ChannelKind, ColumnData, EquationKind, GridRequest, ImageFormat, ImageRegion,
+        ImageRequest, LayerId, NumericType, ReadContext,
+    };
+    let dir = TempDir::new("frames");
+    let path = dir.path("build.lbl");
+    let mut w = BuildWriter::create(&path, &info(), &start(), small_options()).unwrap();
+    write_layers(&mut w, 2, 1);
+    let (pre_1, pre_values) = png_frame(5, 6, false);
+    let (post_1, _) = png_frame(5, 6, false);
+    let (post_2, _) = png_frame(5, 6, true);
+    let member = |name: &str, bytes: &[u8]| SealMember {
+        name: name.into(),
+        source: MemberSource::Bytes(bytes.to_vec()),
+    };
+    w.attach(&[
+        member("images/camera_1/layer_00001/pre.png", &pre_1),
+        member("images/camera_1/layer_00001/post.png", &post_1),
+        member("images/camera_1/layer_00002/post.png", &post_2),
+    ])
+    .unwrap();
+    w.finish(
+        true,
+        &Finish {
+            final_archive: false,
+            expected: vec![],
+        },
+    )
+    .unwrap();
+
+    let opened = open(production(), &path).unwrap();
+    let source = opened.source();
+    let build = source.build().unwrap();
+
+    // each camera and phase is a channel of the build, recorded in the layers that have a frame
+    let channel = |phase: &str| {
+        build
+            .sensors
+            .iter()
+            .find(|c| c.key == ChannelKey::new(["camera_1", phase]))
+            .unwrap_or_else(|| panic!("no channel for {phase}"))
+    };
+    let pre = channel("Pre_Exposure");
+    assert_eq!(pre.kind, ChannelKind::Image);
+    assert_eq!(
+        pre.dtype,
+        build_log_model::ChannelDType::Image(ImageFormat::new(5, 6, NumericType::U8))
+    );
+    assert!(pre.presence.get(LayerId(1)).is_some());
+    assert!(pre.presence.get(LayerId(2)).is_none());
+    assert!(channel("Post_Exposure").presence.get(LayerId(2)).is_some());
+
+    // a whole frame, and a region of it, as stored
+    let context = ReadContext::new();
+    let request = ImageRequest::new(LayerId(1), pre.key.clone());
+    let whole = source.read_image(&request, &context).unwrap();
+    let expected: Vec<u8> = pre_values.iter().map(|v| *v as u8).collect();
+    assert_eq!(
+        whole.pixels,
+        ColumnData::U8(build_log_model::Shared::new(expected.clone()))
+    );
+    let region = ImageRegion::new(1..3, 2..5);
+    let cut = source
+        .read_image(&request.clone().with_region(region.clone()), &context)
+        .unwrap();
+    let wanted: Vec<u8> = (1..3usize)
+        .flat_map(|r| {
+            (2..5usize).map({
+                let expected = &expected;
+                move |c| expected[r * 6 + c]
+            })
+        })
+        .collect();
+    assert_eq!(cut.region, region);
+    assert_eq!(
+        cut.pixels,
+        ColumnData::U8(build_log_model::Shared::new(wanted))
+    );
+
+    // a 16-bit frame keeps its 16 bits, and the metadata answers for a layer that has no frame
+    let wide = source
+        .read_image(
+            &ImageRequest::new(LayerId(2), channel("Post_Exposure").key.clone()),
+            &context,
+        )
+        .unwrap();
+    assert!(matches!(wide.pixels, ColumnData::U16(_)));
+    assert!(matches!(
+        source
+            .read_image(&ImageRequest::new(LayerId(2), pre.key.clone()), &context)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotPresent { .. }
+    ));
+    let outside = request.with_region(ImageRegion::new(0..9, 0..2));
+    let error = source.read_image(&outside, &context).unwrap_err();
+    assert!(
+        matches!(error.kind(), ErrorKind::InvalidIndex { what } if what.contains("5 rows by 6 columns")),
+        "{error}"
+    );
+
+    // the grid: described in the laser's parameters, and read as it was written
+    let laser = build.laser(&LaserKey::new("Laser_1", 1)).unwrap();
+    let parameters = laser.parameters.as_ref().unwrap();
+    assert_eq!(parameters.grids.len(), 1);
+    assert_eq!(parameters.grids[0].name, "Inverse_Correction_Data");
+    assert_eq!(parameters.grids[0].extents.as_slice(), [2, 3, 2]);
+    let grid = source
+        .read_grid(
+            &GridRequest::new(laser.key.clone(), "Inverse_Correction_Data"),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(grid.extents.as_slice(), [2, 3, 2]);
+    assert_eq!(
+        grid.values,
+        ColumnData::F64(build_log_model::Shared::new(
+            (0..12).map(f64::from).collect()
+        ))
+    );
+    for asked in [
+        GridRequest::new(laser.key.clone(), "Correction_Data"),
+        GridRequest::new(LaserKey::new("Laser_2", 2), "Inverse_Correction_Data"),
+    ] {
+        assert!(matches!(
+            source.read_grid(&asked, &context).unwrap_err().kind(),
+            ErrorKind::NotPresent { .. }
+        ));
+    }
+
+    // the power equation, by the names the file gave its constants, and where the correction file is
+    let equation = parameters.light_source.volts_to_watts.as_ref().unwrap();
+    assert_eq!(equation.kind, EquationKind::Linear);
+    assert_eq!(equation.constant("a"), Some(1.5));
+    assert_eq!(equation.constant("b"), Some(-0.25));
+    assert!(parameters
+        .extra
+        .attribute("Correction_File/Member")
+        .is_some());
+    assert!(parameters.extra.attribute("Correction_File/Name").is_some());
 }

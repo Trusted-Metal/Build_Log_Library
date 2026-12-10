@@ -141,6 +141,13 @@ A laser's entry has its `Number`, its `Axes`, its `Attributes` and its `Correcti
 
 Not stored, so a reader returns nothing for it (decisions of `docs/raw-contract-and-conversion.md`, section 11a): the build plate, the layer thickness and the layer's start and end time, the correction grid's extents, and the descriptive attributes that Vision does not use.
 
+### 3.2 What the reader gives of frames, the grid and the power equation
+
+* **Camera frames** are the attachments `images/<camera>/layer_<NNNNN>/pre.png` and `post.png`: grayscale PNG, 8 or 16 bits. Each camera and phase is a **channel of the whole build**, of the kind image: its key is the camera and then the phase (`camera_1`, `Pre_Exposure`; `Post_Exposure` is the other, the names V17 uses), and it is recorded in the layers that have a frame, one in each. A frame's format (rows, columns, the type of a pixel) is read from the header of the channel's first frame, with no pixel read. `read_image` decodes the PNG whole (it has no random access) and cuts the region from it, **as stored**: 8-bit pixels are `u8` and 16-bit pixels `u16`. A channel or a layer without a frame is `NotPresent` and no byte is read.
+* **The inverse correction grid** is described in the laser's parameters (`Inverse_Correction_Data`, float64, the extents of its `Shape`) and read whole by `read_grid`, as stored: little-endian, row-major. There is no forward grid in this version, and asking for one is `NotPresent`.
+* **The power equation** is the laser's `Power_Calibration`: `Algorithm_Type` (`LINEAR` or `POLYNOMIAL`; any other text is kept as written, with no constants) and its constants **by the names the file gave them** (`b` and `a`; `c0`, `c1`, and so on), which is what the caller's conversion reads.
+* **The correction file** is bytes, kept as the attachment `build/lasers/laser_<N>/corrections/correction_file`. The laser's parameters keep where it is and what its document says (`Correction_File/Member` and `Correction_File/<attribute>`, each as text); the bytes are read as an attachment.
+
 ---
 
 ## 4. Laser members

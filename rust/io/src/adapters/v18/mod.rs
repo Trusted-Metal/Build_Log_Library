@@ -42,7 +42,9 @@ pub fn adapter_set() -> AdapterSet {
                 .with(Direction::Read, Feature::Outcomes)
                 .with(Direction::Read, Feature::Events)
                 .with(Direction::Read, Feature::Samples)
-                .with(Direction::Read, Feature::EventColumns),
+                .with(Direction::Read, Feature::EventColumns)
+                .with(Direction::Read, Feature::ImageRegions)
+                .with(Direction::Read, Feature::CorrectionGrids),
         )
         .without_reader(
             "V18 is read from archives of per-layer members; its first form, one HDF5 member in a sealed archive, was replaced before release",

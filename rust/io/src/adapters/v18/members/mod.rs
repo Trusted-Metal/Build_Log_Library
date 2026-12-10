@@ -27,6 +27,7 @@
 mod chunk;
 mod contents;
 mod finish;
+mod images;
 mod index;
 mod laser;
 mod leaves;
