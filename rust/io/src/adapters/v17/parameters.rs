@@ -477,7 +477,11 @@ fn read_rows(
     }
     // the names that a value was read for, and by how many attributes
     let mut holders: BTreeMap<String, usize> = BTreeMap::new();
+    // the names that more than one attribute is read for, whether or not a value came of it: a fault of such an attribute is told under the attribute's own name, so that two faults are two
+    // origins and not one that the other overwrites
+    let mut shared: BTreeMap<String, usize> = BTreeMap::new();
     for (_, name, outcome) in &outcomes {
+        *shared.entry(name.clone()).or_default() += 1;
         if outcome.is_ok() {
             *holders.entry(name.clone()).or_default() += 1;
         }
@@ -499,8 +503,9 @@ fn read_rows(
                 typed.extend(unit);
             }
             Err(origin) => {
-                // a name that another attribute holds a value for keeps that value: the fault of this attribute is told under its own name
-                let field = if holders.contains_key(&name) {
+                // a name that another attribute is read for (and may hold a value for) is shared: the fault of this attribute is told under its own attribute's name, so that it keeps
+                // its own origin and does not take the place of the other's
+                let field = if shared[&name] > 1 {
                     format!("{name} ({})", row.attribute)
                 } else {
                     name

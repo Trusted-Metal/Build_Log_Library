@@ -868,6 +868,54 @@ fn a_fault_in_one_of_two_attributes_for_a_name_leaves_the_other_its_value_and_is
     assert!(galvo.attribute(layout::TUNING_TYPE).is_none());
 }
 
+#[test]
+fn two_attributes_for_one_name_that_both_cannot_be_read_are_two_faults_and_not_one() {
+    // the tuning type has two names in the files, and here both are numbers where a text belongs: neither holds a value for the name
+    let build = synthetic("params-name-both-unreadable", |mount, _| {
+        let scanner = train(mount, 1).create_group(layout::SCANNER).unwrap();
+        let galvo = scanner.create_group(layout::GALVO_X).unwrap();
+        put_array(&galvo, layout::TUNING_TYPE, &[3i32]);
+        put_array(&galvo, layout::GALVO_TUNING_TYPE, &[7i32]);
+    });
+    let parameters = parameters_of(&build, 1);
+    assert!(parameters
+        .values()
+        .iter()
+        .all(|(name, _)| name != "galvo_x.tuning_type"));
+    let laser = build.laser(&LaserKey::new("Laser_1", 1)).unwrap();
+    // each fault is told under its own attribute's name, in the snapshot and on the laser: the second does not take the first's place
+    let mut reasons = Vec::new();
+    for attribute in [layout::TUNING_TYPE, layout::GALVO_TUNING_TYPE] {
+        let field = format!("galvo_x.tuning_type ({attribute})");
+        for origin in [
+            parameters.origins.get(&field),
+            laser.origins.get(&format!("parameters.{field}")),
+        ] {
+            match origin {
+                Some(Origin::NotRead { cause, reason }) => {
+                    assert_eq!(*cause, NotReadCause::Fault, "{field}");
+                    assert!(reason.contains(attribute), "{field}: {reason}");
+                    reasons.push(reason.clone());
+                }
+                other => panic!("{field}: expected a fault, got {other:?}"),
+            }
+        }
+    }
+    assert_ne!(
+        reasons[0], reasons[2],
+        "the two faults say different things"
+    );
+    // the report finds both, and both attributes stay as the file has them
+    let report = validate_build(&build);
+    assert_eq!(report.count_of(FindingCode::NotRead), 2, "{report:?}");
+    let galvo = parameters
+        .extra
+        .node(&[layout::SCANNER.to_string(), layout::GALVO_X.to_string()])
+        .expect("the galvo's remainder is kept");
+    assert!(galvo.attribute(layout::TUNING_TYPE).is_some());
+    assert!(galvo.attribute(layout::GALVO_TUNING_TYPE).is_some());
+}
+
 // ---------------------------------------------------------------- one attribute that cannot be read never costs a value other than its own
 
 /// A valid value of the kind that a row needs.
