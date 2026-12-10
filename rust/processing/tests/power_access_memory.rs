@@ -356,16 +356,42 @@ fn the_selection_chooses_the_rows_and_the_power_is_cut_with_them() {
 
 #[test]
 fn the_power_is_read_at_f32_as_vision_reads_it() {
-    // a dataset stored as 64-bit floats is narrowed to 32 bits before it is converted
+    // a dataset stored as 64-bit floats is narrowed to 32 bits BEFORE it is converted. The volts are ones that a 32-bit float cannot hold, so that narrowing first and converting in 64 bits
+    // give different watts: the first value, 1 + 2^-24, is halfway between two 32-bit floats and narrows to 1.0
+    let volts: Vec<f64> = vec![
+        1.0 + 2f64.powi(-24),
+        0.1,
+        1.0 / 3.0,
+        12345.678,
+        -0.0,
+        std::f64::consts::PI,
+        2.5,
+        -7.123_456_789_012_345,
+        100.1,
+        0.25,
+    ];
     let mut wide = Spec::of(10);
     wide.stored = NumericType::F64;
-    let source = build(&wide);
-    let all: Vec<usize> = (0..10).collect();
-    let converted = ask(&source, &request(line())).expect("a conversion");
-    assert_eq!(
-        bits_of(converted.values()),
-        bits_of(&by_hand(&line(), 10, &all))
+    let mut source = build(&wide);
+    source.insert(
+        LAYER,
+        Some(first()),
+        ChannelKey::new(["power"]),
+        ColumnData::F64(Shared::new(volts.clone())),
     );
+    let converted = ask(&source, &request(line())).expect("a conversion");
+    // what the converter gives for the volts narrowed to 32 bits, as Vision reads them
+    let converter = PowerConverter::new(&line()).expect("a usable conversion");
+    let narrowed_first: Vec<f32> = volts.iter().map(|v| converter.watts(*v as f32)).collect();
+    assert_eq!(bits_of(converted.values()), bits_of(&narrowed_first));
+    // the case tells the two orders apart: converting in 64 bits and narrowing the result gives other watts (100.00000762939453 against 100.0 for the first value)
+    let converted_in_f64_first = (105.263 * volts[0] + -5.263) as f32;
+    assert_ne!(
+        converted_in_f64_first.to_bits(),
+        narrowed_first[0].to_bits(),
+        "the fixture must distinguish narrowing before the conversion"
+    );
+    assert_eq!(narrowed_first[0], 100.0);
 }
 
 #[test]
