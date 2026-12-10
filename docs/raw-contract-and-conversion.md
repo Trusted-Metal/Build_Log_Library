@@ -28,7 +28,7 @@ All by Richard O'Connell, 2026-12-09, unless marked **proposed**.
 | C9 | **The MCF and the build log stay independent.** A build must process without an MCF. An app holding both libraries combines them. The library offers the archive's MCF member (bytes, and a hook for the MCF library's `FileSource`). **Using MCF values is future work.** |
 | C10 | A conversion never makes an MCF. The MCF is the source of truth on machine state. |
 | C11 | V18's `build.json` lists each laser's **axes** (`Axes`), and each axis entry holds what decodes its streams: the **bit resolution and encoding** of the actual and the commanded stream, and the axis's **smoothing** (kernel and parameters; it applies to the X and Y actual streams, and the library only carries it: another team processes it). The list is the laser's axes: a stream's columns are `Actual_<Axis>` and `Commanded_<Axis>`. These facts stay in the data file so a build decodes, and smooths, without an MCF. Range of motion, control type and the rest of the MCF's per-axis facts stay in the MCF. Vision still needs smoothing, so the stable interface returns it where a file holds it. |
-| C12 | Anything V18 would store beyond the V18 fixture is discussed first, because some V17 attributes were removed on purpose. |
+| C12 | Anything V18 would store beyond the V18 fixture is discussed first, because some V17 attributes were removed on purpose. **Discussed and settled in section 11a (2026-12-10).** |
 | C13 | **Rayleigh length (revised 2026-12-10): the library keeps recorded values as recorded.** The Model keeps major and minor where a file holds both (V17). V18 stores one Rayleigh length, as its fixture does, and the reader returns it as both major and minor with the origin "stored as one value; a circular beam", which is the choice Vision makes when one waist is missing. A V17 to V18 conversion averages the two and the plan reports the loss. Nothing in the spot-size code changes in this effort. Whether V18 should store both, and a simpler way to represent spot size as Z and Focus move, are open (section 11). |
 | C14 | Processing requests take an explicit stage to stop at. |
 | C15 | The MCF member's hook is built the way the spike proved (section 8). |
@@ -115,22 +115,37 @@ An axis entry in V18's `build.json`:
 
 ## 5. The V18 reader returns what V18 stores
 
-Under C1, V18 returns the Model's shape for everything the data file holds, and null otherwise.
+Under C1, V18 returns the Model's shape for everything the data file holds, and null otherwise. After the attribute review of section 11a, **V18 stores what Vision uses**, outside the MCF. Names follow V18's own: a name V18 already renamed keeps its new one, and a name that is new here keeps the V17 spelling unless marked *proposed*.
 
-| In the V18 fixture | Model field (proposed mapping, to confirm) |
-|---|---|
-| `Actual_Bit_Resolution`, `Commanded_Bit_Resolution` | per axis, as `Axes[].Actual` and `Commanded` (C11), filling each stream's `CapturedWidth` (C18). The fixture's single value is not read: V18 is unreleased and the fixture is the first form. |
-| `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | `scanner.offset_x`, `offset_y`, `rotation` (no Z offset in V18) |
-| `Wavelength` | `light_source.wavelength` |
-| `Rayleigh_Length` | `optics.rayleigh_length_major` and `_minor`, both set from the one stored value (C13) |
-| `Nominal_Working_Distance` | V18 only; no V17 counterpart |
-| `Corrections/Inverse_Correction_Data` | the correction grids (`read_grid`) |
-| `Corrections/Correction_File` and its attributes | opaque blobs |
-| `Corrections/Power_Calibration` | `light_source.volts_to_watts` |
-| Images (`images/<camera>/layer_NNNNN/<phase>.png`) | `read_image` |
+| V18 stores | Where | Model field |
+|---|---|---|
+| `Machine_Serial` | build | `build.machine_serial` |
+| `Sample_Period` (one value, seconds) | build | the period of every laser |
+| `Actual_Bit_Resolution`, `Commanded_Bit_Resolution`, and the smoothing | per axis, as `Axes[]` (C11) | each stream's `CapturedWidth` (C18), the axis's smoothing |
+| `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | laser | `scanner.offset_x`, `offset_y`, `rotation` |
+| `Nominal_Working_Distance` | laser | `scanner.offset_z`: the V17 `Scanner_Offset_Z` renamed, value copied (section 11a) |
+| `Scan_Head_Field_Size_X/Y/Z` (*proposed*) | laser | `scanner.field_size_x/y/z` |
+| `Actual_Position_Timing_Offset`, `Commanded_Position_Timing_Offset` | laser | the scanner card's timing offsets, as recorded |
+| `Communication_Protocol` | laser | `scanner.protocol` |
+| `Wavelength` | laser | `light_source.wavelength` |
+| `Power_Min`, `Power_Max` (*proposed*; V17's `Power_Min_Actual`, `Power_Max_Actual`) | laser | `light_source.power_min`, `power_max` |
+| `Beam_Waist_Major`, `Beam_Waist_Minor`, `Beam_Waist_Offset_Z`, `M2_Major`, `M2_Minor`, `Major_Axis_Angle` | laser | the optics, as recorded |
+| `Thermal_Lensing_Focal_Plane_Shift`, `Thermal_Lensing_Threshold`, `Thermal_Lensing_Test_Passed` | laser | the thermal-lensing values, with units |
+| `Rayleigh_Length` | laser | `optics.rayleigh_length_major` and `_minor`, both from the one stored value (C13) |
+| `Corrections/Inverse_Correction_Data` | laser | the correction grids (`read_grid`) |
+| `Corrections/Correction_File` and its attributes | laser | opaque blobs |
+| `Corrections/Power_Calibration` | laser | `light_source.volts_to_watts` |
+| Images (`images/<camera>/layer_NNNNN/<phase>.png`) | members | `read_image` |
 
-V17 values with no V18 slot (build context such as machine serial and plate, and about 45 laser parameters such as beam waist, M², range of motion and field sizes) read as null from V18. They live in the MCF. Per-axis smoothing is the exception: V18 stores it (C11).
+Not carried, so the reader returns null (and a conversion reports each):
 
+* The build plate (`Build_Plate_*`): MCF only.
+* Layer thickness and `Start/End_Layer_Time`. The reader derives a layer's end from the layer record's `ended_utc` and the lasers' windows.
+* The correction grid's extents (`X_Min` and the rest): legacy, absent from current files.
+* The descriptive attributes Vision does not use (scan head model and serial, `Scaling_X/Y`, galvo range and tuning, laser model and serial, nominal power limits, power bit resolution, the collimator and build-plane offsets, sensor descriptors). Assumed, not yet confirmed by the owner.
+* A V16 or V17 quantity with no V18 slot, such as the V16 `Second_Moment_*_At_Build_Plane`.
+
+Adding these slots changes V18's `build.json`, so each one is a format change recorded in `layouts/v18-members.md` with the phase that makes it. The V18 files made before it (the 32 GB conversion, tauri's captures at rc.10) hold none of them and read as null.
 ## 6. The neutral writer (IP-08)
 
 - A facade call creates a writer for a version through the registry (`create(version, path, description)`), replacing V18's `without_writer` registration. A writer trait is implemented by V18, and later by V17.
