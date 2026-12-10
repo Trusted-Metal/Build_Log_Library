@@ -107,7 +107,7 @@ Under C1, V18 returns the Model's shape for everything the data file holds, and 
 | `Actual_Bit_Resolution`, `Commanded_Bit_Resolution` | per axis, as `Axes[].Actual` and `Commanded` (C11), filling each stream's `CapturedWidth` (C18). The fixture's single value is not read: V18 is unreleased and the fixture is the first form. |
 | `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | `scanner.offset_x`, `offset_y`, `rotation` (no Z offset in V18) |
 | `Wavelength` | `light_source.wavelength` |
-| `Rayleigh_Length` | `optics.rayleigh_length` (one value; C13). The V17 reader returns the mean of its major and minor. |
+| `Rayleigh_Length` | `optics.rayleigh_length_major` and `_minor`, both set from the one stored value (C13) |
 | `Nominal_Working_Distance` | V18 only; no V17 counterpart |
 | `Corrections/Inverse_Correction_Data` | the correction grids (`read_grid`) |
 | `Corrections/Correction_File` and its attributes | opaque blobs |
