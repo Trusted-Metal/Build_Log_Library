@@ -9,7 +9,7 @@
 //
 // See the accompanying LICENSE file for the full terms of this agreement.
 
-//! The **Processing layer**: computation derived from Model data (decimation, corrections, conversions, level of detail).
+//! The **Processing layer**: computation derived from Model data (smoothing, corrections, conversions, level of detail).
 //!
 //! * **Layer:** above the Model, beside the IO layer. It works on Model values only, so it can run without HDF5.
 //! * **May depend on:** `build-log-model`. In tests only: `build-log-testkit` and `build-log-conformance`.
@@ -47,6 +47,7 @@
 //! * [`spot_size_access`]: **the spot size of a laser from a file**, through any `BuildSource`: the request, the caller's explicit bundle of answers, and the two accessors (IP-27 phase 27J,
 //!   decision D27-24).
 //! * [`time_shift`]: **the time shift** of a position series by its offset, with the timestamps it needs: Vision's algorithm, to the last bit, behind a stage that shifts only positions.
+//! * [`smoothing`]: **kernel smoothing and XY velocity** of selected position columns, preserving their native sample indices.
 //!
 //! **The library reports and the caller decides what a report means** (decision D27-18): an absent value is reported as absent, and Vision supplies its own defaults, applies its own rules and
 //! decides what a refused series means for a laser. The rest of the stages (spot size, decimation and corrections) arrive with their own phases.
@@ -60,6 +61,7 @@ pub mod calibration;
 pub mod correction_inputs;
 mod laser_facts;
 pub mod position_access;
+pub mod smoothing;
 pub mod spot_size;
 pub mod spot_size_access;
 pub mod stage;
@@ -90,6 +92,10 @@ pub use correction_inputs::{
     XyCalibration,
 };
 pub use position_access::{laser_position, LaserPosition, PositionRequest};
+pub use smoothing::{
+    generate_kernel, smooth_column, speed_xy, velocity_column, KernelDirection, KernelOrder,
+    KernelShape, SmoothingParams,
+};
 pub use spot_size::{
     actual_defocus, commanded_defocus, compute_spot_size, propagate, spot_size_from_z, BeamShape,
     SpotKernelInput, SpotSeries, SpotSize, SpotSizeResult, SPOT_SIZE_ALGORITHM_VERSION,
