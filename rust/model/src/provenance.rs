@@ -81,6 +81,12 @@ pub enum NotReadCause {
 }
 
 impl Origin {
+    /// The origin of a value that the file spells as its writer's "no value" and that is read as not recorded: [`Origin::PlaceholderDropped`] with the spelling `raw` exactly as the file has it
+    /// (an empty text where a number belongs, a thickness of `0.0`). It is not a fault of the file, so it is not a [`Origin::NotRead`].
+    pub fn placeholder_dropped(raw: impl Into<String>) -> Origin {
+        Origin::PlaceholderDropped { raw: raw.into() }
+    }
+
     /// The origin of something that was not read because of `error`: **`Unsupported` where the error says the version does not offer it** (`UnsupportedInVersion`), and `Fault` for any
     /// other error about the content of the file. The reason is what the error says.
     pub fn not_read(error: &Error) -> Origin {

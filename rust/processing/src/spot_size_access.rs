@@ -63,6 +63,7 @@ use build_log_model::{
 
 use crate::beam::{resolve_beam_of, BeamAssumptions, BeamUnavailable, ResolvedBeam};
 use crate::calibration::{resolve_z_calibration, Resolved, StoredWidths};
+use crate::laser_facts::lacks_the_state_channel;
 use crate::spot_size::{spot_size_from_z, SpotSeries, SpotSize};
 use crate::stage::Stage;
 use crate::time_shift::{shift_series, timestamps, ShiftRefusal};
@@ -761,7 +762,8 @@ pub fn spot_size(
     // the rows of the laser, chosen once, and the Z through them
     let rows = match source.laser_rows(layer, laser, request.selection(), context) {
         Ok(rows) => rows,
-        Err(error) if matches!(error.kind(), ErrorKind::NotPresent { .. }) => {
+        // "needs a state" only when the layer records no state channel for the laser; one that it records and cannot be read is a failure of the rows
+        Err(error) if lacks_the_state_channel(&error, found) => {
             return Ok(Err(SpotSizeUnavailable::FilterNeedsState))
         }
         Err(error) => return Err(error),

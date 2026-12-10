@@ -27,12 +27,14 @@ use build_log_conformance::{check_parts, expectations_dir, Expectation, Part};
 use build_log_io::adapters::v16::{layout, parameters::optional_whole_number};
 use build_log_io::dispatch::{open, production};
 use build_log_model::{
-    BuildMeta, ErrorKind, LaserKey, LaserMeta, LaserParameters, NodeKind, NotReadCause, Origin,
-    ParameterValue, UnitSource, BIT_RESOLUTION_GLOBAL, SCAN_HEAD_OFFSET_SIGN_OPPOSITE,
+    validate_build, BuildMeta, ErrorKind, FindingCode, LaserKey, LaserMeta, LaserParameters,
+    NodeKind, NotReadCause, Origin, ParameterValue, UnitSource, BIT_RESOLUTION_GLOBAL,
+    SCAN_HEAD_OFFSET_SIGN_OPPOSITE,
 };
 use build_log_testkit::{miniature, miniature_path};
 use common::v16::{calibration, with_lasers};
 use common::{put_array, put_scalar, put_text, temp_h5};
+use std::collections::BTreeMap;
 
 fn expectation() -> Expectation {
     Expectation::load(&expectations_dir().join("v16.json")).expect("the V16 expectation file")
@@ -343,39 +345,283 @@ fn the_calibration_of_a_laser_is_found_by_its_number() {
 // ---------------------------------------------------------------- a calibration that cannot be read
 
 #[test]
-fn a_calibration_attribute_that_cannot_be_read_is_recorded_not_read() {
-    // laser 1's field size is text where a number belongs: the laser has no snapshot, the reason is on the laser, the whole calibration is kept, and laser 2 is read
+fn an_attribute_that_cannot_be_read_is_reported_alone_and_the_rest_of_its_calibration_is_read() {
+    // laser 1's field size is text where a number belongs: the field has no value and says why, in the snapshot and on the laser, and nothing else of the calibration is lost; laser 2 is read
     let build = with_lasers("v16-calibration-damage", &[1, 2], |mount| {
         let first = calibration(mount, 1);
         put_text(&first, layout::SCANNER_FIELD_SIZE_X, "wide");
+        put_scalar(&first, layout::SCANNER_FIELD_SIZE_Y, 650i32);
+        put_scalar(&first, layout::SCANNER_OFFSET_X, -3i16);
         put_text(&first, layout::LASER_MODEL, "one");
         put_text(&calibration(mount, 2), layout::LASER_MODEL, "two");
     })
     .expect("the build opens");
-    let damaged = laser_of(&build, 1);
-    assert!(damaged.parameters.is_none());
-    match damaged.origins.get("parameters") {
-        Some(Origin::NotRead { cause, reason }) => {
-            assert_eq!(*cause, NotReadCause::Fault);
-            assert!(reason.contains(layout::SCANNER_FIELD_SIZE_X), "{reason}");
+    let laser = laser_of(&build, 1);
+    let parameters = parameters_of(&build, 1);
+    assert!(laser.origins.get("parameters").is_none());
+    // what is read is read, and the offset keeps its note
+    assert_eq!(number(parameters, "scanner.field_size_y"), Some(650.0));
+    assert_eq!(number(parameters, "scanner.offset_x"), Some(-3.0));
+    assert!(matches!(
+        parameters.origins.get("scanner.offset_x"),
+        Some(Origin::Other(note)) if note == SCAN_HEAD_OFFSET_SIGN_OPPOSITE
+    ));
+    assert_eq!(
+        value(parameters, "light_source.model"),
+        Some(ParameterValue::Text("one".into()))
+    );
+    // the field that could not be read has no value, and says why in the snapshot and on the laser
+    assert!(value(parameters, "scanner.field_size_x").is_none());
+    for origin in [
+        parameters.origins.get("scanner.field_size_x"),
+        laser.origins.get("parameters.scanner.field_size_x"),
+    ] {
+        match origin {
+            Some(Origin::NotRead { cause, reason }) => {
+                assert_eq!(*cause, NotReadCause::Fault);
+                assert!(reason.contains(layout::SCANNER_FIELD_SIZE_X), "{reason}");
+            }
+            other => panic!("expected a reason, got {other:?}"),
         }
-        other => panic!("expected a reason, got {other:?}"),
     }
-    // nothing is dropped: the calibration that could not be read is kept whole, with its attributes as the file has them
-    let node = build
+    // nothing is dropped: the attribute stays as the file has it, in the snapshot, and the calibration is not kept whole as well
+    assert!(parameters
+        .extra
+        .attribute(layout::SCANNER_FIELD_SIZE_X)
+        .is_some());
+    assert!(build
         .extra
         .node(&[
             layout::CALIBRATION_DATA.to_string(),
             format!("{}1", layout::CALIBRATION_PREFIX),
         ])
-        .expect("the calibration is kept");
-    assert!(node.attribute(layout::LASER_MODEL).is_some());
-    assert!(node.attribute(layout::SCANNER_FIELD_SIZE_X).is_some());
+        .is_none());
+    // the fault is one finding on its laser, and says which field
+    let report = validate_build(&build);
+    assert_eq!(report.count_of(FindingCode::NotRead), 1, "{report:?}");
+    assert!(report
+        .findings
+        .iter()
+        .all(|finding| finding.message.contains("parameters.scanner.field_size_x")));
     // the other laser is not affected
     assert_eq!(
         value(parameters_of(&build, 2), "light_source.model"),
         Some(ParameterValue::Text("two".into()))
     );
+}
+
+#[test]
+fn an_empty_text_where_a_number_belongs_is_not_recorded_and_nothing_else_of_the_calibration_is_lost(
+) {
+    let build = with_lasers("v16-calibration-empty", &[1], |mount| {
+        let first = calibration(mount, 1);
+        // every number of the calibration as an empty text, the offsets included, and a model that is an empty text too
+        for attribute in [
+            layout::SCANNER_FIELD_SIZE_X,
+            layout::SCANNER_OFFSET_Y,
+            layout::SCALING_X,
+            layout::MAJOR_AXIS_ANGLE,
+        ] {
+            put_text(&first, attribute, "");
+        }
+        put_text(&first, layout::SCAN_HEAD_MODEL, "");
+        put_scalar(&first, layout::SCANNER_FIELD_SIZE_Y, 650i32);
+    })
+    .expect("the build opens");
+    let parameters = parameters_of(&build, 1);
+    for field in [
+        "scanner.field_size_x",
+        "scanner.offset_y",
+        "scanner.scaling_x",
+        "optics.major_axis_angle",
+    ] {
+        assert!(value(parameters, field).is_none(), "{field} has no value");
+        assert_eq!(
+            parameters.origins.get(field),
+            Some(&Origin::placeholder_dropped("")),
+            "{field}: not recorded, with the empty text as the file has it (and no sign note, there is no value)"
+        );
+    }
+    // an empty text is a value where text belongs
+    assert_eq!(
+        value(parameters, "scanner.model"),
+        Some(ParameterValue::Text(String::new()))
+    );
+    assert_eq!(number(parameters, "scanner.field_size_y"), Some(650.0));
+    // the empty texts stay as the file has them
+    for attribute in [layout::SCANNER_FIELD_SIZE_X, layout::SCANNER_OFFSET_Y] {
+        assert!(
+            parameters.extra.attribute(attribute).is_some(),
+            "{attribute}"
+        );
+    }
+    // it is not a fault: the laser is told nothing, and the report finds nothing
+    assert!(laser_of(&build, 1)
+        .origins
+        .iter()
+        .all(|(field, _)| !field.starts_with("parameters")));
+    assert_eq!(
+        validate_build(&build).count_of(FindingCode::NotRead),
+        0,
+        "{:?}",
+        validate_build(&build)
+    );
+}
+
+#[test]
+fn a_number_where_a_text_belongs_is_a_fault_of_that_attribute_alone() {
+    // a row of text is never "not recorded": an empty text is a value of text, and a number is not text at all
+    let build = with_lasers("v16-number-for-text", &[1], |mount| {
+        let group = calibration(mount, 1);
+        put_scalar(&group, layout::SCAN_HEAD_MODEL, 7i32);
+        put_text(&group, layout::LASER_MODEL, "a laser");
+    })
+    .expect("the build opens");
+    let parameters = parameters_of(&build, 1);
+    assert_eq!(
+        value(parameters, "light_source.model"),
+        Some(ParameterValue::Text("a laser".into()))
+    );
+    assert!(value(parameters, "scanner.model").is_none());
+    for origin in [
+        parameters.origins.get("scanner.model"),
+        laser_of(&build, 1).origins.get("parameters.scanner.model"),
+    ] {
+        assert!(
+            matches!(
+                origin,
+                Some(Origin::NotRead {
+                    cause: NotReadCause::Fault,
+                    ..
+                })
+            ),
+            "{origin:?}"
+        );
+    }
+    assert!(parameters
+        .extra
+        .attribute(layout::SCAN_HEAD_MODEL)
+        .is_some());
+}
+
+/// The thirteen attributes with a CDM name: the attribute, the name, and whether it is text.
+const THE_THIRTEEN: [(&str, &str, bool); 13] = [
+    (layout::LASER_MODEL, "light_source.model", true),
+    (layout::SCAN_HEAD_MODEL, "scanner.model", true),
+    (layout::SCANNER_FIELD_SIZE_X, "scanner.field_size_x", false),
+    (layout::SCANNER_FIELD_SIZE_Y, "scanner.field_size_y", false),
+    (layout::SCANNER_FIELD_SIZE_Z, "scanner.field_size_z", false),
+    (layout::SCANNER_OFFSET_X, "scanner.offset_x", false),
+    (layout::SCANNER_OFFSET_Y, "scanner.offset_y", false),
+    (layout::SCANNER_OFFSET_Z, "scanner.offset_z", false),
+    (layout::SCALING_X, "scanner.scaling_x", false),
+    (layout::SCALING_Y, "scanner.scaling_y", false),
+    (layout::MAJOR_AXIS_ANGLE, "optics.major_axis_angle", false),
+    (
+        layout::RAYLEIGH_LENGTH_MAJOR_AXIS,
+        "optics.rayleigh_length_major",
+        false,
+    ),
+    (
+        layout::RAYLEIGH_LENGTH_MINOR_AXIS,
+        "optics.rayleigh_length_minor",
+        false,
+    ),
+];
+
+/// What a snapshot says that can differ with one attribute: each value by its name, and each origin by its field.
+fn said(parameters: &LaserParameters) -> BTreeMap<String, String> {
+    let mut said: BTreeMap<String, String> = parameters
+        .values()
+        .into_iter()
+        .map(|(name, value)| (format!("value {name}"), format!("{value:?}")))
+        .collect();
+    for (field, origin) in parameters.origins.iter() {
+        said.insert(format!("origin {field}"), format!("{origin:?}"));
+    }
+    said
+}
+
+/// Laser 1 with all thirteen attributes valid, except `broken`, which is the text given instead.
+fn thirteen_with(label: &str, broken: Option<(&str, &str)>) -> BuildMeta {
+    with_lasers(label, &[1], |mount| {
+        let group = calibration(mount, 1);
+        for (attribute, _, is_text) in THE_THIRTEEN {
+            match (broken, is_text) {
+                (Some((name, text)), _) if name == attribute => put_text(&group, attribute, text),
+                (_, true) => put_text(&group, attribute, "a text"),
+                (_, false) => put_array(&group, attribute, &[2.5f32]),
+            }
+        }
+    })
+    .expect("the build opens")
+}
+
+#[test]
+fn one_attribute_that_cannot_be_read_never_costs_a_value_other_than_its_own() {
+    let baseline = thirteen_with("v16-thirteen", None);
+    let before = said(parameters_of(&baseline, 1));
+    assert_eq!(
+        before.keys().filter(|k| k.starts_with("value ")).count(),
+        13
+    );
+    let (mut without_a_value, mut changed_a_value) = (0, 0);
+    for (attribute, name, is_text) in THE_THIRTEEN {
+        for text in ["abc", ""] {
+            let what = format!("{attribute} written as {text:?}");
+            let build = thirteen_with("v16-thirteen-break", Some((attribute, text)));
+            let broken = parameters_of(&build, 1);
+            let after = said(broken);
+            // only what concerns this attribute differs: its value and its origin
+            let changed: Vec<&String> = before
+                .keys()
+                .chain(after.keys())
+                .filter(|key| before.get(*key) != after.get(*key))
+                .collect();
+            for key in &changed {
+                assert!(
+                    key.ends_with(&format!(" {name}")),
+                    "{what}: `{key}` changed"
+                );
+            }
+            let laser = laser_of(&build, 1);
+            if is_text {
+                // a text where a text belongs is a value, whatever it says
+                assert_eq!(
+                    value(broken, name),
+                    Some(ParameterValue::Text(text.to_string())),
+                    "{what}"
+                );
+                changed_a_value += 1;
+                continue;
+            }
+            without_a_value += 1;
+            assert!(value(broken, name).is_none(), "{what}: no value");
+            let told = broken.origins.get(name);
+            let on_laser = laser.origins.get(&format!("parameters.{name}"));
+            if text.is_empty() {
+                // the writer's "no value": not a fault, and the laser is told nothing
+                assert_eq!(told, Some(&Origin::placeholder_dropped("")), "{what}");
+                assert!(on_laser.is_none(), "{what}: not a fault");
+            } else {
+                assert!(
+                    matches!(
+                        told,
+                        Some(Origin::NotRead {
+                            cause: NotReadCause::Fault,
+                            ..
+                        })
+                    ),
+                    "{what}: {told:?}"
+                );
+                assert_eq!(on_laser, told, "{what}: the laser is told the same");
+            }
+            // the attribute stays as the file has it
+            assert!(broken.extra.attribute(attribute).is_some(), "{what}: kept");
+        }
+    }
+    assert_eq!(without_a_value, 22);
+    assert_eq!(changed_a_value, 4);
 }
 
 #[test]

@@ -865,3 +865,25 @@ fn a_request_compares_and_hashes_by_what_it_asks() {
         assert!(!seen.contains(&other));
     }
 }
+
+/// A state channel that the layer records and whose dataset is not there is a failure of the rows, with the source's own reason: it is not "the laser has no state channel", which is
+/// what a layer that records none gives.
+#[test]
+fn a_state_channel_that_the_layer_records_and_cannot_be_read_is_a_failure_of_the_rows_and_not_a_missing_state(
+) {
+    let unreadable = FailingRead {
+        inner: build(&Spec::of(10)),
+        channel: ChannelKey::new(["state"]),
+        kind: ErrorKind::NotPresent {
+            what: "the dataset of the state".to_string(),
+        },
+    };
+    let on_only = request().with_selection(ReadSelection::new().with_rows(StateRows::OnOnly));
+    match convert_z(&unreadable, &on_only, &ReadContext::new()) {
+        Err(error) => assert!(
+            matches!(error.kind(), ErrorKind::NotPresent { what } if what.contains("state")),
+            "{error:?}"
+        ),
+        Ok(_) => panic!("expected the failure of the rows"),
+    }
+}

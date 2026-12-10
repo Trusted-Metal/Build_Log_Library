@@ -53,7 +53,7 @@ use crate::correction_inputs::{
     resolve_correction_inputs, CorrectionInputs, CorrectionKind, CorrectionRequest,
     CorrectionUnavailable, PositionStream, PositionStreams, StoredXyWidths,
 };
-use crate::laser_facts::{with_facts, LaserFacts, RowsOnce};
+use crate::laser_facts::{lacks_the_state_channel, with_facts, LaserFacts, RowsOnce};
 use crate::stage::Stage;
 use crate::xy_correction::{CorrectedXy, XyCorrection};
 
@@ -243,7 +243,8 @@ pub(crate) fn correct_xy_in(
     // the rows of the laser, chosen once (by whichever part asks first)
     let rows = match rows_once.get() {
         Ok(rows) => rows,
-        Err(error) if matches!(error.kind(), ErrorKind::NotPresent { .. }) => {
+        // "needs a state" only when the layer records no state channel for the laser; one that it records and cannot be read is a failure of the rows
+        Err(error) if lacks_the_state_channel(&error, found) => {
             return Ok(Err(CorrectionUnavailable::FilterNeedsState))
         }
         Err(error) => return Err(error),

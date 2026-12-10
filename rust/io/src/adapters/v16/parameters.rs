@@ -23,8 +23,12 @@
 //!   order are unrecorded), and its values come through `ColumnSource::read_grid`, as stored. It is neither interpreted nor evaluated, and its name does not say whether it is the grid or its inverse.
 //! * **What is not typed is kept**, in the snapshot's `extra` by its path below the calibration (a child that is not the grid) and, in the build's `extra`, the two formula images beside the
 //!   calibrations. Nothing is dropped.
-//! * **A calibration that cannot be read is reported on its laser** (decision D13-21): the laser has no snapshot, an origin says why, and the whole calibration is kept in the build's `extra`. Only damage
-//!   to the file itself stops the open.
+//! * **An attribute that cannot be read is reported alone, and the rest of its calibration is read** (decision D13-21, amended, as for V17): each of the thirteen is read on its own. What the file
+//!   holds where a number belongs, and is not one, leaves that field unset, says why in the snapshot's origin of the field (`NotRead`, with what the reader said) and **stays as the file has it** in the
+//!   snapshot's `extra`; the same fault is also told on the laser (`parameters.<field>`), where the report looks for what was not read. **An empty text where a number belongs is "not recorded", not a
+//!   fault** (`PlaceholderDropped`, with the raw empty text): it is how a writer says that it has no value.
+//! * **A calibration that cannot be read at all is reported on its laser** (decision D13-21): a calibration that is not a group leaves the laser no snapshot, an origin says why, and the whole calibration
+//!   is kept in the build's `extra`. Only damage to the file itself stops the open.
 //!
 //! Every name comes from [`super::layout`]; the names that the CDM gives are the Model's.
 
@@ -40,7 +44,7 @@ use crate::columns::describe_grid;
 use crate::hdf5::{
     from_binding, keep_group_remainder, keep_node, keep_other_attributes, keep_other_nodes,
 };
-use crate::toolkit::content::is_about_the_content;
+use crate::toolkit::content::{is_about_the_content, why_not_a_value};
 use crate::toolkit::values::{optional_integer, optional_number, optional_text};
 
 fn corrupt(detail: String) -> Error {
@@ -178,16 +182,43 @@ fn describe_the_grid(group: &Group) -> Result<Option<CorrectionGrid>, Error> {
     )))
 }
 
-/// The snapshot of one laser's calibration: the thirteen values by their CDM names, the note on the offsets, and what else the group holds.
-fn read_calibration(group: &Group) -> Result<LaserParameters, Error> {
+/// The value of one row of a calibration, or `None` when the calibration does not have the attribute.
+fn read_value(group: &Group, row: &Row) -> Result<Option<ParameterValue>, Error> {
+    Ok(match row.kind {
+        Kind::Text => optional_text(group, row.attribute)?.map(ParameterValue::Text),
+        Kind::Quantity => optional_number(group, row.attribute)?
+            .map(|number| ParameterValue::Quantity(Quantity::from_file(number, None))),
+        Kind::Plain => optional_number(group, row.attribute)?.map(ParameterValue::Plain),
+    })
+}
+
+/// The snapshot of one laser's calibration: the thirteen values by their CDM names, the note on the offsets, and what else the group holds; and **the faults of single attributes** that it reports
+/// (the field's name and its `NotRead` origin), for the laser to be told too (see [`read_all`]).
+///
+/// **Each attribute is read on its own** (decision D13-21, amended, as for V17): one that is not what its row needs leaves its field unset and says why in the snapshot's origin of the field, and the
+/// rest of the calibration is read. Its attribute stays as the file has it in the snapshot's `extra`. **An attribute that holds an empty text where a number belongs is "not recorded"**
+/// (`PlaceholderDropped`), not a fault; any other text, several values where one belongs, or a number of the wrong kind is a fault of that attribute alone. Only an error that is not about the
+/// content of the file stops the read.
+fn read_calibration(group: &Group) -> Result<(LaserParameters, Vec<(String, Origin)>), Error> {
     let mut parameters = LaserParameters::new();
+    let mut faults: Vec<(String, Origin)> = Vec::new();
     let mut typed: Vec<&'static str> = Vec::new();
     for row in &ROWS {
-        let value = match row.kind {
-            Kind::Text => optional_text(group, row.attribute)?.map(ParameterValue::Text),
-            Kind::Quantity => optional_number(group, row.attribute)?
-                .map(|number| ParameterValue::Quantity(Quantity::from_file(number, None))),
-            Kind::Plain => optional_number(group, row.attribute)?.map(ParameterValue::Plain),
+        let value = match read_value(group, row) {
+            Ok(value) => value,
+            Err(error) if is_about_the_content(&error) => {
+                // a row of text has no such case: an empty text is a value of text
+                let origin = match row.kind {
+                    Kind::Text => Origin::not_read(&error),
+                    Kind::Quantity | Kind::Plain => why_not_a_value(group, row.attribute, &error),
+                };
+                if matches!(origin, Origin::NotRead { .. }) {
+                    faults.push((row.name.to_string(), origin.clone()));
+                }
+                parameters.origins.record(row.name, origin);
+                continue;
+            }
+            Err(error) => return Err(error),
         };
         let Some(value) = value else {
             continue;
@@ -221,7 +252,7 @@ fn read_calibration(group: &Group) -> Result<LaserParameters, Error> {
     keep_other_attributes(group, &typed, &mut extra)?;
     keep_other_nodes(group, &children, &[], &mut extra)?;
     parameters.extra = extra;
-    Ok(parameters)
+    Ok((parameters, faults))
 }
 
 /// A whole number that V16 writes as **text of digits** (`20`) or as an integer of any width, as a scalar or an array of one element. Nothing else is a whole number here: a float (even `20.0`), a
@@ -350,7 +381,7 @@ pub fn read_all(mount: &Group, build: &mut BuildMeta) -> Result<Taken, Error> {
         };
         let laser = build.laser_mut(&key).expect("a laser of the build");
         match outcome {
-            Ok(mut parameters) => {
+            Ok((mut parameters, faults)) => {
                 for (at, gave) in give_bit_resolutions(&mut parameters, &bits)
                     .into_iter()
                     .enumerate()
@@ -358,6 +389,10 @@ pub fn read_all(mount: &Group, build: &mut BuildMeta) -> Result<Taken, Error> {
                     given[at] |= gave;
                 }
                 laser.parameters = Some(parameters);
+                // a fault of one attribute is told on the laser as well: the report looks for what was not read on the build, the layers and the lasers, and not inside a snapshot
+                for (field, origin) in faults {
+                    laser.origins.record(format!("parameters.{field}"), origin);
+                }
                 taken.calibrations.push(name);
             }
             Err(error) if is_about_the_content(&error) => {

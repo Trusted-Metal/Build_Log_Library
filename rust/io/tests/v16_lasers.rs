@@ -27,8 +27,8 @@ use build_log_conformance::{check_parts, expectations_dir, Expectation, Part};
 use build_log_io::adapters::v16::{lasers::optional_embedded_quantity, layout};
 use build_log_io::dispatch::{open, production};
 use build_log_model::{
-    Accuracy, BuildMeta, ChannelKey, ErrorKind, LaserKey, LaserMeta, LayerId, NotReadCause, Origin,
-    Presence, UnitSource,
+    validate_build, Accuracy, BuildMeta, ChannelKey, ErrorKind, FindingCode, LaserKey, LaserMeta,
+    LayerId, NotReadCause, Origin, Presence, UnitSource,
 };
 use build_log_testkit::{miniature, miniature_path};
 use common::v16::{empty_laser, laser, layer, made, monitoring};
@@ -443,6 +443,26 @@ fn a_period_that_cannot_be_read_is_reported_on_the_laser_and_the_attribute_is_ke
     assert!(axis.period.is_none());
     assert_eq!(axis.accuracy, Accuracy::Unknown);
     // nothing the file holds is dropped: the attribute that could not be read is kept
+    let kept = build
+        .extra
+        .node(&[layout::MONITORING_DATA.to_string()])
+        .expect("the layers' group is kept for its attribute");
+    assert!(kept.attribute(layout::SAMPLE_PERIOD).is_some());
+}
+
+#[test]
+fn an_empty_period_is_not_recorded_and_is_no_fault_of_the_build() {
+    // an empty text is the writer's "no value": the time axis has no period, nothing is said of it on the laser, the report finds nothing, and the attribute is kept as the file has it
+    let build = one_layer("v16-empty-period", Some(""), |layer| {
+        laser(layer, 1, 3);
+    });
+    let first = laser_of(&build, 1);
+    let axis = &first.layers.get(LayerId(1)).unwrap().time_axis;
+    assert!(axis.period.is_none());
+    assert_eq!(axis.accuracy, Accuracy::Unknown);
+    assert!(first.origins.get("sample_period").is_none());
+    let report = validate_build(&build);
+    assert_eq!(report.count_of(FindingCode::NotRead), 0, "{report:?}");
     let kept = build
         .extra
         .node(&[layout::MONITORING_DATA.to_string()])

@@ -22,19 +22,20 @@
 
 use build_log::testing::miniature_path;
 use build_log::{
-    open, Axis, BuildSource, ChannelKind, ColumnRequest, CorrectionOverride, ErrorKind, GridRole,
-    LaserKey, LaserParameters, LayerId, NativeIndex, Precision, Quantity, ReadContext,
-    ReadSelection, StateRows, ZCalibrationOverride,
+    open, Axis, BuildSource, ChannelKind, ColumnRequest, CorrectionOverride, Equation,
+    EquationKind, ErrorKind, GridRole, LaserKey, LaserParameters, LayerId, NativeIndex, Precision,
+    Quantity, ReadContext, ReadSelection, StateRows, ZCalibrationOverride,
 };
 use build_log_conformance::vectors::{
-    bits, digest_f64, exact_opt_f64, head_and_tail, opt_i64, whole, words, Columns,
+    bits, digest_f64, exact_f64, exact_f64s, exact_opt_f64, head_and_tail, opt_i64, whole, words,
+    Columns,
 };
 use build_log_processing::{
-    convert_z, correct_xy, resolve_xy_calibration, CalibrationProblem, CorrectedLaser, CorrectedXy,
-    CorrectionAssumptions, CorrectionKind, CorrectionRequest, CorrectionUnavailable,
-    GridAssumptions, GridAxes, GridBoundsOverride, GridDomain, GridUnusable, GridValueDomain,
-    PositionRequest, PositionStream, PositionStreams, SpotSeries, ZAssumptions, ZRequest,
-    ZSeriesOutcome,
+    convert_power, convert_z, correct_xy, resolve_xy_calibration, CalibrationProblem,
+    CorrectedLaser, CorrectedXy, CorrectionAssumptions, CorrectionKind, CorrectionRequest,
+    CorrectionUnavailable, GridAssumptions, GridAxes, GridBoundsOverride, GridDomain, GridUnusable,
+    GridValueDomain, PositionRequest, PositionStream, PositionStreams, PowerConversion,
+    PowerRequest, PowerUnavailable, SpotSeries, ZAssumptions, ZRequest, ZSeriesOutcome,
 };
 use serde_json::Value;
 
@@ -743,5 +744,103 @@ pub fn shift_laser(laser: &KeptLaser, stride: u64, user: &TimingOverride) -> Shi
         times,
         commanded,
         actual,
+    }
+}
+
+// ---------------------------------------------------------------- the power, as Vision's loader reads it (IP-30 phase 30D)
+
+/// The user's power calibration of a file case, as the conversion that Vision's loader applies for it. `{}` is none. **`linear` is a line**: Vision evaluates a user's linear override
+/// directly, `slope x v + intercept`. **`polynomial` is an equation**: Vision evaluates a user's polynomial by Horner's method over ascending coefficients, named `c0`, `c1`, and so on.
+pub fn power_override_of(value: &Value) -> Option<PowerConversion> {
+    match value["algorithm"].as_str()? {
+        "linear" => Some(PowerConversion::Line {
+            slope: exact_f64(value, "slope"),
+            intercept: exact_f64(value, "intercept"),
+        }),
+        "polynomial" => {
+            let mut equation = Equation::new(EquationKind::Polynomial);
+            for (index, coefficient) in exact_f64s(value, "coeffs").into_iter().enumerate() {
+                equation = equation.with_constant(format!("c{index}"), coefficient);
+            }
+            Some(PowerConversion::Equation(equation))
+        }
+        other => panic!("the algorithm is linear or polynomial, not {other:?}"),
+    }
+}
+
+/// The conversion that Vision's loader applies to a laser: **the user's calibration when there is one, else the file's own equation, else the volts as they are.** Vision's rules for a machine
+/// serial (and their numbers) sit between the last two in Vision's chain and are **Vision's adapter's, not the library's and not a test's**: the serial of a miniature matches none of them, so
+/// this chain is complete for the miniatures, and a miniature that did match one would show as a difference in the vectors.
+pub fn vision_power_conversion(
+    user: Option<&PowerConversion>,
+    parameters: Option<&LaserParameters>,
+) -> PowerConversion {
+    if let Some(user) = user {
+        return user.clone();
+    }
+    match parameters.and_then(|p| p.light_source.volts_to_watts.clone()) {
+        Some(equation) => PowerConversion::Equation(equation),
+        None => PowerConversion::Unchanged,
+    }
+}
+
+/// A laser that Vision keeps, with its power.
+pub struct KeptPowerLaser {
+    /// The position of the laser in the layer's list.
+    pub index: usize,
+    /// How many rows Vision keeps (the position's `n`, which the power's length must equal).
+    pub n: usize,
+    /// Whether the power is usable: it is as long as the laser's position.
+    pub available: bool,
+    /// The power: the converted values when it is available, `NaN` in each of the `n` places when it is not (Vision's placeholder, not the library's).
+    pub watts: Vec<f32>,
+}
+
+pub struct KeptPowerLayer {
+    pub layer_id: String,
+    pub lasers: Vec<KeptPowerLaser>,
+}
+
+/// A miniature's layer read for its power as Vision's loader reads it: **the lasers that Vision keeps are the position's** (so a laser whose Z cannot be converted is dropped whole), **a power of
+/// any other length than the position's is unusable** (`NaN`, and not available), and so is a laser with no power channel or one that cannot be read. The library converts the power by the
+/// conversion that [`vision_power_conversion`] gives.
+pub fn kept_power_layer(
+    miniature: &str,
+    position: usize,
+    selection: &ReadSelection,
+    user: Option<&PowerConversion>,
+) -> KeptPowerLayer {
+    let kept = kept_layer(miniature, position, selection, &ZCalibrationOverride::new());
+    let opened = open(miniature_path(miniature)).expect("the miniature opens");
+    let source = opened.source();
+    let layer = source.layers().expect("the layers")[position];
+    let detail = source.layer_meta(layer).expect("the layer");
+
+    let mut lasers = Vec::new();
+    for laser in &kept.lasers {
+        let found = &detail.lasers[laser.index];
+        let conversion = vision_power_conversion(user, laser.parameters.as_ref());
+        let request =
+            PowerRequest::new(layer, found.key.clone(), conversion).with_selection(*selection);
+        let (available, watts) = match convert_power(source, &request, &ReadContext::new())
+            .expect("a miniature reads")
+        {
+            Ok(power) if power.len() == laser.n => (true, power.into_parts().0),
+            Ok(_) | Err(PowerUnavailable::NoChannel | PowerUnavailable::Unreadable { .. }) => {
+                (false, vec![f32::NAN; laser.n])
+            }
+            // the conversions of a miniature are the file's or the user's, which the library accepts; anything else is a fault of the test
+            Err(other) => panic!("laser {}: {other}", found.key.number),
+        };
+        lasers.push(KeptPowerLaser {
+            index: laser.index,
+            n: laser.n,
+            available,
+            watts,
+        });
+    }
+    KeptPowerLayer {
+        layer_id: format!("Layer_{layer}"),
+        lasers,
     }
 }

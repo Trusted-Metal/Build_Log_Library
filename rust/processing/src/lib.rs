@@ -47,6 +47,10 @@
 //! * [`spot_size_access`]: **the spot size of a laser from a file**, through any `BuildSource`: the request, the caller's explicit bundle of answers, and the two accessors (IP-27 phase 27J,
 //!   decision D27-24).
 //! * [`time_shift`]: **the time shift** of a position series by its offset, with the timestamps it needs: Vision's algorithm, to the last bit, behind a stage that shifts only positions.
+//! * [`power_access`]: **the power of a laser from a file, converted by a conversion the caller gives**, through any `BuildSource` (IP-30 phase 30D): the rows chosen with the request's selection, the
+//!   power read through them and converted; a power that cannot be had says why and does not lose the laser's position. **The conversion is the request's and is required** (decision D30-4).
+//! * [`power_conversion`]: **the conversion of a laser's volts to watts** by a conversion the caller gives, an equation, a line or "unchanged": Vision's evaluation, to the last bit, with no default and no
+//!   machine in the library (IP-30 phase 30C).
 //! * [`smoothing`]: **kernel smoothing and XY velocity** of selected position columns, preserving their native sample indices.
 //!
 //! **The library reports and the caller decides what a report means** (decision D27-18): an absent value is reported as absent, and Vision supplies its own defaults, applies its own rules and
@@ -61,6 +65,8 @@ pub mod calibration;
 pub mod correction_inputs;
 mod laser_facts;
 pub mod position_access;
+pub mod power_access;
+pub mod power_conversion;
 pub mod smoothing;
 pub mod spot_size;
 pub mod spot_size_access;
@@ -92,6 +98,8 @@ pub use correction_inputs::{
     XyCalibration,
 };
 pub use position_access::{laser_position, LaserPosition, PositionRequest};
+pub use power_access::{convert_power, ConvertedPower, PowerRequest, PowerUnavailable};
+pub use power_conversion::{volts_to_watts, PowerConversion, PowerConverter, PowerRefusal};
 pub use smoothing::{
     generate_kernel, smooth_column, speed_xy, velocity_column, KernelDirection, KernelOrder,
     KernelShape, SmoothingParams,
