@@ -223,6 +223,9 @@ pub const ACTUAL_POSITION_TIMING_OFFSET: &str = "Actual_Position_Timing_Offset";
 pub const COMMANDED_POSITION_TIMING_OFFSET: &str = "Commanded_Position_Timing_Offset";
 /// The protocol of the link to the scanner card (`SL2-100`, `XY2-100E`): one for the laser, which every axis shares.
 pub const COMMUNICATION_PROTOCOL: &str = "Communication_Protocol";
+/// The two protocols the Model names; any other text is kept as it is written.
+pub const PROTOCOL_SL2_100: &str = "SL2-100";
+pub const PROTOCOL_XY2_100: &str = "XY2-100";
 pub const BEAM_WAIST_MAJOR: &str = "Beam_Waist_Major";
 pub const BEAM_WAIST_MINOR: &str = "Beam_Waist_Minor";
 pub const BEAM_WAIST_OFFSET_Z: &str = "Beam_Waist_Offset_Z";

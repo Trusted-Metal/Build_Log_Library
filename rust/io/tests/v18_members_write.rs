@@ -29,7 +29,8 @@ use build_log_io::adapters::v18::input::{
 };
 use build_log_io::adapters::v18::layout::{self, ChunkEntry, EndJson, LayerRecord};
 use build_log_io::adapters::v18::write::{recover, BuildWriter, Finish, Options, Start};
-use build_log_model::{Axis, CapturedEncoding, ErrorKind};
+use build_log_io::dispatch::{open, production};
+use build_log_model::{Axis, CapturedEncoding, ErrorKind, GalvoProtocol, LaserKey};
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -1097,4 +1098,50 @@ fn what_this_layout_cannot_store_is_refused_before_a_file_is_made() {
         },
         "an axis with no stream",
     );
+}
+
+#[test]
+fn what_a_laser_was_written_with_is_what_the_reader_gives_back() {
+    let dir = TempDir::new("params-roundtrip");
+    let (path, _) = finished(&dir, 2);
+    let opened = open(production(), &path).unwrap();
+    let build = opened.source().build().unwrap();
+    assert_eq!(build.context.machine_serial.as_deref(), Some("M-1"));
+
+    let laser = build.laser(&LaserKey::new("Laser_1", 1)).unwrap();
+    let p = laser.parameters.as_ref().expect("the laser's parameters");
+    // the attributes, with the unit that went with them
+    let wavelength = p.light_source.wavelength.as_ref().unwrap();
+    assert_eq!(wavelength.value, 1070.0);
+    assert_eq!(wavelength.unit.id.as_deref(), Some("nm"));
+    // the axes: each stream has its own resolution, and the protocol is the laser's, shared by its axes
+    assert_eq!(p.galvo_x.actual_bit_resolution, Some(18));
+    assert_eq!(p.galvo_x.commanded_bit_resolution, Some(16));
+    assert_eq!(p.galvo_x.smoothing_kernel.as_deref(), Some("GAUSSIAN"));
+    assert_eq!(p.galvo_x.smoothing_parameters, Some(60.0));
+    assert_eq!(p.galvo_x.protocol, Some(GalvoProtocol::Sl2100));
+    assert_eq!(p.galvo_y.protocol, Some(GalvoProtocol::Sl2100));
+    // laser 1 has no Z axis, and none is invented
+    assert_eq!(p.galvo_z.actual_bit_resolution, None);
+    assert_eq!(p.galvo_z.protocol, None);
+    // the build's sample period, which every laser shares
+    assert!(p.scanner_card.sample_period.is_some());
+
+    // the captured width is on the channel, with the encoding the writer said (and none where it did not)
+    let width = |name: &str| {
+        laser
+            .channels
+            .iter()
+            .find(|c| c.key.name() == Some(name))
+            .and_then(|c| c.captured_width)
+    };
+    assert_eq!(
+        width("Actual_X").map(|w| (w.bits, w.encoding)),
+        Some((18, CapturedEncoding::TwosComplement))
+    );
+    assert_eq!(
+        width("Commanded_X").map(|w| (w.bits, w.encoding)),
+        Some((16, CapturedEncoding::Unknown))
+    );
+    assert_eq!(width("Actual_Y"), None);
 }

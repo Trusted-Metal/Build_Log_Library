@@ -31,6 +31,7 @@ mod index;
 mod laser;
 mod leaves;
 mod live;
+mod parameters;
 mod pq;
 mod read;
 mod sensors;

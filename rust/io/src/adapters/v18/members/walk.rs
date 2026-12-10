@@ -25,14 +25,15 @@ use std::sync::Arc;
 
 use build_log_model::{
     Accuracy, AttrValue, BuildIdentity, BuildMeta, BuildOverview, ChannelDType, ChannelDescriptor,
-    ChannelKey, ClockClass, EnumLabels, Error, ErrorKind, EventKind, EventPart, EventSeries,
-    ExtraAttribute, LaserInLayer, LaserKey, LaserLayerMeta, LaserMeta, LayerDetail, LayerId,
-    LayerMeta, NumericType, Outcome, Presence, Quantity, StoredAs, TextCharset, TimeAxis,
+    ChannelKey, ChannelKind, ClockClass, EnumLabels, Error, ErrorKind, EventKind, EventPart,
+    EventSeries, ExtraAttribute, LaserInLayer, LaserKey, LaserLayerMeta, LaserMeta, LayerDetail,
+    LayerId, LayerMeta, NumericType, Outcome, Presence, Quantity, StoredAs, TextCharset, TimeAxis,
     TimeValue, TimeWindow, Unit, UnitSource,
 };
 
 use super::super::layout::{self, LaserJson};
 use super::contents::Contents;
+use super::parameters::{captured_width, parameters_of};
 use crate::toolkit::lasers::ChannelSpec;
 use crate::toolkit::meta::Walk;
 
@@ -115,6 +116,8 @@ impl MembersWalk {
             source_mcf_hash: Some(b.source_mcf_hash.clone()),
         };
         let mut build = BuildMeta::new(identity);
+        build.context.machine_serial =
+            (!b.machine_serial.is_empty()).then(|| b.machine_serial.clone());
         build.layer_thickness = Some(Quantity::from_file(
             f64::from(b.layer_thickness),
             Some(&b.layer_thickness_units),
@@ -175,6 +178,12 @@ impl MembersWalk {
             .iter()
             .map(|spec| {
                 let mut d = descriptor(spec);
+                let width = match &spec.kind {
+                    ChannelKind::ActualPosition { axis } => captured_width(laser, *axis, true),
+                    ChannelKind::CommandedPosition { axis } => captured_width(laser, *axis, false),
+                    _ => None,
+                };
+                d.captured_width = width;
                 d.presence
                     .insert(LayerId(layer), Presence::from_count(rows));
                 d
@@ -245,6 +254,7 @@ impl Walk for MembersWalk {
         }
         for laser in &self.contents.build.lasers {
             let mut meta = LaserMeta::new(laser_key(laser.number));
+            meta.parameters = Some(parameters_of(laser, Some(self.period())));
             for &layer in &self.contents.layers {
                 let (entry, channels) = self.laser_in_layer(layer, laser);
                 meta.layers.insert(LayerId(layer), entry);

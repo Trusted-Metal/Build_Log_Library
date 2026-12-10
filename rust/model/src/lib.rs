@@ -80,7 +80,8 @@ pub use overview::{BuildOverview, LaserInLayer, LaserOverview, LayerDetail};
 pub use params::{
     Equation, EquationKind, GalvoParameters, GalvoProtocol, LaserParameters, LightSourceParameters,
     NamedConstant, OpticalTrainParameters, ParameterValue, ScannerCardParameters,
-    ScannerParameters, BIT_RESOLUTION_GLOBAL, SCAN_HEAD_OFFSET_SIGN_OPPOSITE,
+    ScannerParameters, BIT_RESOLUTION_GLOBAL, RAYLEIGH_LENGTH_ONE_VALUE,
+    SCAN_HEAD_OFFSET_SIGN_OPPOSITE,
 };
 pub use provenance::{JoinStatus, NotReadCause, Origin, Origins, Provenance};
 pub use quality::{Outcome, QualityRecord};

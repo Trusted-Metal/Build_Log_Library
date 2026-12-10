@@ -103,6 +103,44 @@ build.lbl
 
 Names in the JSON members are the names `v18.md` uses for the attributes they replace, so the meaning of every field stays documented in one place. **implemented**
 
+### 3.1 What a laser holds in `build.json`
+
+A laser's entry has its `Number`, its `Axes`, its `Attributes` and its `Corrections`. The build has `Machine_Serial` (the machine's serial number, copied from the machine configuration so that the build log has it on its own; absent when not known) and the one `Sample_Period` (seconds) that every laser shares.
+
+**`Axes`** is the list of the axes the laser's scanner has, and so of its position columns: an entry `X` makes `Actual_X` and `Commanded_X`. Each entry:
+
+```json
+{ "Axis": "X",
+  "Actual":    { "Bit_Resolution": 18, "Encoding": "TwosComplement" },
+  "Commanded": { "Bit_Resolution": 16 },
+  "Smoothing": { "Kernel": "GAUSSIAN", "Parameters": 60.0 } }
+```
+
+* `Actual` and `Commanded` are present for the streams the machine records, and each says the bits the hardware delivered (`Bit_Resolution`) and how they are read (`Encoding`: `Unsigned`, `TwosComplement` or `OffsetBinary`). Either may be absent when not known; nothing is guessed. A position is stored signed in both ClearBox protocols, because the capture decodes the wire form before it stores it.
+* `Smoothing` applies to the actual position. `Kernel` is text (`GAUSSIAN` is the only one so far) and `Parameters` is in **microseconds**. The library only carries it.
+* The axes are `X`, `Y` and `Z`. **Focus** has no columns in this container version: it arrives with the neutral writer, and a writer refuses it until then.
+* `Channels`, a list of column names, is the form that files made up to ClearBox Capture rc.10 have. It is **read when there are no `Axes`, and never written.** Those files also hold one `Actual_Bit_Resolution` and one `Commanded_Bit_Resolution` for the laser, which the reader gives to each axis the laser has, saying that the value was global.
+
+**`Attributes`** hold these and no others (a writer refuses any other name, so that nothing is added without being discussed). A number's unit is the text of the attribute of the same name with `_units`. The names follow V18's own where it renamed one, and V17's where it did not.
+
+| Attribute | Kind | Meaning |
+|---|---|---|
+| `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | number + unit | The scan head's offsets and rotation. |
+| `Nominal_Working_Distance` | number + unit | The scan head to the build plane. It is V17's `Scanner_Offset_Z` under a better name, **with the value copied**; the Z conversion uses it where V17 used the offset. |
+| `Scan_Head_Field_Size_X`, `_Y`, `_Z` | number + unit | The scan field of each axis. |
+| `Wavelength` | number + unit | The laser's wavelength. |
+| `Power_Min_Actual`, `Power_Max_Actual` | number + unit | The power limits. |
+| `Actual_Position_Timing_Offset`, `Commanded_Position_Timing_Offset` | whole number | The scanner card's offsets in samples, as recorded: their unit is not stated, and their sign depends on the protocol (Vision negates them unless the protocol is XY2). |
+| `Communication_Protocol` | text | `SL2-100`, `XY2-100` or the text as written; the laser's, shared by its axes. |
+| `Beam_Waist_Major`, `Beam_Waist_Minor`, `Beam_Waist_Offset_Z` | number + unit | The beam waist and its offset. |
+| `M2_Major`, `M2_Minor` | number | The beam quality. |
+| `Major_Axis_Angle` | number + unit | The beam's major axis. |
+| `Rayleigh_Length_Major`, `Rayleigh_Length_Minor` | number + unit | Both are stored as recorded. A file that holds the first form's single `Rayleigh_Length` is read as that value for both. |
+| `Thermal_Lensing_Focal_Plane_Shift`, `Thermal_Lensing_Threshold` | number + unit | The shift of the focal plane and the threshold of the test. |
+| `Thermal_Lensing_Test_Passed` | 0 or 1 | The result of the test. |
+
+Not stored, so a reader returns nothing for it (decisions of `docs/raw-contract-and-conversion.md`, section 11a): the build plate, the layer thickness and the layer's start and end time, the correction grid's extents, and the descriptive attributes that Vision does not use.
+
 ---
 
 ## 4. Laser members

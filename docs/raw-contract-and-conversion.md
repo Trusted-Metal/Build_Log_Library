@@ -123,11 +123,11 @@ Under C1, V18 returns the Model's shape for everything the data file holds, and 
 | `Actual_Bit_Resolution`, `Commanded_Bit_Resolution`, and the smoothing | per axis, as `Axes[]` (C11) | each stream's `CapturedWidth` (C18), the axis's smoothing |
 | `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | laser | `scanner.offset_x`, `offset_y`, `rotation` |
 | `Nominal_Working_Distance` | laser | `scanner.offset_z`: the V17 `Scanner_Offset_Z` renamed, value copied (section 11a) |
-| `Scan_Head_Field_Size_X/Y/Z` (*proposed*) | laser | `scanner.field_size_x/y/z` |
+| `Scan_Head_Field_Size_X/Y/Z` | laser | `scanner.field_size_x/y/z` |
 | `Actual_Position_Timing_Offset`, `Commanded_Position_Timing_Offset` | laser | the scanner card's timing offsets, as recorded |
 | `Communication_Protocol` | laser | `scanner.protocol` |
 | `Wavelength` | laser | `light_source.wavelength` |
-| `Power_Min`, `Power_Max` (*proposed*; V17's `Power_Min_Actual`, `Power_Max_Actual`) | laser | `light_source.power_min`, `power_max` |
+| `Power_Min_Actual`, `Power_Max_Actual` (V17's names; the older `Power_Min` and `Power_Max` are not carried) | laser | `light_source.power_min`, `power_max` |
 | `Beam_Waist_Major`, `Beam_Waist_Minor`, `Beam_Waist_Offset_Z`, `M2_Major`, `M2_Minor`, `Major_Axis_Angle` | laser | the optics, as recorded |
 | `Thermal_Lensing_Focal_Plane_Shift`, `Thermal_Lensing_Threshold`, `Thermal_Lensing_Test_Passed` | laser | the thermal-lensing values, with units |
 | `Rayleigh_Length_Major`, `Rayleigh_Length_Minor` (C13) | laser | `optics.rayleigh_length_major` and `_minor`, as recorded; a file with only the single first-fixture `Rayleigh_Length` gives it for both |
@@ -179,7 +179,7 @@ The library does not use MCF values (C9). It gives an app what it needs to read 
 |---|---|---|
 | 0 | This plan, reviewed. The open items in section 11 answered. | Reviewed plan. |
 | 1 | The raw contract in the Model, `Axis` opened, a read addressed by kind in every adapter, and the V18 reader completed (section 5). | The same raw payload from the V16, V17 and V18 miniatures; V18 returns what it stores. |
-| 2 | The neutral writer on the raw contract; V18 implements it; the original layer end time. | tauri's sink writes through the facade. |
+| 2 | The neutral writer on the raw contract; V18 implements it (and gets the **Focus** columns, with the reader); the original layer end time. | tauri's sink writes through the facade. |
 | 3 | The conversion engine: plan, policy, report, provenance, `.part`, resume, verify, images. Manifests for V16 to V18 and V17 to V18. | A V17 miniature with images converts to V18 and compares equal; the 32 GB file converts. |
 | 4 | The MCF member handle and hook. Independent of phases 1 to 3. | The spike's check as a test, on the MCF library's reference configuration. |
 | 5 | Stage choice in processing. Independent. | Requests stop at the chosen stage. |

@@ -52,6 +52,11 @@ pub const SCAN_HEAD_OFFSET_SIGN_OPPOSITE: &str =
 pub const BIT_RESOLUTION_GLOBAL: &str =
     "bit resolution: one value in the file for every laser and axis";
 
+/// What the origin of a laser's two Rayleigh lengths says when the file held one value for the laser, and the adapter gave it to both beam axes: the beam is taken as circular (the choice Vision makes
+/// when one of two beam values is missing).
+pub const RAYLEIGH_LENGTH_ONE_VALUE: &str =
+    "Rayleigh length: one value in the file for both beam axes; a circular beam";
+
 /// The protocol a galvo is driven with. Only the words that are known are named, and they are matched exactly as written.
 // open-domain: a machine may use a protocol that nobody has listed, and it is kept as the file spells it
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -268,13 +273,23 @@ impl LaserParameters {
         LaserParameters::default()
     }
 
-    /// The parameters of one axis's galvo. An axis added to [Axis] is a compile error here until it has a home.
+    /// The parameters of one axis's galvo. An axis added to [`Axis`] is a compile error here until it has a home.
     pub fn galvo(&self, axis: Axis) -> &GalvoParameters {
         match axis {
             Axis::X => &self.galvo_x,
             Axis::Y => &self.galvo_y,
             Axis::Z => &self.galvo_z,
             Axis::Focus => &self.galvo_focus,
+        }
+    }
+
+    /// The same, to set.
+    pub fn galvo_mut(&mut self, axis: Axis) -> &mut GalvoParameters {
+        match axis {
+            Axis::X => &mut self.galvo_x,
+            Axis::Y => &mut self.galvo_y,
+            Axis::Z => &mut self.galvo_z,
+            Axis::Focus => &mut self.galvo_focus,
         }
     }
 
