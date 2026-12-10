@@ -24,12 +24,12 @@ use build_log_archive::{
     member_at, ExpectedMember, FileArchive, MemberSource, SealMember, Walker, CONTAINER_VERSION,
 };
 use build_log_io::adapters::v18::input::{
-    Attr, BuildInfo, Calibration, CorrectionSet, LaserBlock, LaserInfo, LaserWindow,
-    PositionChannels, PowerCalibration, RecordValue, SensorRecord,
+    Attr, AxisInfo, BuildInfo, Calibration, CorrectionSet, LaserBlock, LaserInfo, LaserWindow,
+    PositionChannels, PowerCalibration, RecordValue, SensorRecord, SmoothingInfo, StreamInfo,
 };
 use build_log_io::adapters::v18::layout::{self, ChunkEntry, EndJson, LayerRecord};
 use build_log_io::adapters::v18::write::{recover, BuildWriter, Finish, Options, Start};
-use build_log_model::ErrorKind;
+use build_log_model::{Axis, CapturedEncoding, ErrorKind};
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -66,10 +66,26 @@ impl Drop for TempDir {
 fn info() -> BuildInfo {
     let mut l1 = LaserInfo::new(1, PositionChannels::XY);
     l1.attributes = vec![
-        ("Bit_Resolution".into(), Attr::Int(20)),
-        ("Wavelength_nm".into(), Attr::Float(1070.0)),
-        ("Head".into(), Attr::Text("A".into())),
+        ("Wavelength".into(), Attr::Float(1070.0)),
+        ("Wavelength_units".into(), Attr::Text("nm".into())),
+        (
+            "Communication_Protocol".into(),
+            Attr::Text("SL2-100".into()),
+        ),
     ];
+    // each stream has its own bit resolution, and the X axis is smoothed
+    l1.axes[0].actual = Some(StreamInfo {
+        bit_resolution: Some(18),
+        encoding: Some(CapturedEncoding::TwosComplement),
+    });
+    l1.axes[0].commanded = Some(StreamInfo {
+        bit_resolution: Some(16),
+        encoding: None,
+    });
+    l1.axes[0].smoothing = Some(SmoothingInfo {
+        kernel: Some("GAUSSIAN".into()),
+        parameters: Some(60.0),
+    });
     l1.corrections = Some(CorrectionSet {
         file: b"correction file bytes".to_vec(),
         file_attributes: vec![("Name".into(), Attr::Text("a.fc3".into()))],
@@ -83,6 +99,7 @@ fn info() -> BuildInfo {
     BuildInfo {
         build_id: "build-42".into(),
         layer_thickness: 0.03,
+        machine_serial: "M-1".into(),
         sample_period_s: 1e-5,
         software_name: "ClearBox Capture".into(),
         software_version: "1.1.0".into(),
@@ -216,8 +233,8 @@ fn write_layers(w: &mut BuildWriter, layers: u32, first: u32) -> Written {
             if l.number == 2 && layer % 2 == 0 {
                 continue;
             }
-            let s = Samples::make(layer, l.number, 700 + layer as usize * 37, l.channels);
-            s.append(w, l.number, l.channels, 123);
+            let s = Samples::make(layer, l.number, 700 + layer as usize * 37, l.channels());
+            s.append(w, l.number, l.channels(), 123);
             windows.push(LaserWindow {
                 laser: l.number,
                 start_us: i64::from(layer) * 1_000_000,
@@ -396,18 +413,44 @@ fn build_json_holds_the_build_level_the_lasers_their_corrections_and_the_sensors
     let b: layout::BuildJson = json(&a, layout::BUILD_MEMBER);
     assert_eq!(b.build_id, "build-42");
     assert_eq!(b.software, "ClearBox Capture v1.1.0");
+    // the axes are the laser's channels, and the first form's list of names is not written
+    assert!(b.lasers[0].channels.is_empty());
     assert_eq!(
-        b.lasers[0].channels,
+        b.lasers[0].position_columns(),
         ["Actual_X", "Actual_Y", "Commanded_X", "Commanded_Y"]
     );
-    assert_eq!(b.lasers[1].channels.len(), 6);
+    assert_eq!(b.lasers[1].position_columns().len(), 6);
+    let x = &b.lasers[0].axes[0];
+    assert_eq!(x.axis, "X");
     assert_eq!(
-        b.lasers[0].attributes["Bit_Resolution"],
-        layout::JsonAttr::Int(20)
+        x.actual,
+        Some(layout::StreamJson {
+            bit_resolution: Some(18),
+            encoding: Some("TwosComplement".into())
+        })
     );
     assert_eq!(
-        b.lasers[0].attributes["Wavelength_nm"],
+        x.commanded,
+        Some(layout::StreamJson {
+            bit_resolution: Some(16),
+            encoding: None
+        })
+    );
+    assert_eq!(
+        x.smoothing,
+        Some(layout::SmoothingJson {
+            kernel: Some("GAUSSIAN".into()),
+            parameters: Some(60.0)
+        })
+    );
+    assert_eq!(b.machine_serial, "M-1");
+    assert_eq!(
+        b.lasers[0].attributes["Wavelength"],
         layout::JsonAttr::Float(1070.0)
+    );
+    assert_eq!(
+        b.lasers[0].attributes["Communication_Protocol"],
+        layout::JsonAttr::Text("SL2-100".into())
     );
     let c = b.lasers[0].corrections.as_ref().unwrap();
     assert_eq!(
@@ -1006,4 +1049,52 @@ fn every_chunk_entry_points_at_its_member() {
             sha256(&raw[c.offset as usize..(c.offset + c.size) as usize])
         );
     }
+}
+
+#[test]
+fn what_this_layout_cannot_store_is_refused_before_a_file_is_made() {
+    let refused = |edit: &dyn Fn(&mut LaserInfo), why: &str| {
+        let dir = TempDir::new("refused");
+        let mut info = info();
+        edit(&mut info.lasers[0]);
+        let path = dir.path("x.lbl");
+        let error = BuildWriter::create(&path, &info, &start(), small_options())
+            .err()
+            .unwrap_or_else(|| panic!("{why}: it was written"));
+        assert!(
+            matches!(error.kind(), ErrorKind::ValidationError { .. }),
+            "{why}: {error}"
+        );
+        assert!(!path.exists(), "{why}: a file was made");
+    };
+    // an attribute that is not in the vocabulary (a unit of one that is, is)
+    refused(
+        &|l| l.attributes.push(("Head".into(), Attr::Text("A".into()))),
+        "an attribute outside the vocabulary",
+    );
+    // the first form's attributes are read, and never written
+    refused(
+        &|l| {
+            l.attributes
+                .push(("Rayleigh_Length".into(), Attr::Float(3.2)))
+        },
+        "a legacy attribute",
+    );
+    // an axis this layout has no columns for
+    refused(
+        &|l| l.axes.push(AxisInfo::both(Axis::Focus)),
+        "an axis without columns",
+    );
+    refused(&|l| l.axes.push(AxisInfo::both(Axis::X)), "an axis twice");
+    refused(
+        &|l| {
+            l.axes.push(AxisInfo {
+                axis: Axis::Z,
+                actual: None,
+                commanded: None,
+                smoothing: None,
+            })
+        },
+        "an axis with no stream",
+    );
 }

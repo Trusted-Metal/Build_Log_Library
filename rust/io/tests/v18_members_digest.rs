@@ -61,7 +61,7 @@ const RUNTIME_CONFIG: &str = "machine_configuration/clearbox_runtime_config.json
 
 fn info() -> BuildInfo {
     let mut l1 = LaserInfo::new(1, PositionChannels::XY);
-    l1.attributes = vec![("Bit_Resolution".into(), Attr::Int(20))];
+    l1.attributes = vec![("Wavelength".into(), Attr::Float(1070.0))];
     l1.corrections = Some(CorrectionSet {
         file: b"correction file bytes".to_vec(),
         file_attributes: vec![("Name".into(), Attr::Text("a.fc3".into()))],
@@ -72,6 +72,7 @@ fn info() -> BuildInfo {
     BuildInfo {
         build_id: "digest-1".into(),
         layer_thickness: 0.03,
+        machine_serial: String::new(),
         sample_period_s: 1e-5,
         software_name: "ClearBox Capture".into(),
         software_version: "1.1.0".into(),

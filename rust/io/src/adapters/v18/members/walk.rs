@@ -72,12 +72,13 @@ fn descriptor(spec: &ChannelSpec) -> ChannelDescriptor {
 
 /// The channels a laser has, in the layout's order: power, state, and the positions it has.
 pub(crate) fn specs_of(laser: &LaserJson) -> Vec<ChannelSpec> {
+    let positions = laser.position_columns();
     layout::channel_specs()
         .into_iter()
         .filter(|s| {
             s.dataset == layout::POWER
                 || s.dataset == layout::STATE
-                || laser.channels.iter().any(|c| c == s.dataset)
+                || positions.iter().any(|c| c == s.dataset)
         })
         .collect()
 }

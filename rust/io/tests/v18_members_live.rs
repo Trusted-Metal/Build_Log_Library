@@ -67,6 +67,7 @@ fn info() -> BuildInfo {
         source_mcf_hash: "abc".into(),
         software_name: "ClearBox Capture".into(),
         software_version: "1.1.0".into(),
+        machine_serial: String::new(),
         sample_period_s: 1e-5,
         lasers: vec![
             LaserInfo::new(1, PositionChannels::XY),

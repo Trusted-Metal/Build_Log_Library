@@ -60,7 +60,8 @@ use build_log_model::{Error, ErrorKind, Violation};
 use serde_json::json;
 
 use super::input::{
-    Attr, BuildInfo, Calibration, LaserBlock, LaserWindow, PositionChannels, SensorRecord,
+    Attr, AxisInfo, BuildInfo, Calibration, LaserBlock, LaserInfo, LaserWindow, PositionChannels,
+    SensorRecord, StreamInfo,
 };
 use super::layout::{
     self, AttachmentEntry, AttachmentRecord, BuildJson, ChunkEntry, EndJson, JsonAttr, LaserEntry,
@@ -182,12 +183,62 @@ fn json_attrs(attributes: &[(String, Attr)]) -> std::collections::BTreeMap<Strin
         .collect()
 }
 
-fn channel_names(channels: PositionChannels) -> Vec<String> {
-    layout::POSITIONS
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| channels.has(*k))
-        .map(|(_, n)| n.to_string())
+/// What a laser is handed must be something this layout can store: only the axes it has columns for, once each, with at least one stream; and only the attributes of its
+/// vocabulary (decision C12), each with a unit only where it has a number.
+fn check_laser(laser: &LaserInfo) -> Result<(), Error> {
+    for (k, entry) in laser.axes.iter().enumerate() {
+        let Some(name) = layout::axis_name(entry.axis) else {
+            return Err(invalid(format!(
+                "laser {} has the axis {:?}, which this layout has no columns for",
+                laser.number, entry.axis
+            )));
+        };
+        if laser.axes[..k].iter().any(|other| other.axis == entry.axis) {
+            return Err(invalid(format!(
+                "laser {} has the axis {name} twice",
+                laser.number
+            )));
+        }
+        if entry.actual.is_none() && entry.commanded.is_none() {
+            return Err(invalid(format!(
+                "the axis {name} of laser {} has neither an actual nor a commanded stream",
+                laser.number
+            )));
+        }
+    }
+    for (name, _) in &laser.attributes {
+        if !layout::is_laser_attribute(name) {
+            return Err(invalid(format!(
+                "`{name}` is not an attribute of a laser in this layout (docs/layouts/v18-members.md, section 3)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn stream_json(stream: &StreamInfo) -> layout::StreamJson {
+    layout::StreamJson {
+        bit_resolution: stream.bit_resolution,
+        encoding: stream
+            .encoding
+            .and_then(layout::encoding_name)
+            .map(str::to_string),
+    }
+}
+
+fn axes_json(axes: &[AxisInfo]) -> Vec<layout::AxisJson> {
+    axes.iter()
+        .filter_map(|entry| {
+            Some(layout::AxisJson {
+                axis: layout::axis_name(entry.axis)?.to_string(),
+                actual: entry.actual.as_ref().map(stream_json),
+                commanded: entry.commanded.as_ref().map(stream_json),
+                smoothing: entry.smoothing.as_ref().map(|s| layout::SmoothingJson {
+                    kernel: s.kernel.clone(),
+                    parameters: s.parameters,
+                }),
+            })
+        })
         .collect()
 }
 
@@ -329,6 +380,9 @@ impl BuildWriter {
                 )));
             }
         }
+        for laser in &info.lasers {
+            check_laser(laser)?;
+        }
         for (name, _) in &start.sensors {
             check_sensor_name(name)?;
         }
@@ -398,7 +452,8 @@ impl BuildWriter {
             };
             lasers_json.push(LaserJson {
                 number: laser.number,
-                channels: channel_names(laser.channels),
+                axes: axes_json(&laser.axes),
+                channels: Vec::new(),
                 attributes: json_attrs(&laser.attributes),
                 corrections,
             });
@@ -418,6 +473,7 @@ impl BuildWriter {
             software_version: info.software_version.clone(),
             software: format!("{} v{}", info.software_name, info.software_version),
             sample_period_s: info.sample_period_s,
+            machine_serial: info.machine_serial.clone(),
             lasers: lasers_json,
             sensors: start
                 .sensors
@@ -463,7 +519,7 @@ impl BuildWriter {
                 .iter()
                 .map(|l| LaserSlot {
                     number: l.number,
-                    channels: l.channels,
+                    channels: l.channels(),
                     open: None,
                 })
                 .collect(),

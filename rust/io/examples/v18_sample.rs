@@ -34,12 +34,13 @@ use std::time::{Duration, Instant};
 
 use build_log_io::adapters::v18::write::{
     Attr, BuildInfo, BuildWriter, Calibration, CorrectionSet, Finish, LaserBlock, LaserInfo,
-    Options, PositionChannels, PowerCalibration, RecordValue, SensorRecord, Start,
+    Options, PositionChannels, PowerCalibration, RecordValue, SensorRecord, Start, StreamInfo,
 };
 use build_log_io::container::{
     append_members, AppendOptions, ExpectedMember, MemberSource, SealMember,
 };
 use build_log_io::dispatch::{follow, open, production};
+use build_log_model::CapturedEncoding;
 
 /// The number of layers and the exposure of each, in nanoseconds: `--layers` and `--exposure-ms`.
 static SIZE: OnceLock<(u32, u64)> = OnceLock::new();
@@ -501,12 +502,12 @@ fn laser_attributes(number: u32) -> Vec<(String, Attr)> {
         (86.074, -21.695, 180.0)
     };
     vec![
-        ("Actual_Bit_Resolution".into(), Attr::Int(20)),
-        ("Commanded_Bit_Resolution".into(), Attr::Int(20)),
         ("Nominal_Working_Distance".into(), Attr::Float(670.0)),
         ("Nominal_Working_Distance_units".into(), text("mm")),
-        ("Rayleigh_Length".into(), Attr::Float(3.236)),
-        ("Rayleigh_Length_units".into(), text("mm")),
+        ("Rayleigh_Length_Major".into(), Attr::Float(3.236)),
+        ("Rayleigh_Length_Major_units".into(), text("mm")),
+        ("Rayleigh_Length_Minor".into(), Attr::Float(3.236)),
+        ("Rayleigh_Length_Minor_units".into(), text("mm")),
         ("Scan_Head_Offset_X".into(), Attr::Float(x)),
         ("Scan_Head_Offset_X_units".into(), text("mm")),
         ("Scan_Head_Offset_Y".into(), Attr::Float(y)),
@@ -724,13 +725,23 @@ fn main() {
         source_mcf_hash: mcf_hash,
         software_name: "ClearBox Capture".into(),
         software_version: "1.0.0-sample".into(),
+        machine_serial: String::new(),
         sample_period_s: SAMPLE_PERIOD_NS as f64 / 1e9,
         lasers: (1..=2)
-            .map(|number| LaserInfo {
-                number,
-                channels: PositionChannels::XYZ,
-                attributes: laser_attributes(number),
-                corrections: Some(corrections(number)),
+            .map(|number| {
+                let mut laser = LaserInfo::new(number, PositionChannels::XYZ);
+                // an SL2-100 machine: every stream is 20 bits, two's complement
+                let stream = StreamInfo {
+                    bit_resolution: Some(20),
+                    encoding: Some(CapturedEncoding::TwosComplement),
+                };
+                for axis in &mut laser.axes {
+                    axis.actual = Some(stream);
+                    axis.commanded = Some(stream);
+                }
+                laser.attributes = laser_attributes(number);
+                laser.corrections = Some(corrections(number));
+                laser
             })
             .collect(),
     };

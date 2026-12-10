@@ -12,6 +12,8 @@
 //! What a V18 writer is handed: the build's identity, its lasers and their corrections, blocks of laser samples, each laser's window in a layer, and sensor records.
 //! The HDF5 writer ([`super::write`]) and the members writer ([`super::members`]) take the same.
 
+use build_log_model::{Axis, CapturedEncoding};
+
 /// An attribute that the writer is handed and writes as it is: the caller names it, so that no name of the file is spelled here but the layout's.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attr {
@@ -70,24 +72,90 @@ impl PositionChannels {
     }
 }
 
+/// What decodes one stream of an axis: the bits the hardware delivered and how they are read. Either may be unknown, and then it is not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StreamInfo {
+    pub bit_resolution: Option<u8>,
+    pub encoding: Option<CapturedEncoding>,
+}
+
+/// How an axis's actual position is smoothed: the kernel (`GAUSSIAN` is the only one so far) and its parameter, in microseconds. The library only carries it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SmoothingInfo {
+    pub kernel: Option<String>,
+    pub parameters: Option<f64>,
+}
+
+/// One axis of a laser's scanner. A stream that is `None` does not exist: the machine does not record it, and its layers hold no column for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AxisInfo {
+    pub axis: Axis,
+    pub actual: Option<StreamInfo>,
+    pub commanded: Option<StreamInfo>,
+    pub smoothing: Option<SmoothingInfo>,
+}
+
+impl AxisInfo {
+    /// An axis that records both of its streams, with nothing known of how they are decoded.
+    pub fn both(axis: Axis) -> Self {
+        AxisInfo {
+            axis,
+            actual: Some(StreamInfo::default()),
+            commanded: Some(StreamInfo::default()),
+            smoothing: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LaserInfo {
     pub number: u32,
-    /// Which position channels the laser has.
-    pub channels: PositionChannels,
-    /// The laser's own attributes (bit resolutions, scan head offset, wavelength, ...), written as they are.
+    /// The axes the laser's scanner has, with what decodes each stream. **This says which position channels the laser has** ([`LaserInfo::channels`]).
+    pub axes: Vec<AxisInfo>,
+    /// The laser's own attributes (scan head offset, wavelength, beam, ...), written as they are. A name that is not in the layout's vocabulary is refused.
     pub attributes: Vec<(String, Attr)>,
     pub corrections: Option<CorrectionSet>,
 }
 
 impl LaserInfo {
+    /// A laser with the axes that `channels` says it has, and nothing known of how their streams are decoded.
     pub fn new(number: u32, channels: PositionChannels) -> Self {
+        let axes = [Axis::X, Axis::Y, Axis::Z]
+            .into_iter()
+            .enumerate()
+            .filter(|(k, _)| channels.has(*k) || channels.has(k + 3))
+            .map(|(k, axis)| AxisInfo {
+                axis,
+                actual: channels.has(k).then(StreamInfo::default),
+                commanded: channels.has(k + 3).then(StreamInfo::default),
+                smoothing: None,
+            })
+            .collect();
         LaserInfo {
             number,
-            channels,
+            axes,
             attributes: Vec::new(),
             corrections: None,
         }
+    }
+
+    /// The position channels the axes have. An axis that this layout has no column for is not here (the writer refuses it).
+    pub fn channels(&self) -> PositionChannels {
+        let mut channels = PositionChannels {
+            actual: [false; 3],
+            commanded: [false; 3],
+        };
+        for entry in &self.axes {
+            let k = match entry.axis {
+                Axis::X => 0,
+                Axis::Y => 1,
+                Axis::Z => 2,
+                _ => continue,
+            };
+            channels.actual[k] = entry.actual.is_some();
+            channels.commanded[k] = entry.commanded.is_some();
+        }
+        channels
     }
 }
 
@@ -108,6 +176,8 @@ pub struct BuildInfo {
     /// The software that makes the capture, for example `ClearBox Capture` and `1.0.2-rc.7`.
     pub software_name: String,
     pub software_version: String,
+    /// The machine's serial number, copied from the machine configuration so that the build log has it on its own. Empty where it is not known.
+    pub machine_serial: String,
     /// The sample period of the lasers, in seconds: one for the whole build.
     pub sample_period_s: f64,
     pub lasers: Vec<LaserInfo>,
