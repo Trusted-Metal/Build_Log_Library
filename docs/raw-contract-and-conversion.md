@@ -97,7 +97,7 @@ pub struct RawStream<T, S> {
 }
 ```
 
-- **`S` is the storage.** A read returns shared buffers. A write passes borrowed slices. The type is the same.
+- **As built (phase 1, `model/src/raw.rs`):** the reader's types hold shared buffers (`RawStream<T>` over `Shared<T>`) and are not generic over the storage; positions are `i32`, power `f32`, state `u8`. `captured` is an `Option`: the descriptor's width, else the axis's recorded bit resolution with the encoding `Unknown` (nothing is guessed). The writer (phase 2) takes a borrowed view of the same shape, so the reader's type and the writer's input stay one definition.
 - **Per axis, not per direction.** A laser holds the axes its scanner has, and the list is its `Axes` entry in `build.json` (C11). A scanner with no Z has no Z entry; one without a Focus stream has no Focus entry. Processing finds X and Y by kind, since the correction needs them together.
 - **`Axis` is closed today** by an explicit comment ("the physical axes do not grow"), and its doc misdescribes Z. It becomes X, Y, Z and Focus, open to more, with the definitions of C16. That is a recorded change under the CDM evolution checklist ([`models/cdm.md`](models/cdm.md)).
 - **Decode inputs travel with each stream:** one `CapturedWidth` (bit resolution and encoding, C18), and with the axis its smoothing. A version that does not hold one returns null. The encoding of a stored code is **signed** for both protocols: the HAL decodes the wire format to signed values before anything is stored (section 3a).
