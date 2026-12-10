@@ -32,13 +32,19 @@ use crate::error::{Error, ErrorKind, Violation};
 use crate::identity::{ByLayer, ChannelKey, Presence};
 use crate::units::{Unit, UnitSource};
 
-/// An axis of the scanner. `Z` is the focus axis, which is not the height of the build.
-// closed: a laser scans in X and Y and focuses along Z, and the physical axes do not grow
+/// An axis of the scanner. All four have the same shape: an actual and a commanded stream, each with its own bit resolution.
+///
+/// `X` and `Y` steer the beam. `Z` is typically used in place of an f-theta lens: it moves the focus along the beam path as the galvo steers, so the spot stays
+/// in focus as the distance to the last mirror changes; it is not the height of the build. `Focus` focuses the raw beam and changes the diameter of the beam
+/// waist while the beam stays in focus; it usually accompanies `Z`. A scanner has some subset of them, and a file lists the axes it records. A new axis is an
+/// added variant, which is why the enum is `non_exhaustive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Axis {
     X,
     Y,
     Z,
+    Focus,
 }
 
 /// What a channel records. Open: files and consumers bring kinds that nobody has listed, and those are carried as `Other` and are not drawn.
