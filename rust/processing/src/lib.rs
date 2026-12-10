@@ -9,7 +9,7 @@
 //
 // See the accompanying LICENSE file for the full terms of this agreement.
 
-//! The **Processing layer**: computation derived from Model data (decimation, corrections, conversions, level of detail).
+//! The **Processing layer**: computation derived from Model data (smoothing, corrections, conversions, level of detail).
 //!
 //! * **Layer:** above the Model, beside the IO layer. It works on Model values only, so it can run without HDF5.
 //! * **May depend on:** `build-log-model`. In tests only: `build-log-testkit` and `build-log-conformance`.
@@ -51,6 +51,7 @@
 //!   power read through them and converted; a power that cannot be had says why and does not lose the laser's position. **The conversion is the request's and is required** (decision D30-4).
 //! * [`power_conversion`]: **the conversion of a laser's volts to watts** by a conversion the caller gives, an equation, a line or "unchanged": Vision's evaluation, to the last bit, with no default and no
 //!   machine in the library (IP-30 phase 30C).
+//! * [`smoothing`]: **kernel smoothing and XY velocity** of selected position columns, preserving their native sample indices.
 //!
 //! **The library reports and the caller decides what a report means** (decision D27-18): an absent value is reported as absent, and Vision supplies its own defaults, applies its own rules and
 //! decides what a refused series means for a laser. The rest of the stages (spot size, decimation and corrections) arrive with their own phases.
@@ -66,6 +67,7 @@ mod laser_facts;
 pub mod position_access;
 pub mod power_access;
 pub mod power_conversion;
+pub mod smoothing;
 pub mod spot_size;
 pub mod spot_size_access;
 pub mod stage;
@@ -98,6 +100,10 @@ pub use correction_inputs::{
 pub use position_access::{laser_position, LaserPosition, PositionRequest};
 pub use power_access::{convert_power, ConvertedPower, PowerRequest, PowerUnavailable};
 pub use power_conversion::{volts_to_watts, PowerConversion, PowerConverter, PowerRefusal};
+pub use smoothing::{
+    generate_kernel, smooth_column, speed_xy, velocity_column, KernelDirection, KernelOrder,
+    KernelShape, SmoothingParams,
+};
 pub use spot_size::{
     actual_defocus, commanded_defocus, compute_spot_size, propagate, spot_size_from_z, BeamShape,
     SpotKernelInput, SpotSeries, SpotSize, SpotSizeResult, SPOT_SIZE_ALGORITHM_VERSION,

@@ -98,7 +98,7 @@ pub fn timestamps(native_index: &NativeIndex, origin_s: f64, native_period_s: f6
 // ---------------------------------------------------------------- the shifter
 
 /// A least-squares line `y = a + b x`: the intercept and the slope. One point, or a column of x that does not vary, gives a flat line at the mean.
-fn ols_fit(xs: &[f64], ys: &[f64]) -> (f64, f64) {
+pub(crate) fn ols_fit(xs: &[f64], ys: &[f64]) -> (f64, f64) {
     let n = xs.len() as f64;
     if n < 2.0 {
         return (ys.first().copied().unwrap_or(0.0), 0.0);

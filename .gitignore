@@ -16,3 +16,6 @@ __pycache__/
 /libhdf5-report/
 /docs/Build Log Library Map.html
 /docs/vision-handoff/
+# temporary files
+/tmp
+/temp
