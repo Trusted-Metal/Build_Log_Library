@@ -20,14 +20,15 @@
 //! `rust/build-log/tests/power_conversion_vectors.rs`.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use build_log_model::{
-    BuildIdentity, BuildMeta, BuildSource, CancelToken, ChannelDType, ChannelDescriptor,
-    ChannelKey, ChannelKind, ClockClass, ColumnData, ColumnRequest, ColumnSource, EnumLabels,
-    Equation, EquationKind, Error, ErrorKind, InMemorySource, LaserKey, LaserLayerMeta, LaserMeta,
-    LayerId, NativeIndex, NumericType, Presence, ReadContext, ReadSelection, Revision, Shared,
-    StateRows,
+    BuildIdentity, BuildMeta, BuildOverview, BuildSource, CancelToken, ChannelDType,
+    ChannelDescriptor, ChannelKey, ChannelKind, ClockClass, ColumnData, ColumnRequest,
+    ColumnSource, EnumLabels, Equation, EquationKind, Error, ErrorKind, InMemorySource, LaserKey,
+    LaserLayerMeta, LaserMeta, LayerDetail, LayerId, NativeIndex, NumericType, Presence,
+    ReadContext, ReadSelection, Revision, Shared, StateRows,
 };
 use build_log_processing::{
     convert_power, ConvertedPower, PowerConversion, PowerConverter, PowerRefusal, PowerRequest,
@@ -579,6 +580,109 @@ fn a_selection_that_needs_a_state_the_laser_lacks_says_so_and_a_stride_alone_doe
     let strided = request(line()).with_selection(ReadSelection::new().with_stride(3));
     let converted = ask(&source, &strided).expect("a stride needs no state");
     assert_eq!(converted.len(), 4);
+}
+
+/// A lazy file's source, as far as these tests need it: **the build cannot be had** (a layer elsewhere is damaged, and a lazy source reads every layer to make the build), and the overview
+/// names the first laser by another name of the same number (`Laser_01` where the layer records `Laser_1`), which is what sends an accessor that wants a calibration to the build.
+struct LazyWithADamagedLayer {
+    inner: InMemorySource,
+    builds_asked: AtomicUsize,
+}
+
+impl ColumnSource for LazyWithADamagedLayer {
+    fn read(&self, request: &ColumnRequest, context: &ReadContext) -> Result<ColumnData, Error> {
+        self.inner.read(request, context)
+    }
+}
+
+impl BuildSource for LazyWithADamagedLayer {
+    fn build(&self) -> Result<Arc<BuildMeta>, Error> {
+        self.builds_asked.fetch_add(1, Ordering::SeqCst);
+        Err(Error::new(ErrorKind::Corrupt {
+            detail: "a layer that the build holds is damaged".to_string(),
+        }))
+    }
+
+    fn revision(&self) -> Result<Revision, Error> {
+        self.inner.revision()
+    }
+
+    fn layer_meta(&self, layer: LayerId) -> Result<Arc<LayerDetail>, Error> {
+        self.inner.layer_meta(layer)
+    }
+
+    fn overview(&self) -> Result<Arc<BuildOverview>, Error> {
+        let mut overview = (*self.inner.overview()?).clone();
+        for named in &mut overview.lasers {
+            if named.key == first() {
+                named.key = LaserKey::new("Laser_01", 1);
+            }
+        }
+        Ok(Arc::new(overview))
+    }
+}
+
+#[test]
+fn a_laser_that_the_layer_records_never_asks_for_the_build_or_the_calibration() {
+    let lazy = LazyWithADamagedLayer {
+        inner: build(&Spec::of(10)),
+        builds_asked: AtomicUsize::new(0),
+    };
+    // the test is about the case that sends a request for a calibration to the build: the overview names the laser by another name of the same number
+    let overview = lazy.overview().expect("an overview");
+    assert!(
+        overview
+            .lasers
+            .iter()
+            .any(|named| named.key.key == "Laser_01"),
+        "the overview names the laser Laser_01"
+    );
+    let converted = convert_power(&lazy, &request(line()), &ReadContext::new())
+        .expect("a laser that the layer records needs no build")
+        .expect("a power");
+    assert_eq!(converted.len(), 10);
+    assert_eq!(
+        lazy.builds_asked.load(Ordering::SeqCst),
+        0,
+        "the power needs no calibration, so the build is not asked"
+    );
+    // a laser that the layer does not record has to ask the build, to say whether it is an absence or a failure, and a build that cannot be had is that failure's own error
+    let other = convert_power(
+        &lazy,
+        &PowerRequest::new(LAYER, second(), line()),
+        &ReadContext::new(),
+    );
+    assert!(other.is_err(), "{other:?}");
+    assert!(lazy.builds_asked.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn a_state_channel_that_the_layer_records_and_cannot_be_read_is_a_failure_of_the_rows_and_not_a_missing_state(
+) {
+    let on_only = request(line()).with_selection(ReadSelection::new().with_rows(StateRows::OnOnly));
+    // the layer records the state and its dataset is not there: the rows cannot be chosen, and the source's own reason is the answer
+    let unreadable = FailingRead {
+        inner: build(&Spec::of(10)),
+        channel: ChannelKey::new(["state"]),
+        kind: ErrorKind::NotPresent {
+            what: "the dataset of the state".to_string(),
+        },
+    };
+    let outcome = convert_power(&unreadable, &on_only, &ReadContext::new());
+    match outcome {
+        Err(error) => assert!(
+            matches!(error.kind(), ErrorKind::NotPresent { what } if what.contains("state")),
+            "{error:?}"
+        ),
+        other => panic!("expected the failure of the rows, got {other:?}"),
+    }
+    // and a layer that records no state channel for the laser is still "needs a state"
+    let mut no_state = Spec::of(10);
+    no_state.state = None;
+    assert_eq!(
+        ask(&build(&no_state), &on_only).expect_err("no state"),
+        PowerUnavailable::FilterNeedsState
+    );
 }
 
 // ---------------------------------------------------------------- the request

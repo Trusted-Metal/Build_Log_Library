@@ -44,7 +44,7 @@ use build_log_model::{
     SelectedColumn,
 };
 
-use crate::laser_facts::{column_cannot_be_read, with_facts};
+use crate::laser_facts::{column_cannot_be_read, lacks_the_state_channel, with_layer_facts};
 use crate::power_conversion::{PowerConversion, PowerConverter, PowerRefusal};
 use crate::stage::Stage;
 
@@ -299,8 +299,9 @@ pub fn convert_power(
     context: &ReadContext,
 ) -> Result<Result<ConvertedPower, PowerUnavailable>, Error> {
     let (layer, laser) = (request.layer(), request.laser());
-    with_facts(source, layer, laser, |facts| {
-        let Some(found) = facts.found else {
+    // the power needs no calibration, so only the layer is asked about the laser (the build only for a laser that the layer does not record)
+    with_layer_facts(source, layer, laser, |found| {
+        let Some(found) = found else {
             return Ok(Err(PowerUnavailable::LaserNotInLayer));
         };
 
@@ -313,7 +314,9 @@ pub fn convert_power(
         // the rows of the laser, chosen once
         let rows = match source.laser_rows(layer, laser, request.selection(), context) {
             Ok(rows) => rows,
-            Err(error) if matches!(error.kind(), ErrorKind::NotPresent { .. }) => {
+            // "needs a state" only when the layer records no state channel for the laser; a state channel that the layer records and whose dataset cannot be read is a failure of the rows,
+            // with the source's own reason
+            Err(error) if lacks_the_state_channel(&error, found) => {
                 return Ok(Err(PowerUnavailable::FilterNeedsState))
             }
             Err(error) => return Err(error),

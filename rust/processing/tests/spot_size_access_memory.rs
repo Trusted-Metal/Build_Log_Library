@@ -17,11 +17,14 @@
 //! **The answers where the file is silent are this test's** (a caller that is not Vision, with other numbers on purpose): the library has no default, so a value the build lacks must come out
 //! as the caller's answer, with the origin that says so.
 
+use std::sync::Arc;
+
 use build_log_model::{
-    Axis, BuildIdentity, BuildMeta, ChannelDType, ChannelDescriptor, ChannelKey, ChannelKind,
-    ClockClass, ColumnData, EnumLabels, InMemorySource, LaserKey, LaserLayerMeta, LaserMeta,
-    LaserParameters, LayerId, NumericType, Origin, Presence, Quantity, ReadContext, ReadSelection,
-    Shared, SpotSizeOverride, StateRows, TimingOverride, ZCalibrationOverride,
+    Axis, BuildIdentity, BuildMeta, BuildSource, ChannelDType, ChannelDescriptor, ChannelKey,
+    ChannelKind, ClockClass, ColumnData, ColumnRequest, ColumnSource, EnumLabels, Error, ErrorKind,
+    InMemorySource, LaserKey, LaserLayerMeta, LaserMeta, LaserParameters, LayerId, NumericType,
+    Origin, Presence, Quantity, ReadContext, ReadSelection, Revision, Shared, SpotSizeOverride,
+    StateRows, TimingOverride, ZCalibrationOverride,
 };
 use build_log_processing::{
     spot_size, spot_size_beam, AngleUnit, BeamAssumptions, BeamUnavailable, CardConvention,
@@ -726,4 +729,52 @@ fn a_selection_cuts_every_series_by_the_same_rows() {
             .filter(|r| *r < 22)
             .collect::<Vec<u64>>()
     );
+}
+
+/// A source that is the in-memory one, except that reading one channel fails with the error kind given.
+struct FailingRead {
+    inner: InMemorySource,
+    channel: ChannelKey,
+    kind: ErrorKind,
+}
+
+impl ColumnSource for FailingRead {
+    fn read(&self, request: &ColumnRequest, context: &ReadContext) -> Result<ColumnData, Error> {
+        if request.channel == self.channel {
+            return Err(Error::new(self.kind.clone()));
+        }
+        self.inner.read(request, context)
+    }
+}
+
+impl BuildSource for FailingRead {
+    fn build(&self) -> Result<Arc<BuildMeta>, Error> {
+        self.inner.build()
+    }
+
+    fn revision(&self) -> Result<Revision, Error> {
+        self.inner.revision()
+    }
+}
+
+/// A state channel that the layer records and whose dataset is not there is a failure of the rows, with the source's own reason: it is not "the laser has no state channel", which is
+/// what a layer that records none gives.
+#[test]
+fn a_state_channel_that_the_layer_records_and_cannot_be_read_is_a_failure_of_the_rows_and_not_a_missing_state(
+) {
+    let unreadable = FailingRead {
+        inner: source(&Spec::of(12)),
+        channel: ChannelKey::new(["state"]),
+        kind: ErrorKind::NotPresent {
+            what: "the dataset of the state".to_string(),
+        },
+    };
+    let on_only = request().with_selection(ReadSelection::new().with_rows(StateRows::OnOnly));
+    match spot_size(&unreadable, &on_only, &ReadContext::new()) {
+        Err(error) => assert!(
+            matches!(error.kind(), ErrorKind::NotPresent { what } if what.contains("state")),
+            "{error:?}"
+        ),
+        Ok(_) => panic!("expected the failure of the rows"),
+    }
 }

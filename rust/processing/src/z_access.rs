@@ -26,7 +26,7 @@
 //!   first refusal is the reason ([`ZUnavailable::ZRefused`]).
 //! * **Each series has its own outcome** ([`ZSeriesOutcome`]): converted values with the native index of each row, or why that series has none. **A series that cannot be read does not lose the
 //!   laser's other series** (nor, in a caller that also corrects X and Y, the laser's X and Y): a channel that the layer does not record is [`ZSeriesAbsent::NoChannel`], and a Z dataset that is in
-//!   the layer and cannot be read ([`ErrorKind::IoError`], [`ErrorKind::Corrupt`] or [`ErrorKind::NotPresent`]) is [`ZSeriesAbsent::Unreadable`], with the reason. **A read that was cancelled is an
+//!   the layer and cannot be read ([`ErrorKind::IoError`](build_log_model::ErrorKind::IoError), [`ErrorKind::Corrupt`](build_log_model::ErrorKind::Corrupt) or [`ErrorKind::NotPresent`](build_log_model::ErrorKind::NotPresent)) is [`ZSeriesAbsent::Unreadable`], with the reason. **A read that was cancelled is an
 //!   outer error**, and so is any failure of what the laser shares (its layer, its rows).
 //! * **No cut to a common length.** Each series comes back at the length its own column gives through the rows (a stride follows the column, a state filter keeps the rows below it): a Z shorter than X
 //!   and Y is **no error**, it is shorter. What that means is Vision's rule (it uses the first `n` samples when there are `n`, and treats a shorter Z as unusable).
@@ -38,12 +38,14 @@
 //! As the other accessors do it: **the one layer that is asked about is read, and no other**. The parameters of a laser that the layer records come from the build's overview.
 
 use build_log_model::{
-    BuildSource, ChannelDescriptor, Error, ErrorKind, LaserKey, LaserRows, LayerId, NativeIndex,
-    ReadContext, ReadSelection, ZCalibrationOverride,
+    BuildSource, ChannelDescriptor, Error, LaserKey, LaserRows, LayerId, NativeIndex, ReadContext,
+    ReadSelection, ZCalibrationOverride,
 };
 
 use crate::correction_inputs::{PositionStream, PositionStreams};
-use crate::laser_facts::{column_cannot_be_read, with_facts, LaserFacts, RowsOnce};
+use crate::laser_facts::{
+    column_cannot_be_read, lacks_the_state_channel, with_facts, LaserFacts, RowsOnce,
+};
 use crate::spot_size_access::{read_z, z_channel, z_converters, ZAssumptions, ZUsed};
 use crate::stage::Stage;
 use crate::z_conversion::{ZConverter, ZRefusal, ZSeries};
@@ -393,7 +395,8 @@ pub(crate) fn convert_z_in(
     // the rows of the laser, chosen once (by whichever part asks first)
     let rows = match rows_once.get() {
         Ok(rows) => rows,
-        Err(error) if matches!(error.kind(), ErrorKind::NotPresent { .. }) => {
+        // "needs a state" only when the layer records no state channel for the laser; one that it records and cannot be read is a failure of the rows
+        Err(error) if lacks_the_state_channel(&error, found) => {
             return Ok(Err(ZUnavailable::FilterNeedsState))
         }
         Err(error) => return Err(error),

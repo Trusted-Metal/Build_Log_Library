@@ -810,3 +810,52 @@ fn a_laser_that_the_build_does_not_hold_and_a_cancelled_read_are_failures_and_no
     .expect_err("cancelled");
     assert!(matches!(error.kind(), ErrorKind::Cancelled), "{error}");
 }
+
+/// A source that is the in-memory one, except that reading one channel fails with the error kind given.
+struct FailingRead {
+    inner: InMemorySource,
+    channel: ChannelKey,
+    kind: ErrorKind,
+}
+
+impl ColumnSource for FailingRead {
+    fn read(&self, request: &ColumnRequest, context: &ReadContext) -> Result<ColumnData, Error> {
+        if request.channel == self.channel {
+            return Err(Error::new(self.kind.clone()));
+        }
+        self.inner.read(request, context)
+    }
+}
+
+impl BuildSource for FailingRead {
+    fn build(&self) -> Result<Arc<BuildMeta>, Error> {
+        self.inner.build()
+    }
+
+    fn revision(&self) -> Result<Revision, Error> {
+        self.inner.revision()
+    }
+}
+
+/// A state channel that the layer records and whose dataset is not there is a failure of the rows, with the source's own reason: it is not "the laser has no state channel", which is
+/// what a layer that records none gives.
+#[test]
+fn a_state_channel_that_the_layer_records_and_cannot_be_read_is_a_failure_of_the_rows_and_not_a_missing_state(
+) {
+    let unreadable = FailingRead {
+        inner: build(&Spec::of(10)),
+        channel: ChannelKey::new(["state"]),
+        kind: ErrorKind::NotPresent {
+            what: "the dataset of the state".to_string(),
+        },
+    };
+    let on_only =
+        identity_request().with_selection(ReadSelection::new().with_rows(StateRows::OnOnly));
+    match correct_xy(&unreadable, &on_only, None, &ReadContext::new()) {
+        Err(error) => assert!(
+            matches!(error.kind(), ErrorKind::NotPresent { what } if what.contains("state")),
+            "{error:?}"
+        ),
+        Ok(_) => panic!("expected the failure of the rows"),
+    }
+}
