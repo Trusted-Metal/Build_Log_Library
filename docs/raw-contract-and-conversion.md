@@ -192,7 +192,7 @@ Phases 1, 2, 3 and 6 are in that order. Phases 4 and 5 can go at any point.
 
 1. **The list of V17 attributes that were removed on purpose** (in progress), so no writer carries them and no plan reports them as lost. The owner supplied Vision's audit of 2026-12-09 (which attributes Vision reads and uses). It is input to this list, not the list: 59 used, 22 shown only, 1 logged only, 35 not used. To review together.
 2. **The rest of the mapping in section 5.** The axis shape and its JSON names are settled (C11, C16 to C18).
-3. **Spot size and a simpler representation (context from the owner, 2026-12-10).** Beam values come from an advanced beam-measurement device that not every customer has. A simpler representation is wanted, one that still lets spot size be determined as Z and Focus move. The translation to a spot size is out of scope here; this is why the data must not lose what is recorded. Facts to weigh, from the V17 miniatures: waists differ by 2 to 3 % between major and minor and Rayleigh lengths by under 0.5 %, so one circular beam built from the means is within about 1.5 % of either axis at defocus up to 4 mm. That holds for these nearly circular beams and says nothing about a strongly elliptical one. Spot size at defocus needs a waist and a Rayleigh length (or a waist, M² and wavelength), so a single Rayleigh length is not enough alone. And no capture records a Z or Focus position, so the movement itself is not in the data (C17). Open: whether V18 should store both major and minor, and what the simple form is. Not a blocker for phase 1.
+3. **Spot size and a simpler representation (context from the owner, 2026-12-10).** Beam values come from an advanced beam-measurement device that not every customer has. A simpler representation is wanted, one that still lets spot size be determined as Z and Focus move. The translation to a spot size is out of scope here; this is why the data must not lose what is recorded. Facts to weigh, from the V17 miniatures: waists differ by 2 to 3 % between major and minor and Rayleigh lengths by under 0.5 %, so one circular beam built from the means is within about 1.5 % of either axis at defocus up to 4 mm. That holds for these nearly circular beams and says nothing about a strongly elliptical one. Spot size at defocus needs a waist and a Rayleigh length (or a waist, M² and wavelength), so a single Rayleigh length is not enough alone. Vision computes the defocus of each sample from the **recorded Z tracking error** (actual minus commanded Z) plus the waist offset and the thermal shift, so Z movement is in the data (SL2-100 records actual and commanded Z, XY2-100E commanded only); only **Focus** is not recorded yet (C17). Open: whether V18 should store both major and minor, and what the simple form is. Not a blocker for phase 1.
 4. **Encodings (answered by the HAL, section 3a).** Stored codes are signed in both protocols, so the encoding is not a variable. Still open: whether `CapturedEncoding` is then needed on stored streams at all, or only for a raw wire capture (which this library does not hold).
 4a. **Raw vs corrected: settled.** Stored actual X/Y are raw bits; the correction is applied on read (owner, 2026-12-10). Only to verify during implementation: that the legacy settings import cannot enable the capture-time hook.
 5. **Smoothing.** Kept (C11), per axis, applying to the X and Y actual streams. The kernel is `GAUSSIAN` only for now, and more may be added, so it stays free text with `GAUSSIAN` as the only known name. The unit of its parameter is **microseconds** (owner, 2026-12-10; the files hold `60.0`, and the MCF schema records no unit), so the axis shape carries the unit explicitly.
@@ -203,6 +203,29 @@ Phases 1, 2, 3 and 6 are in that order. Phases 4 and 5 can go at any point.
 10. **The converted file on the Z: share** has laser attributes outside the V18 vocabulary. It is regenerated after phase 3.
 11. **V16 as a source.** Its raw shape is the same stored types as V17 in the miniature. Its conversion rules are not written.
 
+## 11a. V17 attribute review (owner, 2026-12-10, in progress)
+
+Input: Vision's audit of 2026-12-09, the V17 miniatures and the V18 fixture. Rule from the owner: **anything Vision uses needs some representation in the LBL, outside the MCF.**
+
+| V17 attribute | Decision |
+|---|---|
+| `Machine_Serial` | **Carry** (cheap to copy; stored in the LBL as well as the MCF). |
+| `Build_Plate_X/Y_Dimension`, `Corner_Radius`, `Thickness` | **Not migrated** to V18 (MCF only). The reader returns null. |
+| `Scanner_Offset_Z` | Vision uses it: the Z conversion is `mm = code x field_size_z / (2^bits - 1) - offset_z`. **Carry**, unless a replacement is named. |
+| `Sample_Period` | **Carry, for lasers.** A V18 sample has no timestamp; its time is `Start_Laser_Time + index x Sample_Period` (`v18.md` 5.3). |
+| `Actual/Commanded_Position_Timing_Offset` | **Carry.** |
+| `Communication_Protocol` | **Carry** (see the sign rule below). |
+| `Power_Min/Max(_Actual)` | **Carry.** |
+| `Beam_Waist_Major/Minor`, `Beam_Waist_Offset_Z`, `M2_Major/Minor`, `Major_Axis_Angle` | Owner's instinct: **carry**. Under discussion (spot-size use below). |
+| `Thermal_Lensing_*` | Under discussion. |
+| `X_Min/Max`, `Y_Min/Max`, `Grid_Points_X/Y` | **Gone.** They belong to an older sub-group layout; none of the V16/V17 miniatures carries them, and the current 257 x 257 x 2 dataset needs none. |
+| `Actual/Commanded_Layer_Thickness` | Owner: layer thickness cannot be had from recorded data. Not carried. `Start/End_Layer_Time`: to decide. |
+| `Scanner_Field_Size_X/Y/Z` | Under discussion. |
+
+**How Vision uses them (read from `clearbox_vision` main).**
+* *Timing-offset sign* (`process_layer.rs` 94 to 124): the offsets are stored as the scanner card writes them. An SL2-100 card stores the offset **opposite** to the shifter's convention, an XY2-100 card stores it in that convention already (found empirically), so Vision negates the offsets unless the protocol contains `XY2`. The sign is that of the **time shift**, not of any position value.
+* *Spot size* (`compute_spot_size.rs`): a radius per axis `w(z) = w0 x sqrt(1 + (dz / zR)^2)` from each axis' own waist and Rayleigh length, and an area `pi x w_major x w_minor`. `dz` is the recorded Z tracking error minus (waist offset + thermal shift). So the major and minor values enter separately, which a single averaged value does not reproduce for an elliptical beam.
+* *Thermal lensing*: the **focal-plane shift** moves the commanded focus away from the waist (added to the waist offset, in the computation). The **threshold** and the **test result** only produce a note.
 ## 12. Risks
 
 | Risk | Mitigation |
