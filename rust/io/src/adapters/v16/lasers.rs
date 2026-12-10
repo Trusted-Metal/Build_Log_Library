@@ -24,6 +24,7 @@ use build_log_model::{parse_embedded, Axis, ChannelKind, Error, ErrorKind, Quant
 use hdf5::{Group, Location};
 
 use super::layout;
+use crate::toolkit::content::empty_text_is_no_value;
 use crate::toolkit::lasers::{ChannelSpec, LaserCollector, LaserLayout};
 use crate::toolkit::values::{optional_written, Written};
 
@@ -105,7 +106,12 @@ fn build_period(mount: &Group) -> Result<Option<Quantity>, Error> {
     let monitoring = mount
         .group(layout::MONITORING_DATA)
         .map_err(|e| corrupt(format!("`{}` is not a group: {e}", layout::MONITORING_DATA)))?;
-    optional_embedded_quantity(&monitoring, layout::SAMPLE_PERIOD)
+    // an empty text is "not recorded" (the writer's way of saying it has no value), and is no fault: the time axis has no period, as for a file that has none
+    empty_text_is_no_value(
+        optional_embedded_quantity(&monitoring, layout::SAMPLE_PERIOD),
+        &monitoring,
+        layout::SAMPLE_PERIOD,
+    )
 }
 
 /// The sample period of laser `number`, which is the build's: V16 has one for the whole build (decision D12-5).

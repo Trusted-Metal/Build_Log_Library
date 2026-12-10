@@ -399,6 +399,57 @@ fn both_sample_period_forms_become_one_quantity() {
 }
 
 #[test]
+fn an_empty_sample_period_is_not_recorded_and_is_no_fault_of_the_build() {
+    // the scanner card's period is read twice: for the snapshot, and for the laser's time axis. Both must call an empty text "not recorded"
+    let build = synthetic("params-empty-period", |mount, _| {
+        let card = train(mount, 1).create_group(layout::SCANNER_CARD).unwrap();
+        put_text(&card, layout::SAMPLE_PERIOD, "");
+    });
+    assert_eq!(
+        parameters_of(&build, 1)
+            .origins
+            .get("scanner_card.sample_period"),
+        Some(&Origin::placeholder_dropped("")),
+        "the snapshot says it is not recorded"
+    );
+    let laser = build.laser(&LaserKey::new("Laser_1", 1)).unwrap();
+    let axis = &laser
+        .layers
+        .get(build_log_model::LayerId(1))
+        .unwrap()
+        .time_axis;
+    assert!(axis.period.is_none(), "no period is made up");
+    assert!(
+        laser.origins.get("sample_period").is_none(),
+        "the laser says nothing of a value that the file does not have"
+    );
+    let report = validate_build(&build);
+    assert_eq!(
+        report.count_of(FindingCode::NotRead),
+        0,
+        "not recorded is no finding: {report:?}"
+    );
+    // any other text is still a fault, told on the laser, and in the report
+    let bad = synthetic("params-bad-period", |mount, _| {
+        let card = train(mount, 1).create_group(layout::SCANNER_CARD).unwrap();
+        put_text(&card, layout::SAMPLE_PERIOD, "ten");
+    });
+    let laser = bad.laser(&LaserKey::new("Laser_1", 1)).unwrap();
+    assert!(
+        matches!(
+            laser.origins.get("sample_period"),
+            Some(Origin::NotRead {
+                cause: NotReadCause::Fault,
+                ..
+            })
+        ),
+        "{:?}",
+        laser.origins.get("sample_period")
+    );
+    assert!(validate_build(&bad).count_of(FindingCode::NotRead) >= 1);
+}
+
+#[test]
 fn a_power_limit_stored_as_text_is_not_recorded_as_a_number() {
     // the current output has four limits as numbers
     let current = parameters_of(&build_of(miniature::V17_MOCK), 1);

@@ -22,6 +22,7 @@ use build_log_model::{Axis, ChannelKind, Error, ErrorKind, Quantity};
 use hdf5::Group;
 
 use super::layout;
+use crate::toolkit::content::empty_text_is_no_value;
 use crate::toolkit::lasers::{ChannelSpec, LaserCollector, LaserLayout};
 
 fn corrupt(detail: String) -> Error {
@@ -92,8 +93,13 @@ fn read_period(mount: &Group, number: u32) -> Result<Option<Quantity>, Error> {
             .group(part)
             .map_err(|e| corrupt(format!("`{part}` is not a group: {e}")))?;
     }
-    // a number with no unit, or text that has its unit in it: one quantity (decision D13-25)
-    super::parameters::sample_period(&group)
+    // a number with no unit, or text that has its unit in it: one quantity (decision D13-25). **An empty text is "not recorded", as the parameters say of the same attribute**, and is no
+    // fault of the laser: the time axis has no period, as for a card that has none.
+    empty_text_is_no_value(
+        super::parameters::sample_period(&group),
+        &group,
+        layout::SAMPLE_PERIOD,
+    )
 }
 
 /// What V17 says about its lasers, for the toolkit's reader and its locator.

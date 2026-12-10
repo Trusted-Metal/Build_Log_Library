@@ -34,6 +34,29 @@ pub fn why_not_a_value(location: &Location, attribute: &str, error: &Error) -> O
     Origin::not_read(error)
 }
 
+/// A value that a writer may leave as an empty text ("not recorded", see [`why_not_a_value`]) is **no value, and not a fault**, wherever a version reads it: where `read` failed about the file's
+/// content and the attribute holds an empty text, the answer is `Ok(None)`, as for an attribute that is not there. **Any other failure is the read's own.** A reader that takes an attribute for a
+/// second purpose (the laser's time axis takes the scanner card's sample period, which the parameters read for their own) must say the same of it as the first, or the build's validation reports
+/// as a fault what the parameters call "not recorded".
+pub fn empty_text_is_no_value<T>(
+    read: Result<Option<T>, Error>,
+    location: &Location,
+    attribute: &str,
+) -> Result<Option<T>, Error> {
+    match read {
+        Err(error)
+            if is_about_the_content(&error)
+                && matches!(
+                    why_not_a_value(location, attribute, &error),
+                    Origin::PlaceholderDropped { .. }
+                ) =>
+        {
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
 /// Can this failure be reported on the laser or the channel it happened in? A file that is not what its version says it is can; damage to the file itself cannot.
 pub fn is_about_the_content(error: &Error) -> bool {
     matches!(
