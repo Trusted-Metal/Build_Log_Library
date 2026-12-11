@@ -222,6 +222,24 @@ fn a_v17_build_written_as_v18_reads_back_as_it_was_read() {
         was.light_source.volts_to_watts
     );
 
+    // the overview carries the same calibration as the whole build: processing reads a laser's parameters from it, and a V18 overview without them would leave every V18 build uncalibrated
+    let overview = after.overview().unwrap();
+    for laser in &before.spec.lasers {
+        let in_overview = overview
+            .lasers
+            .iter()
+            .find(|l| l.key == laser.key)
+            .and_then(|l| l.parameters.as_ref())
+            .expect("the overview names the laser's parameters");
+        let in_build = build
+            .laser(&laser.key)
+            .unwrap()
+            .parameters
+            .as_ref()
+            .unwrap();
+        assert_eq!(in_overview, in_build);
+        assert!(in_overview.scanner.offset_x.is_some());
+    }
     // the inverse grid is the same bits, NaNs included
     for laser in &before.spec.lasers {
         let Some(grid) = laser.corrections.as_ref().and_then(|c| c.inverse.as_ref()) else {

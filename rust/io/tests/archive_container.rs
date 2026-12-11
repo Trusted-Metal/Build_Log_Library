@@ -34,8 +34,8 @@ use build_log_model::{
     AvailabilityReport, BuildMeta, BuildOverview, BuildSource, CacheStats, ChannelDescriptor,
     ChannelKey, ColumnData, ColumnRequest, ColumnSource, ContainerKind, Error, ErrorKind,
     EventColumns, EventKind, EventPlace, EventRequest, GridData, GridRequest, ImageData,
-    ImageRequest, LaserKey, LaserRows, LayerDetail, LayerId, ReadContext, ReadSelection, Revision,
-    SelectedColumn, ValidationReport,
+    ImageRequest, LaserKey, LaserParameters, LaserRows, LayerDetail, LayerId, ReadContext,
+    ReadSelection, Revision, SelectedColumn, ValidationReport,
 };
 use hdf5::File;
 
@@ -644,6 +644,10 @@ impl BuildSource for Recording {
         self.note("layer_meta");
         Err(Error::new(ErrorKind::Cancelled))
     }
+    fn laser_parameters(&self, _: &LaserKey) -> Result<Option<LaserParameters>, Error> {
+        self.note("laser_parameters");
+        Err(Error::new(ErrorKind::Cancelled))
+    }
     fn read_selected(
         &self,
         _: &ColumnRequest,
@@ -723,6 +727,9 @@ impl BuildSource for Shared {
     fn layer_meta(&self, l: LayerId) -> Result<Arc<LayerDetail>, Error> {
         self.0.layer_meta(l)
     }
+    fn laser_parameters(&self, l: &LaserKey) -> Result<Option<LaserParameters>, Error> {
+        self.0.laser_parameters(l)
+    }
     fn read_selected(
         &self,
         r: &ColumnRequest,
@@ -792,6 +799,8 @@ fn the_guard_delegates_every_method_of_both_traits_to_the_source_it_wraps() {
     let _ = guarded.channels(&laser);
     let _ = guarded.overview();
     let _ = guarded.layer_meta(layer);
+    // a defaulted method that the guard did not delegate would call `build` here, and walk the whole build for one laser
+    let _ = guarded.laser_parameters(&laser);
     // the read selection (IP-27 phase 27C, decision D27-17): provided methods, delegated like the others
     let column = ColumnRequest::new(
         layer,
@@ -823,6 +832,7 @@ fn the_guard_delegates_every_method_of_both_traits_to_the_source_it_wraps() {
             "channels",
             "overview",
             "layer_meta",
+            "laser_parameters",
             "read_selected",
             "laser_rows",
             "read_rows"

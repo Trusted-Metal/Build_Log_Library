@@ -152,10 +152,18 @@ impl MembersWalk {
                 ),
             );
         }
+        // the overview is made from this level, and processing reads a laser's calibration from the overview: the parameters are here, as they are in the whole build
         for laser in &b.lasers {
-            build.add_laser(LaserMeta::new(laser_key(laser.number)));
+            build.add_laser(self.laser_meta(laser));
         }
         build
+    }
+
+    /// A laser of the build with its calibration, and no layer.
+    fn laser_meta(&self, laser: &LaserJson) -> LaserMeta {
+        let mut meta = LaserMeta::new(laser_key(laser.number));
+        meta.parameters = Some(parameters_of(laser, Some(self.period())));
+        meta
     }
 
     /// One laser in one layer: its entry and its channels, each with its presence in this layer.
@@ -256,8 +264,7 @@ impl Walk for MembersWalk {
                 .insert(LayerId(layer), LayerMeta::new(LayerId(layer)));
         }
         for laser in &self.contents.build.lasers {
-            let mut meta = LaserMeta::new(laser_key(laser.number));
-            meta.parameters = Some(parameters_of(laser, Some(self.period())));
+            let mut meta = self.laser_meta(laser);
             for &layer in &self.contents.layers {
                 let (entry, channels) = self.laser_in_layer(layer, laser);
                 meta.layers.insert(LayerId(layer), entry);

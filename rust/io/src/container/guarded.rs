@@ -23,8 +23,8 @@ use build_log_archive::FileArchive;
 use build_log_model::{
     AvailabilityReport, BuildMeta, BuildOverview, BuildSource, CacheStats, ChannelDescriptor,
     ColumnData, ColumnRequest, ColumnSource, Error, ErrorKind, EventColumns, EventRequest,
-    GridData, GridRequest, ImageData, ImageRequest, LaserKey, LaserRows, LayerDetail, LayerId,
-    ReadContext, ReadSelection, Revision, SelectedColumn, ValidationReport,
+    GridData, GridRequest, ImageData, ImageRequest, LaserKey, LaserParameters, LaserRows,
+    LayerDetail, LayerId, ReadContext, ReadSelection, Revision, SelectedColumn, ValidationReport,
 };
 
 /// A source that fails once the file under it has changed. It delegates **every** method of `ColumnSource` and `BuildSource`, the defaulted ones too (a default would answer from the wrapper and not from the source it wraps, and be slower or
@@ -148,6 +148,11 @@ impl BuildSource for GuardedSource {
     fn layer_meta(&self, layer: LayerId) -> Result<Arc<LayerDetail>, Error> {
         self.guard()?;
         self.inner.layer_meta(layer)
+    }
+
+    fn laser_parameters(&self, laser: &LaserKey) -> Result<Option<LaserParameters>, Error> {
+        self.guard()?;
+        self.inner.laser_parameters(laser)
     }
 
     fn read_selected(
