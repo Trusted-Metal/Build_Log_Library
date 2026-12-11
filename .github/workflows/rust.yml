@@ -294,10 +294,21 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ -z "${BASE:-}" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            npx --no-install commitlint --last --verbose
+            commits=$(git rev-parse HEAD)
           else
-            npx --no-install commitlint --from "$BASE" --to "$HEAD" --verbose
+            commits=$(git rev-list "$BASE..$HEAD")
           fi
+          for commit in $commits; do
+            message=$(git show -s --format=%B "$commit")
+            parents=$(git show -s --format=%P "$commit")
+            # Copilot's initial plan is an empty bookkeeping commit, not a change.
+            if [ "$message" = "Initial plan" ] && [ -n "$parents" ] && [[ "$parents" != *" "* ]] &&
+               [ "$(git rev-parse "$commit^{tree}")" = "$(git rev-parse "$parents^{tree}")" ]; then
+              echo "Skipping empty initial plan commit $commit"
+              continue
+            fi
+            printf '%s\n' "$message" | npx --no-install commitlint --verbose
+          done
 
   # Not part of the required check: shown on the pull request, never blocking. It answers spike S7: the Model must stay free of anything that cannot
   # compile for the web, which is the only web work kept (decision D01-12).
