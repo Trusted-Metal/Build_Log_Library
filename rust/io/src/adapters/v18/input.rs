@@ -200,34 +200,8 @@ pub struct LaserWindow {
     pub end_us: i64,
 }
 
-/// One value of a record, as the source gave it. It is stored as text.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RecordValue<'a> {
-    /// No value: stored as the empty text.
-    Null,
-    F64(f64),
-    I64(i64),
-    Bool(bool),
-    Str(&'a str),
-    /// Raw bytes: stored as their lowercase hexadecimal text.
-    Bytes(&'a [u8]),
-}
-
-impl RecordValue<'_> {
-    /// The text that is stored. The live feed's digest covers this same text, so the forms are fixed: null is empty; a flag is `True` or `False`; an integer is decimal; a double is `NaN`, `inf`, `-inf`, `-0` or the shortest decimal that reads
-    /// back as the same number, with no exponent; a string is itself; bytes are lowercase hex.
-    pub fn text(&self) -> String {
-        match self {
-            RecordValue::Null => String::new(),
-            RecordValue::F64(v) => v.to_string(),
-            RecordValue::I64(v) => v.to_string(),
-            RecordValue::Bool(true) => "True".to_string(),
-            RecordValue::Bool(false) => "False".to_string(),
-            RecordValue::Str(v) => (*v).to_string(),
-            RecordValue::Bytes(v) => v.iter().map(|b| format!("{b:02x}")).collect(),
-        }
-    }
-}
+/// One value of a record, as the source gave it: the Model's, which a neutral writer takes too.
+pub use build_log_model::RecordValue;
 
 /// One OPC UA record of a sensor.
 #[derive(Debug, Clone, Copy)]

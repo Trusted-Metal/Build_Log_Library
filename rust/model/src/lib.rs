@@ -47,6 +47,7 @@ mod selection;
 mod time;
 mod units;
 mod validation;
+mod write;
 
 // The Common Data Model, re-exported from the root: consumers never name a module (BL-AR-03).
 pub use availability::{
@@ -96,4 +97,9 @@ pub use time::{
 pub use units::{parse_embedded, Dimension, Quantity, Unit, UnitSource};
 pub use validation::{
     validate_build, Finding, FindingCode, Severity, ValidationCounts, ValidationReport,
+};
+pub use write::{
+    AxisBlock, AxisSpec, BuildSpec, BuildWrite, CorrectionSpec, ExpectedItem, FinishSpec,
+    LaserSpec, LayerEnd, LayerWindow, RawBlock, RecordValue, SensorRecord, SensorSpec, StreamSpec,
+    WriteMember, WriteOptions, WriteReport, WriteSource, WriterFn,
 };

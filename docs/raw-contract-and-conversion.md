@@ -153,6 +153,17 @@ Adding these slots changes V18's `build.json`, so each one is a format change re
 - The writer accepts the **original** layer end time. Today it stamps the time of writing, which is wrong for a conversion.
 - clearbox-tauri then writes through the facade and never names `adapters::v18`.
 
+**As built (phase 2, `model/src/write.rs`, `io/src/adapters/v18/members/neutral.rs`):**
+
+- **The trait and the input types are in the Model**: `BuildSpec` (identity, software, sample period, machine serial, the lasers, the members that go in at the start, the sensors), `LaserSpec` (key, `AxisSpec`s, the Model's own `LaserParameters`, and a `CorrectionSpec` for the file and the inverse grid), `RawBlock` with `AxisBlock`s (borrowed samples), `LayerEnd` (windows by laser key, and the original `ended_utc`), `SensorRecord`, `WriteMember`, `FinishSpec`, `WriteOptions`, `WriteReport`; and the trait `BuildWrite` with the registry's `WriterFn`. `RawLaser::blocks()` turns what a reader gave into the blocks a writer takes.
+- **The registry provides it**: `AdapterSet::writer(fn)`, `dispatch::create`, and the facade's `build_log::create(version, path, &spec, &options)`. V18 provides one; V16 and V17 still declare none (V17's arrives in phase 6).
+- **V18 maps the parameters by the reader's own table** (`members/parameters.rs`, read the other way), so a value written is a value read back. A parameter V18 has no place for is **named in `not_written`**, with the laser (`laser 1: scanner.model`), from the start and in the report. What V18 cannot store (an axis without columns, an axis twice, a parameter of the wrong kind, an inverse grid that is not three-dimensional float64) is refused before a file is made.
+- **Focus** has columns (`Actual_Focus`, `Commanded_Focus`); the writer's position slots are eight, in an order that leaves three-axis files byte for byte as they were.
+- **The original layer end time** is `LayerEnd::ended_utc`; the writer stamps the time of writing when it is `None`.
+- **A laser may have a power equation and no correction file**: the file is optional in `build.json`, and no empty member stands for one.
+- **Verified by reading a V17 miniature and writing it as V18 through the facade** (`rust/build-log/tests/neutral_writer.rs`): the raw laser of every layer, the width of every stream, the smoothing, the parameters V18 stores, the inverse grid (NaNs included) and the power equation read back equal. What the V17 miniature has that V18 does not store is reported, and it is the list of section 11a: the descriptive attributes, the beam's `major_waist_d4sigma` aliases, `optics.nominal_working_distance` (a V17 optical-train value that is not the scanner's Z offset), and the forward correction grid.
+- **Not done here**: the clearbox-tauri sink still writes through `adapters::v18` at rc.10. Moving it needs a released version of this library, so it follows the release of this branch.
+
 ## 7. Conversion
 
 ```rust

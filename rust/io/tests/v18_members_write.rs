@@ -460,7 +460,7 @@ fn build_json_holds_the_build_level_the_lasers_their_corrections_and_the_sensors
     );
     let c = b.lasers[0].corrections.as_ref().unwrap();
     assert_eq!(
-        member_bytes(&a, &c.correction_file.member),
+        member_bytes(&a, &c.correction_file.as_ref().unwrap().member),
         b"correction file bytes"
     );
     let inverse = c.inverse.as_ref().unwrap();
@@ -1404,4 +1404,37 @@ fn a_laser_with_a_focus_axis_stores_and_returns_its_streams() {
     assert_eq!(f.actual.as_ref().unwrap().captured.unwrap().bits, 16);
     // the content digest covers the new channels
     assert!(open(production(), &path).unwrap().check_done().is_ok());
+}
+
+#[test]
+fn a_layer_ends_when_the_caller_says_it_did_and_at_the_time_of_writing_when_it_does_not() {
+    let dir = TempDir::new("ended");
+    let path = dir.path("build.lbl");
+    let mut w = BuildWriter::create(&path, &info(), &start(), small_options()).unwrap();
+    let window = |laser| LaserWindow {
+        laser,
+        start_us: 0,
+        end_us: 10,
+    };
+    for (layer, ended) in [(1, Some(1_700_000_000_123_456)), (2, None)] {
+        w.begin_layer(layer).unwrap();
+        let x = [1, 2, 3, 4];
+        let o = Some(x.as_slice());
+        w.append_laser(
+            1,
+            &LaserBlock {
+                positions: [o, o, None, None, o, o, None, None],
+                power: &[1.0; 4],
+                state: &[1; 4],
+            },
+        )
+        .unwrap();
+        w.end_layer_at(layer, &[window(1)], ended).unwrap();
+    }
+    w.finish(true, &Finish::default()).unwrap();
+    let a = FileArchive::open_path(&path).unwrap();
+    let recorded: Vec<i64> = records(&a).iter().map(|r| r.ended_utc).collect();
+    assert_eq!(recorded[0], 1_700_000_000_123_456);
+    // the second was stamped when it was written, which is after the first one's given time
+    assert!(recorded[1] > 1_700_000_000_123_456);
 }

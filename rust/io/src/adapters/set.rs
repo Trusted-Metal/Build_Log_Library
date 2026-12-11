@@ -18,15 +18,16 @@
 //! **The container is declared too** (V18 on): the kind of file the version lives in, a bare HDF5 file or an `.lbl` archive. It is the adapter's data, as the place of the marker is, so that the dispatcher holds no list of versions and a new version says
 //! where it lives with one line; a file of the other kind is refused with `WrongContainer`. A set that does not say lives in a bare HDF5 file, which is what every version before V18 does.
 //!
-//! Only the reader can be provided in this plan: the writer and the patcher are typed `Surface<Infallible>` for now, which has no provided value, so a
-//! version can only declare them unsupported until IP-08 and IP-11 give them a constructor type. A version that never has a writer (V16) declares it
-//! unsupported for good.
+//! The reader and the writer can be provided: the writer is a `WriterFn` that makes a version's `BuildWrite` (IP-08). The patcher is typed `Surface<Infallible>` for now, which has
+//! no provided value, so a version can only declare it unsupported until IP-11 gives it a constructor type. A version that never has a writer (V16) declares it unsupported for good.
 
 use std::convert::Infallible;
 use std::sync::Arc;
 
 use build_log_archive::FileArchive;
-use build_log_model::{BuildSource, Capabilities, ContainerKind, Error, ErrorKind, Violation};
+use build_log_model::{
+    BuildSource, Capabilities, ContainerKind, Error, ErrorKind, Violation, WriterFn,
+};
 use hdf5::Group;
 
 use crate::dispatch::VersionKey;
@@ -108,7 +109,7 @@ pub struct AdapterSet {
     archive_reader: Option<ArchiveReaderFn>,
     live_reader: Option<LiveReaderFn>,
     content_check: Option<ContentCheckFn>,
-    writer: Surface<Infallible>,
+    writer: Surface<WriterFn>,
     patcher: Surface<Infallible>,
     probe: Option<ProbeFn>,
 }
@@ -177,7 +178,7 @@ impl AdapterSet {
         self.content_check
     }
 
-    pub fn writer(&self) -> &Surface<Infallible> {
+    pub fn writer(&self) -> &Surface<WriterFn> {
         &self.writer
     }
 
@@ -202,7 +203,7 @@ pub struct AdapterSetBuilder {
     archive_reader: Option<ArchiveReaderFn>,
     live_reader: Option<LiveReaderFn>,
     content_check: Option<ContentCheckFn>,
-    writer: Option<Surface<Infallible>>,
+    writer: Option<Surface<WriterFn>>,
     patcher: Option<Surface<Infallible>>,
     probe: Option<ProbeFn>,
 }
@@ -250,7 +251,13 @@ impl AdapterSetBuilder {
         self
     }
 
-    /// The version has no writer, for this reason. (A writer can be provided from IP-08 on.)
+    /// The version has a writer, this one.
+    pub fn writer(mut self, writer: WriterFn) -> Self {
+        self.writer = Some(Surface::Provided(writer));
+        self
+    }
+
+    /// The version has no writer, for this reason.
     pub fn without_writer(mut self, reason: impl Into<String>) -> Self {
         self.writer = Some(Surface::Unsupported {
             reason: reason.into(),

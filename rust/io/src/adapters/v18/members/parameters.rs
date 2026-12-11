@@ -30,7 +30,7 @@ use build_log_model::{
 use super::super::layout::{self, JsonAttr, LaserJson};
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     /// A number with a unit that the companion attribute states.
     Quantity,
     /// A number that has no unit.
@@ -39,10 +39,10 @@ enum Kind {
     Flag,
 }
 
-struct Row {
-    attribute: &'static str,
-    name: &'static str,
-    kind: Kind,
+pub(super) struct Row {
+    pub(super) attribute: &'static str,
+    pub(super) name: &'static str,
+    pub(super) kind: Kind,
 }
 
 const fn row(attribute: &'static str, name: &'static str, kind: Kind) -> Row {
@@ -54,7 +54,7 @@ const fn row(attribute: &'static str, name: &'static str, kind: Kind) -> Row {
 }
 
 /// The attributes of a laser, and the name the CDM gives each. Working distance is the V17 scanner's Z offset under its new name.
-const ROWS: &[Row] = &[
+pub(super) const ROWS: &[Row] = &[
     row(
         layout::SCAN_HEAD_OFFSET_X,
         "scanner.offset_x",
@@ -377,7 +377,9 @@ pub(crate) fn parameters_of(laser: &LaserJson, period: Option<Quantity>) -> Lase
         .and_then(|c| c.power.as_ref())
         .and_then(equation_of);
     if let Some(corrections) = &laser.corrections {
-        keep_correction_file(corrections, &mut parameters);
+        if let Some(file) = &corrections.correction_file {
+            keep_correction_file(file, &mut parameters);
+        }
         if let Some(inverse) = &corrections.inverse {
             let extents: Vec<u64> = inverse.shape.iter().map(|n| *n as u64).collect();
             if let Ok(extents) = Dims::new(&extents) {
@@ -415,8 +417,7 @@ fn equation_of(power: &layout::PowerCalibrationJson) -> Option<Equation> {
 }
 
 /// The correction file is bytes, kept as an attachment of the archive; what the parameters keep of it is where it is and what its document says. Every value is kept as text.
-fn keep_correction_file(corrections: &layout::CorrectionsJson, parameters: &mut LaserParameters) {
-    let file = &corrections.correction_file;
+fn keep_correction_file(file: &layout::CorrectionFileJson, parameters: &mut LaserParameters) {
     let text = |value: String| {
         ExtraAttribute::new(
             AttrValue::Text(vec![value]),

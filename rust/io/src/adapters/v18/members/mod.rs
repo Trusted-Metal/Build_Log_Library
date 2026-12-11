@@ -32,6 +32,7 @@ mod index;
 mod laser;
 mod leaves;
 mod live;
+mod neutral;
 mod parameters;
 mod pq;
 mod read;
@@ -40,6 +41,7 @@ mod source;
 mod verify;
 mod walk;
 
+pub(crate) use neutral::create as create_writer;
 pub use source::MembersSource;
 
 /// The deep check of a finished archive of per-layer members: every member's bytes, every leaf of the content digest recomputed from the decoded values, the root, the index
@@ -421,10 +423,19 @@ impl BuildWriter {
                             "the inverse correction grid does not fill its shape",
                         ));
                     }
-                    let file_member = layout::correction_file_member(laser.number);
-                    let appended = archive.append(&file_member, &c.file)?;
-                    attachment_leaves.insert(file_member.clone(), sha256_hex(&c.file));
-                    start_entries.push(attachment_entry(&appended, sha256_hex(&c.file)));
+                    // a laser can have a power equation and no correction file: no empty member is made to stand for one
+                    let correction_file = if c.file.is_empty() {
+                        None
+                    } else {
+                        let file_member = layout::correction_file_member(laser.number);
+                        let appended = archive.append(&file_member, &c.file)?;
+                        attachment_leaves.insert(file_member.clone(), sha256_hex(&c.file));
+                        start_entries.push(attachment_entry(&appended, sha256_hex(&c.file)));
+                        Some(layout::CorrectionFileJson {
+                            member: file_member,
+                            attributes: json_attrs(&c.file_attributes),
+                        })
+                    };
                     let inverse = if c.inverse.is_empty() {
                         None
                     } else {
@@ -440,10 +451,8 @@ impl BuildWriter {
                         })
                     };
                     Some(layout::CorrectionsJson {
-                        correction_file: layout::CorrectionFileJson {
-                            member: file_member,
-                            attributes: json_attrs(&c.file_attributes),
-                        },
+                        correction_file,
+
                         inverse,
                         power: c.power.as_ref().map(|p| layout::PowerCalibrationJson {
                             attributes: json_attrs(&p.attributes),
@@ -673,6 +682,16 @@ impl BuildWriter {
     /// appends the sensor chunk, appends the layer record (the layer is complete from then on) and syncs. A laser that stored no sample has no member and needs no window. A window for a
     /// laser the build does not have, two for one laser, one that ends before it starts, or none for a laser that stored samples, is an error, **raised before anything is written**.
     pub fn end_layer_windows(&mut self, layer: u32, windows: &[LaserWindow]) -> Result<(), Error> {
+        self.end_layer_at(layer, windows, None)
+    }
+
+    /// [BuildWriter::end_layer_windows] with the time the layer ended, when the caller knows it (a conversion gives the original one); None stamps the time of writing.
+    pub fn end_layer_at(
+        &mut self,
+        layer: u32,
+        windows: &[LaserWindow],
+        ended_utc: Option<i64>,
+    ) -> Result<(), Error> {
         if self.open_layer != Some(layer) {
             return Err(invalid(format!("layer {layer} is not the open layer")));
         }
@@ -705,7 +724,7 @@ impl BuildWriter {
                 )));
             }
         }
-        let ended_utc = now_us();
+        let ended_utc = ended_utc.unwrap_or_else(now_us);
         let mut lasers = Vec::new();
         for k in 0..self.lasers.len() {
             let number = self.lasers[k].number;

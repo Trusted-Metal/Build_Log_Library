@@ -52,7 +52,7 @@ pub fn adapter_set() -> AdapterSet {
         .archive_reader(members_reader)
         .live_reader(members_follower)
         .content_check(members::check_content)
-        .without_writer("the registry's writer surface arrives with IP-08; V18's writer is `adapters::v18::write::BuildWriter`")
+        .writer(members::create_writer)
         .without_patcher("the V18 patcher arrives with IP-11")
         .build()
         .expect("the V18 adapter set is whole")

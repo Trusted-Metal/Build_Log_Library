@@ -173,16 +173,22 @@ fn every_registered_version_supplies_every_surface_or_declares_it_unsupported() 
             "{}: the reader is neither provided nor declared unsupported",
             set.key()
         );
-        for (name, reason) in [
-            ("writer", set.writer().unsupported_reason()),
-            ("patcher", set.patcher().unsupported_reason()),
-        ] {
-            assert!(
-                reason.is_some_and(|r| !r.trim().is_empty()),
-                "{}: the {name} is neither provided nor declared unsupported with a reason",
-                set.key()
-            );
-        }
+        assert!(
+            set.writer().is_provided()
+                || set
+                    .writer()
+                    .unsupported_reason()
+                    .is_some_and(|r| !r.trim().is_empty()),
+            "{}: the writer is neither provided nor declared unsupported with a reason",
+            set.key()
+        );
+        assert!(
+            set.patcher()
+                .unsupported_reason()
+                .is_some_and(|r| !r.trim().is_empty()),
+            "{}: the patcher is neither provided nor declared unsupported with a reason",
+            set.key()
+        );
     }
 }
 

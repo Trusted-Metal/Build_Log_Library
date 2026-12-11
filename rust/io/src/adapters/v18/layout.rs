@@ -404,6 +404,15 @@ pub const GRID_INVERSE: &str = "Inverse_Correction_Data";
 pub const ALGORITHM_TYPE: &str = "Algorithm_Type";
 pub const ALGORITHM_LINEAR: &str = "LINEAR";
 pub const ALGORITHM_POLYNOMIAL: &str = "POLYNOMIAL";
+/// The text of the equation, and the units of what goes in and what comes out.
+pub const ALGORITHM_EQUATION: &str = "Algorithm_Equation";
+pub const INPUT_UNITS: &str = "Input_units";
+pub const OUTPUT_UNITS: &str = "Output_units";
+pub const VOLTS: &str = "Volts";
+pub const WATTS: &str = "Watts";
+/// How the Model's two named equations read.
+pub const EQUATION_LINEAR_TEXT: &str = "W = a*V + b";
+pub const EQUATION_POLYNOMIAL_FIRST: &str = "W = c0";
 /// Where a laser's correction file is kept in the parameters' remainder: the member that holds it, and the attributes of its document.
 pub const CORRECTION_FILE_MEMBER_KEY: &str = "Correction_File/Member";
 
@@ -572,8 +581,12 @@ pub struct SmoothingJson {
 /// What a laser was calibrated with.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CorrectionsJson {
-    #[serde(rename = "Correction_File")]
-    pub correction_file: CorrectionFileJson,
+    #[serde(
+        rename = "Correction_File",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub correction_file: Option<CorrectionFileJson>,
     #[serde(
         rename = "Inverse_Correction_Data",
         default,
