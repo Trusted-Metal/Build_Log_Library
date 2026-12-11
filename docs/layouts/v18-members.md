@@ -349,11 +349,16 @@ Three checks, all computed by the writer as it writes and recorded in the file:
   |---|---|
   | `samples/<layer>/<laser>/<channel>` | SHA-256 of the channel's kept values as little-endian bytes, in sample order; `<channel>` is the V18 name (`Actual_X`, `Power`, `State`, ...). A laser that kept no sample has no member and no leaf. |
   | `sensors/<chunk>` | the set digest of the chunk's records, each `str Sensor_Name \| str Value \| i64 Source_Ts \| u32 Layer_Id` (the record as stored). |
-  | `meta` | the contract's encoding of: each laser's stored channels (positions `I32`, `Power` `F32`, `State` `U8`; captured bits 0, which the file does not record), every value of `build/build.json` **as written**, flattened to `path = text` (objects by key, arrays by position, joined by `/`; whole numbers in decimal, other numbers as Rust's `{}` prints a double, flags `True`/`False`, null empty), and `Build_ID`. |
+  | `meta` | the contract's encoding of: each laser's stored channels (positions `I32`, `Power` `F32`, `State` `U8`; captured bits 0, which the file does not record), every value of `build/build.json` **as written**, flattened to `path = text` (objects by key, arrays by position, joined by `/`; whole numbers in decimal, other numbers as Rust's `{}` prints the double **nearest the number's text**, flags `True`/`False`, null empty), and `Build_ID`. |
   | `attachments/<member>` | SHA-256 of the member's bytes: the machine configuration, the other members of the start, the lasers' correction files, and every attachment an attachment record lists before the end. |
 
   The root is the contract's `combine("root", …)` of all of them; a layer's digest (`LayerCheck::digest`) is `combine("layer", …)` of its samples' leaves and the leaves of the chunks
   its record lists.
+- **A number's text in the `meta` leaf is exact.** The writer computes the leaf by reading its own `build.json` back, so the leaf is only as good as the parser's doubles. The IO layer reads JSON
+  numbers exactly (serde_json's `float_roundtrip`): the double nearest the text, which Rust's `{}` prints as the text the writer wrote. Before 0.1.0-rc.16, a program that did not also link
+  the conformance crate read some numbers a unit in the last place away (101.69999694824219 as 101.6999969482422), and a file it wrote carries a `meta` leaf that an exact reader does not
+  reproduce: **its deep check fails on `build/build.json`'s description** although every value is intact. Such files (V18 is provisional; only conversions were made with those versions) are
+  written again rather than accepted in a second form. **implemented**
 - **OPC UA leaves per chunk.** A chunk never changes, so its leaf never changes; a late record lands in a later chunk instead of re-sealing a layer (F23's re-seal is not needed). The leaf is the set
   digest of the contract (order-insensitive). This amends digest v0 in place (nothing has shipped). **implemented**
 - **Attachments** (the machine configuration, logs, images) get the leaf reserved for them: the SHA-256 of the member's bytes, keyed by its name (F13, F24). A member appended after the end
