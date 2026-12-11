@@ -27,10 +27,13 @@
 mod chunk;
 mod contents;
 mod finish;
+mod images;
 mod index;
 mod laser;
 mod leaves;
 mod live;
+mod neutral;
+mod parameters;
 mod pq;
 mod read;
 mod sensors;
@@ -38,6 +41,7 @@ mod source;
 mod verify;
 mod walk;
 
+pub(crate) use neutral::create as create_writer;
 pub use source::MembersSource;
 
 /// The deep check of a finished archive of per-layer members: every member's bytes, every leaf of the content digest recomputed from the decoded values, the root, the index
@@ -60,7 +64,8 @@ use build_log_model::{Error, ErrorKind, Violation};
 use serde_json::json;
 
 use super::input::{
-    Attr, BuildInfo, Calibration, LaserBlock, LaserWindow, PositionChannels, SensorRecord,
+    Attr, AxisInfo, BuildInfo, Calibration, LaserBlock, LaserInfo, LaserWindow, PositionChannels,
+    SensorRecord, StreamInfo,
 };
 use super::layout::{
     self, AttachmentEntry, AttachmentRecord, BuildJson, ChunkEntry, EndJson, JsonAttr, LaserEntry,
@@ -182,12 +187,125 @@ fn json_attrs(attributes: &[(String, Attr)]) -> std::collections::BTreeMap<Strin
         .collect()
 }
 
-fn channel_names(channels: PositionChannels) -> Vec<String> {
-    layout::POSITIONS
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| channels.has(*k))
-        .map(|(_, n)| n.to_string())
+/// What a laser is handed must be something this layout can store: only the axes it has columns for, once each, with at least one stream; and only the attributes of its
+/// vocabulary (decision C12), each with a unit only where it has a number.
+fn check_laser(laser: &LaserInfo) -> Result<(), Error> {
+    for (k, entry) in laser.axes.iter().enumerate() {
+        let Some(name) = layout::axis_name(entry.axis) else {
+            return Err(invalid(format!(
+                "laser {} has the axis {:?}, which this layout has no columns for",
+                laser.number, entry.axis
+            )));
+        };
+        if laser.axes[..k].iter().any(|other| other.axis == entry.axis) {
+            return Err(invalid(format!(
+                "laser {} has the axis {name} twice",
+                laser.number
+            )));
+        }
+        for stream in entry.actual.iter().chain(entry.commanded.iter()) {
+            if let Some(bits) = stream.bit_resolution {
+                if !(1..=32).contains(&bits) {
+                    return Err(invalid(format!(
+                        "the axis {name} of laser {} has a bit resolution of {bits}, which does not fit a stored int32 position",
+                        laser.number
+                    )));
+                }
+            }
+        }
+        if entry.actual.is_none() && entry.commanded.is_none() {
+            return Err(invalid(format!(
+                "the axis {name} of laser {} has neither an actual nor a commanded stream",
+                laser.number
+            )));
+        }
+    }
+    if let Some(c) = &laser.corrections {
+        let [a, b, d] = c.inverse_shape;
+        // the absent grid is the shape [0, 0, 0] and no values; any other shape must be filled exactly
+        if a.checked_mul(b).and_then(|n| n.checked_mul(d)) != Some(c.inverse.len()) {
+            return Err(invalid(format!(
+                "the inverse correction grid of laser {} does not fill its shape",
+                laser.number
+            )));
+        }
+    }
+    for (name, _) in &laser.attributes {
+        if !layout::is_laser_attribute(name) {
+            return Err(invalid(format!(
+                "`{name}` is not an attribute of a laser in this layout (docs/layouts/v18-members.md, section 3)"
+            )));
+        }
+    }
+    check_finite(laser)
+}
+
+/// What goes into `build.json` is JSON, which has no NaN and no infinity: a number that is not finite would be written as `null` (or fail the write after the file was made), so it is refused here.
+/// The correction grid is binary and keeps its NaNs.
+fn check_finite(laser: &LaserInfo) -> Result<(), Error> {
+    let number = laser.number;
+    let finite = |what: &str, value: f64| {
+        if value.is_finite() {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "laser {number}: {what} is not a finite number, which JSON cannot hold"
+            )))
+        }
+    };
+    for (name, value) in &laser.attributes {
+        if let Attr::Float(v) = value {
+            finite(&format!("`{name}`"), *v)?;
+        }
+    }
+    for entry in &laser.axes {
+        if let Some(p) = entry.smoothing.as_ref().and_then(|s| s.parameters) {
+            finite("a smoothing parameter", p)?;
+        }
+    }
+    if let Some(c) = &laser.corrections {
+        for (name, value) in &c.file_attributes {
+            if let Attr::Float(v) = value {
+                finite(&format!("`{name}` of the correction file"), *v)?;
+            }
+        }
+        if let Some(p) = &c.power {
+            for (name, value) in &p.attributes {
+                if let Attr::Float(v) = value {
+                    finite(&format!("`{name}` of the power calibration"), *v)?;
+                }
+            }
+            for (name, value) in &p.constants {
+                finite(&format!("the constant `{name}`"), *value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stream_json(stream: &StreamInfo) -> layout::StreamJson {
+    layout::StreamJson {
+        bit_resolution: stream.bit_resolution,
+        encoding: stream
+            .encoding
+            .and_then(layout::encoding_name)
+            .map(str::to_string),
+    }
+}
+
+fn axes_json(axes: &[AxisInfo]) -> Vec<layout::AxisJson> {
+    axes.iter()
+        .filter_map(|entry| {
+            Some(layout::AxisJson {
+                axis: layout::axis_name(entry.axis)?.to_string(),
+                actual: entry.actual.as_ref().map(stream_json),
+                commanded: entry.commanded.as_ref().map(stream_json),
+                smoothing: entry.smoothing.as_ref().map(|s| layout::SmoothingJson {
+                    kernel: s.kernel.clone(),
+                    parameters: s.parameters,
+                }),
+            })
+        })
         .collect()
 }
 
@@ -321,6 +439,11 @@ impl BuildWriter {
                 "a page, a sensor chunk and a row group hold at least one row",
             ));
         }
+        if !info.sample_period_s.is_finite() || !info.layer_thickness.is_finite() {
+            return Err(invalid(
+                "the sample period and the layer thickness are finite numbers, which JSON can hold",
+            ));
+        }
         for (k, laser) in info.lasers.iter().enumerate() {
             if info.lasers[..k].iter().any(|l| l.number == laser.number) {
                 return Err(invalid(format!(
@@ -328,6 +451,9 @@ impl BuildWriter {
                     laser.number
                 )));
             }
+        }
+        for laser in &info.lasers {
+            check_laser(laser)?;
         }
         for (name, _) in &start.sensors {
             check_sensor_name(name)?;
@@ -360,15 +486,24 @@ impl BuildWriter {
                 None => None,
                 Some(c) => {
                     let [a, b, d] = c.inverse_shape;
-                    if c.inverse.len() != a * b * d {
+                    if a.checked_mul(b).and_then(|n| n.checked_mul(d)) != Some(c.inverse.len()) {
                         return Err(invalid(
                             "the inverse correction grid does not fill its shape",
                         ));
                     }
-                    let file_member = layout::correction_file_member(laser.number);
-                    let appended = archive.append(&file_member, &c.file)?;
-                    attachment_leaves.insert(file_member.clone(), sha256_hex(&c.file));
-                    start_entries.push(attachment_entry(&appended, sha256_hex(&c.file)));
+                    // a laser can have a power equation and no correction file: no empty member is made to stand for one
+                    let correction_file = if c.file.is_empty() {
+                        None
+                    } else {
+                        let file_member = layout::correction_file_member(laser.number);
+                        let appended = archive.append(&file_member, &c.file)?;
+                        attachment_leaves.insert(file_member.clone(), sha256_hex(&c.file));
+                        start_entries.push(attachment_entry(&appended, sha256_hex(&c.file)));
+                        Some(layout::CorrectionFileJson {
+                            member: file_member,
+                            attributes: json_attrs(&c.file_attributes),
+                        })
+                    };
                     let inverse = if c.inverse.is_empty() {
                         None
                     } else {
@@ -384,10 +519,8 @@ impl BuildWriter {
                         })
                     };
                     Some(layout::CorrectionsJson {
-                        correction_file: layout::CorrectionFileJson {
-                            member: file_member,
-                            attributes: json_attrs(&c.file_attributes),
-                        },
+                        correction_file,
+
                         inverse,
                         power: c.power.as_ref().map(|p| layout::PowerCalibrationJson {
                             attributes: json_attrs(&p.attributes),
@@ -398,7 +531,8 @@ impl BuildWriter {
             };
             lasers_json.push(LaserJson {
                 number: laser.number,
-                channels: channel_names(laser.channels),
+                axes: axes_json(&laser.axes),
+                channels: Vec::new(),
                 attributes: json_attrs(&laser.attributes),
                 corrections,
             });
@@ -418,6 +552,7 @@ impl BuildWriter {
             software_version: info.software_version.clone(),
             software: format!("{} v{}", info.software_name, info.software_version),
             sample_period_s: info.sample_period_s,
+            machine_serial: info.machine_serial.clone(),
             lasers: lasers_json,
             sensors: start
                 .sensors
@@ -463,7 +598,7 @@ impl BuildWriter {
                 .iter()
                 .map(|l| LaserSlot {
                     number: l.number,
-                    channels: l.channels,
+                    channels: l.channels(),
                     open: None,
                 })
                 .collect(),
@@ -615,6 +750,16 @@ impl BuildWriter {
     /// appends the sensor chunk, appends the layer record (the layer is complete from then on) and syncs. A laser that stored no sample has no member and needs no window. A window for a
     /// laser the build does not have, two for one laser, one that ends before it starts, or none for a laser that stored samples, is an error, **raised before anything is written**.
     pub fn end_layer_windows(&mut self, layer: u32, windows: &[LaserWindow]) -> Result<(), Error> {
+        self.end_layer_at(layer, windows, None)
+    }
+
+    /// [BuildWriter::end_layer_windows] with the time the layer ended, when the caller knows it (a conversion gives the original one); None stamps the time of writing.
+    pub fn end_layer_at(
+        &mut self,
+        layer: u32,
+        windows: &[LaserWindow],
+        ended_utc: Option<i64>,
+    ) -> Result<(), Error> {
         if self.open_layer != Some(layer) {
             return Err(invalid(format!("layer {layer} is not the open layer")));
         }
@@ -647,7 +792,7 @@ impl BuildWriter {
                 )));
             }
         }
-        let ended_utc = now_us();
+        let ended_utc = ended_utc.unwrap_or_else(now_us);
         let mut lasers = Vec::new();
         for k in 0..self.lasers.len() {
             let number = self.lasers[k].number;

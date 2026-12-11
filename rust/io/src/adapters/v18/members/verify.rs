@@ -149,7 +149,7 @@ fn decode_laser(raw: Vec<u8>, member: &str) -> Result<(ChannelHashes, u64), Erro
     let mut hashes = ChannelHashes::default();
     let mut rows = 0u64;
     for b in batches(raw, member)? {
-        let mut positions: [Option<&[i32]>; 6] = [None; 6];
+        let mut positions: [Option<&[i32]>; 8] = [None; 8];
         for (k, name) in layout::POSITIONS.iter().enumerate() {
             positions[k] = b
                 .column_by_name(name)

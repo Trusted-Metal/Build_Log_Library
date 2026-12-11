@@ -87,8 +87,8 @@ pub use build_log_io::dispatch::{Registry, VersionKey};
 pub use build_log_io::live::{Attachment, LiveSource, Refresh};
 #[cfg(feature = "hdf5")]
 pub use open::{
-    follow, follow_with, library_versions, open, open_at, open_at_with, open_with,
-    supported_versions, Following, LibraryVersions, Opened,
+    create, create_with, follow, follow_with, library_versions, open, open_at, open_at_with,
+    open_with, supported_versions, Following, LibraryVersions, Opened,
 };
 
 /// The part of the IO layer that a consumer sees: which libhdf5 is linked and whether it is new enough. The adapters and the dispatch core are not here:

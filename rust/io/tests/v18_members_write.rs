@@ -24,12 +24,13 @@ use build_log_archive::{
     member_at, ExpectedMember, FileArchive, MemberSource, SealMember, Walker, CONTAINER_VERSION,
 };
 use build_log_io::adapters::v18::input::{
-    Attr, BuildInfo, Calibration, CorrectionSet, LaserBlock, LaserInfo, LaserWindow,
-    PositionChannels, PowerCalibration, RecordValue, SensorRecord,
+    Attr, AxisInfo, BuildInfo, Calibration, CorrectionSet, LaserBlock, LaserInfo, LaserWindow,
+    PositionChannels, PowerCalibration, RecordValue, SensorRecord, SmoothingInfo, StreamInfo,
 };
 use build_log_io::adapters::v18::layout::{self, ChunkEntry, EndJson, LayerRecord};
 use build_log_io::adapters::v18::write::{recover, BuildWriter, Finish, Options, Start};
-use build_log_model::ErrorKind;
+use build_log_io::dispatch::{open, production};
+use build_log_model::{Axis, CapturedEncoding, ErrorKind, GalvoProtocol, LaserKey};
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -66,23 +67,43 @@ impl Drop for TempDir {
 fn info() -> BuildInfo {
     let mut l1 = LaserInfo::new(1, PositionChannels::XY);
     l1.attributes = vec![
-        ("Bit_Resolution".into(), Attr::Int(20)),
-        ("Wavelength_nm".into(), Attr::Float(1070.0)),
-        ("Head".into(), Attr::Text("A".into())),
+        ("Wavelength".into(), Attr::Float(1070.0)),
+        ("Wavelength_units".into(), Attr::Text("nm".into())),
+        (
+            "Communication_Protocol".into(),
+            Attr::Text("SL2-100".into()),
+        ),
     ];
+    // each stream has its own bit resolution, and the X axis is smoothed
+    l1.axes[0].actual = Some(StreamInfo {
+        bit_resolution: Some(18),
+        encoding: Some(CapturedEncoding::TwosComplement),
+    });
+    l1.axes[0].commanded = Some(StreamInfo {
+        bit_resolution: Some(16),
+        encoding: None,
+    });
+    l1.axes[0].smoothing = Some(SmoothingInfo {
+        kernel: Some("GAUSSIAN".into()),
+        parameters: Some(60.0),
+    });
     l1.corrections = Some(CorrectionSet {
         file: b"correction file bytes".to_vec(),
         file_attributes: vec![("Name".into(), Attr::Text("a.fc3".into()))],
         inverse: (0..12).map(f64::from).collect(),
         inverse_shape: [2, 3, 2],
         power: Some(PowerCalibration {
-            attributes: vec![("Units".into(), Attr::Text("W".into()))],
+            attributes: vec![
+                ("Units".into(), Attr::Text("W".into())),
+                ("Algorithm_Type".into(), Attr::Text("LINEAR".into())),
+            ],
             constants: vec![("a".into(), 1.5), ("b".into(), -0.25)],
         }),
     });
     BuildInfo {
         build_id: "build-42".into(),
         layer_thickness: 0.03,
+        machine_serial: "M-1".into(),
         sample_period_s: 1e-5,
         software_name: "ClearBox Capture".into(),
         software_version: "1.1.0".into(),
@@ -113,7 +134,7 @@ fn start() -> Start {
 /// The samples of one laser in one layer: six position channels (only those the laser has are given), power and state.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Samples {
-    positions: [Vec<i32>; 6],
+    positions: [Vec<i32>; 8],
     power: Vec<f32>,
     state: Vec<u8>,
 }
@@ -125,6 +146,8 @@ impl Samples {
             if channels.has(k) {
                 *values = (0..n)
                     .map(|i| {
+                        // the numbering of the six channels of the first form, so the values stay what they were
+                        let k = k - usize::from(k >= 4);
                         (i as i32 * 7 + layer as i32 * 1000 + laser as i32 * 13 + k as i32)
                             .wrapping_mul(if k % 2 == 0 { 1 } else { -1 })
                     })
@@ -216,8 +239,8 @@ fn write_layers(w: &mut BuildWriter, layers: u32, first: u32) -> Written {
             if l.number == 2 && layer % 2 == 0 {
                 continue;
             }
-            let s = Samples::make(layer, l.number, 700 + layer as usize * 37, l.channels);
-            s.append(w, l.number, l.channels, 123);
+            let s = Samples::make(layer, l.number, 700 + layer as usize * 37, l.channels());
+            s.append(w, l.number, l.channels(), 123);
             windows.push(LaserWindow {
                 laser: l.number,
                 start_us: i64::from(layer) * 1_000_000,
@@ -396,22 +419,48 @@ fn build_json_holds_the_build_level_the_lasers_their_corrections_and_the_sensors
     let b: layout::BuildJson = json(&a, layout::BUILD_MEMBER);
     assert_eq!(b.build_id, "build-42");
     assert_eq!(b.software, "ClearBox Capture v1.1.0");
+    // the axes are the laser's channels, and the first form's list of names is not written
+    assert!(b.lasers[0].channels.is_empty());
     assert_eq!(
-        b.lasers[0].channels,
+        b.lasers[0].position_columns(),
         ["Actual_X", "Actual_Y", "Commanded_X", "Commanded_Y"]
     );
-    assert_eq!(b.lasers[1].channels.len(), 6);
+    assert_eq!(b.lasers[1].position_columns().len(), 6);
+    let x = &b.lasers[0].axes[0];
+    assert_eq!(x.axis, "X");
     assert_eq!(
-        b.lasers[0].attributes["Bit_Resolution"],
-        layout::JsonAttr::Int(20)
+        x.actual,
+        Some(layout::StreamJson {
+            bit_resolution: Some(18),
+            encoding: Some("TwosComplement".into())
+        })
     );
     assert_eq!(
-        b.lasers[0].attributes["Wavelength_nm"],
+        x.commanded,
+        Some(layout::StreamJson {
+            bit_resolution: Some(16),
+            encoding: None
+        })
+    );
+    assert_eq!(
+        x.smoothing,
+        Some(layout::SmoothingJson {
+            kernel: Some("GAUSSIAN".into()),
+            parameters: Some(60.0)
+        })
+    );
+    assert_eq!(b.machine_serial, "M-1");
+    assert_eq!(
+        b.lasers[0].attributes["Wavelength"],
         layout::JsonAttr::Float(1070.0)
+    );
+    assert_eq!(
+        b.lasers[0].attributes["Communication_Protocol"],
+        layout::JsonAttr::Text("SL2-100".into())
     );
     let c = b.lasers[0].corrections.as_ref().unwrap();
     assert_eq!(
-        member_bytes(&a, &c.correction_file.member),
+        member_bytes(&a, &c.correction_file.as_ref().unwrap().member),
         b"correction file bytes"
     );
     let inverse = c.inverse.as_ref().unwrap();
@@ -550,7 +599,7 @@ fn trim(n: usize) {
         .append_laser(
             1,
             &LaserBlock {
-                positions: [None; 6],
+                positions: [None; 8],
                 power: &[],
                 state: &[],
             },
@@ -605,7 +654,16 @@ fn a_mistake_is_refused_before_anything_is_written() {
         w.append_laser(
             1,
             &LaserBlock {
-                positions: [Some(&x), Some(&x), Some(&x), Some(&x), Some(&x), None],
+                positions: [
+                    Some(&x),
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    None,
+                ],
                 power: &[0.0; 2],
                 state: &[0; 2],
             },
@@ -616,7 +674,16 @@ fn a_mistake_is_refused_before_anything_is_written() {
         w.append_laser(
             1,
             &LaserBlock {
-                positions: [Some(&x), Some(&x), None, Some(&x), Some(&x), None],
+                positions: [
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    None,
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    None,
+                ],
                 power: &[0.0; 3],
                 state: &[0; 2],
             },
@@ -627,7 +694,7 @@ fn a_mistake_is_refused_before_anything_is_written() {
         w.append_laser(
             9,
             &LaserBlock {
-                positions: [None; 6],
+                positions: [None; 8],
                 power: &[],
                 state: &[],
             },
@@ -1006,4 +1073,443 @@ fn every_chunk_entry_points_at_its_member() {
             sha256(&raw[c.offset as usize..(c.offset + c.size) as usize])
         );
     }
+}
+
+#[test]
+fn what_this_layout_cannot_store_is_refused_before_a_file_is_made() {
+    let refused = |edit: &dyn Fn(&mut LaserInfo), why: &str| {
+        let dir = TempDir::new("refused");
+        let mut info = info();
+        edit(&mut info.lasers[0]);
+        let path = dir.path("x.lbl");
+        let error = BuildWriter::create(&path, &info, &start(), small_options())
+            .err()
+            .unwrap_or_else(|| panic!("{why}: it was written"));
+        assert!(
+            matches!(error.kind(), ErrorKind::ValidationError { .. }),
+            "{why}: {error}"
+        );
+        assert!(!path.exists(), "{why}: a file was made");
+    };
+    // an attribute that is not in the vocabulary (a unit of one that is, is)
+    refused(
+        &|l| l.attributes.push(("Head".into(), Attr::Text("A".into()))),
+        "an attribute outside the vocabulary",
+    );
+    // a width that does not fit the int32 a position is stored as, or is no width at all
+    for bits in [0u8, 33, 65] {
+        refused(
+            &|l| {
+                l.axes[0].actual = Some(StreamInfo {
+                    bit_resolution: Some(bits),
+                    encoding: None,
+                })
+            },
+            "a bit resolution outside 1 to 32",
+        );
+    }
+    // a grid shape whose size does not fit a count is refused, and does not overflow
+    refused(
+        &|l| {
+            let mut corrections = l.corrections.clone().unwrap_or_default();
+            corrections.inverse = vec![0.0; 12];
+            corrections.inverse_shape = [1 << 40, 1 << 40, 1 << 40];
+            l.corrections = Some(corrections);
+        },
+        "a grid shape that overflows",
+    );
+    // an empty buffer does not excuse a shape that says there is a grid
+    refused(
+        &|l| {
+            let mut corrections = l.corrections.clone().unwrap_or_default();
+            corrections.inverse = Vec::new();
+            corrections.inverse_shape = [2, 3, 2];
+            l.corrections = Some(corrections);
+        },
+        "a shape without values",
+    );
+    // JSON has no NaN and no infinity: a number that is not finite is refused before the file is made, and the correction grid (binary) keeps its NaNs
+    refused(
+        &|l| {
+            l.attributes
+                .push(("Wavelength".into(), Attr::Float(f64::NAN)))
+        },
+        "a NaN attribute",
+    );
+    refused(
+        &|l| {
+            l.axes[0].smoothing = Some(SmoothingInfo {
+                kernel: None,
+                parameters: Some(f64::INFINITY),
+            })
+        },
+        "an infinite smoothing parameter",
+    );
+    refused(
+        &|l| {
+            let mut corrections = l.corrections.clone().unwrap_or_default();
+            corrections.power = Some(PowerCalibration {
+                attributes: vec![],
+                constants: vec![("a".into(), f64::NEG_INFINITY)],
+            });
+            l.corrections = Some(corrections);
+        },
+        "an infinite power constant",
+    );
+    // the first form's attributes are read, and never written
+    refused(
+        &|l| {
+            l.attributes
+                .push(("Rayleigh_Length".into(), Attr::Float(3.2)))
+        },
+        "a legacy attribute",
+    );
+    refused(&|l| l.axes.push(AxisInfo::both(Axis::X)), "an axis twice");
+    refused(
+        &|l| {
+            l.axes.push(AxisInfo {
+                axis: Axis::Z,
+                actual: None,
+                commanded: None,
+                smoothing: None,
+            })
+        },
+        "an axis with no stream",
+    );
+}
+
+#[test]
+fn what_a_laser_was_written_with_is_what_the_reader_gives_back() {
+    let dir = TempDir::new("params-roundtrip");
+    let (path, _) = finished(&dir, 2);
+    let opened = open(production(), &path).unwrap();
+    let build = opened.source().build().unwrap();
+    assert_eq!(build.context.machine_serial.as_deref(), Some("M-1"));
+
+    let laser = build.laser(&LaserKey::new("Laser_1", 1)).unwrap();
+    let p = laser.parameters.as_ref().expect("the laser's parameters");
+    // the attributes, with the unit that went with them
+    let wavelength = p.light_source.wavelength.as_ref().unwrap();
+    assert_eq!(wavelength.value, 1070.0);
+    assert_eq!(wavelength.unit.id.as_deref(), Some("nm"));
+    // the axes: each stream has its own resolution, and the protocol is the laser's, shared by its axes
+    assert_eq!(p.galvo_x.actual_bit_resolution, Some(18));
+    assert_eq!(p.galvo_x.commanded_bit_resolution, Some(16));
+    assert_eq!(p.galvo_x.smoothing_kernel.as_deref(), Some("GAUSSIAN"));
+    assert_eq!(p.galvo_x.smoothing_parameters, Some(60.0));
+    assert_eq!(p.galvo_x.protocol, Some(GalvoProtocol::Sl2100));
+    assert_eq!(p.galvo_y.protocol, Some(GalvoProtocol::Sl2100));
+    // laser 1 has no Z axis, and none is invented
+    assert_eq!(p.galvo_z.actual_bit_resolution, None);
+    assert_eq!(p.galvo_z.protocol, None);
+    // the build's sample period, which every laser shares
+    assert!(p.scanner_card.sample_period.is_some());
+
+    // the captured width is on the channel, with the encoding the writer said (and none where it did not)
+    let width = |name: &str| {
+        laser
+            .channels
+            .iter()
+            .find(|c| c.key.name() == Some(name))
+            .and_then(|c| c.captured_width)
+    };
+    assert_eq!(
+        width("Actual_X").map(|w| (w.bits, w.encoding)),
+        Some((18, CapturedEncoding::TwosComplement))
+    );
+    assert_eq!(
+        width("Commanded_X").map(|w| (w.bits, w.encoding)),
+        Some((16, CapturedEncoding::Unknown))
+    );
+    assert_eq!(width("Actual_Y"), None);
+}
+
+/// A grayscale PNG of `columns` by `rows` whose pixel at (row, column) is `row * 16 + column`, at 8 or 16 bits.
+fn png_frame(rows: u32, columns: u32, sixteen: bool) -> (Vec<u8>, Vec<u16>) {
+    let values: Vec<u16> = (0..rows)
+        .flat_map(|r| {
+            (0..columns).map(move |c| (r * 16 + c) as u16 * if sixteen { 257 } else { 1 })
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, columns, rows);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(if sixteen {
+        png::BitDepth::Sixteen
+    } else {
+        png::BitDepth::Eight
+    });
+    let mut writer = encoder.write_header().unwrap();
+    let raw: Vec<u8> = if sixteen {
+        values.iter().flat_map(|v| v.to_be_bytes()).collect()
+    } else {
+        values.iter().map(|v| *v as u8).collect()
+    };
+    writer.write_image_data(&raw).unwrap();
+    writer.finish().unwrap();
+    (bytes, values)
+}
+
+#[test]
+fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written() {
+    use build_log_model::{
+        ChannelKey, ChannelKind, ColumnData, EquationKind, GridRequest, ImageFormat, ImageRegion,
+        ImageRequest, LayerId, NumericType, ReadContext,
+    };
+    let dir = TempDir::new("frames");
+    let path = dir.path("build.lbl");
+    let mut w = BuildWriter::create(&path, &info(), &start(), small_options()).unwrap();
+    write_layers(&mut w, 2, 1);
+    let (pre_1, pre_values) = png_frame(5, 6, false);
+    let (post_1, _) = png_frame(5, 6, false);
+    // a camera of 16-bit frames, and a frame of the first camera that is not the size of its others
+    let (wide_1, _) = png_frame(5, 6, true);
+    let (odd_2, _) = png_frame(6, 5, false);
+    let member = |name: &str, bytes: &[u8]| SealMember {
+        name: name.into(),
+        source: MemberSource::Bytes(bytes.to_vec()),
+    };
+    w.attach(&[
+        member("images/camera_1/layer_00001/pre.png", &pre_1),
+        member("images/camera_1/layer_00001/post.png", &post_1),
+        member("images/camera_2/layer_00001/post.png", &wide_1),
+        member("images/camera_1/layer_00002/post.png", &odd_2),
+    ])
+    .unwrap();
+    w.finish(
+        true,
+        &Finish {
+            final_archive: false,
+            expected: vec![],
+        },
+    )
+    .unwrap();
+
+    let opened = open(production(), &path).unwrap();
+    let source = opened.source();
+    let build = source.build().unwrap();
+
+    // each camera and phase is a channel of the build, recorded in the layers that have a frame
+    let channel = |phase: &str| {
+        build
+            .sensors
+            .iter()
+            .find(|c| c.key == ChannelKey::new(["camera_1", phase]))
+            .unwrap_or_else(|| panic!("no channel for {phase}"))
+    };
+    let pre = channel("Pre_Exposure");
+    assert_eq!(pre.kind, ChannelKind::Image);
+    assert_eq!(
+        pre.dtype,
+        build_log_model::ChannelDType::Image(ImageFormat::new(5, 6, NumericType::U8))
+    );
+    assert!(pre.presence.get(LayerId(1)).is_some());
+    assert!(pre.presence.get(LayerId(2)).is_none());
+    assert!(channel("Post_Exposure").presence.get(LayerId(2)).is_some());
+    assert!(build
+        .sensors
+        .iter()
+        .any(|c| c.key == ChannelKey::new(["camera_2", "Post_Exposure"])));
+
+    // a whole frame, and a region of it, as stored
+    let context = ReadContext::new();
+    let request = ImageRequest::new(LayerId(1), pre.key.clone());
+    let whole = source.read_image(&request, &context).unwrap();
+    let expected: Vec<u8> = pre_values.iter().map(|v| *v as u8).collect();
+    assert_eq!(
+        whole.pixels,
+        ColumnData::U8(build_log_model::Shared::new(expected.clone()))
+    );
+    let region = ImageRegion::new(1..3, 2..5);
+    let cut = source
+        .read_image(&request.clone().with_region(region.clone()), &context)
+        .unwrap();
+    let wanted: Vec<u8> = (1..3usize)
+        .flat_map(|r| {
+            (2..5usize).map({
+                let expected = &expected;
+                move |c| expected[r * 6 + c]
+            })
+        })
+        .collect();
+    assert_eq!(cut.region, region);
+    assert_eq!(
+        cut.pixels,
+        ColumnData::U8(build_log_model::Shared::new(wanted))
+    );
+
+    // a 16-bit frame keeps its 16 bits, and the metadata answers for a layer that has no frame
+    let wide = source
+        .read_image(
+            &ImageRequest::new(LayerId(1), ChannelKey::new(["camera_2", "Post_Exposure"])),
+            &context,
+        )
+        .unwrap();
+    assert!(matches!(wide.pixels, ColumnData::U16(_)));
+    assert!(matches!(
+        source
+            .read_image(&ImageRequest::new(LayerId(2), pre.key.clone()), &context)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotPresent { .. }
+    ));
+    // a frame that is not what its channel advertises is corrupt, and is not returned as if it were
+    let odd = source
+        .read_image(
+            &ImageRequest::new(LayerId(2), channel("Post_Exposure").key.clone()),
+            &context,
+        )
+        .unwrap_err();
+    assert!(matches!(odd.kind(), ErrorKind::Corrupt { .. }), "{odd}");
+    let outside = request.with_region(ImageRegion::new(0..9, 0..2));
+    let error = source.read_image(&outside, &context).unwrap_err();
+    assert!(
+        matches!(error.kind(), ErrorKind::InvalidIndex { what } if what.contains("5 rows by 6 columns")),
+        "{error}"
+    );
+
+    // the grid: described in the laser's parameters, and read as it was written
+    let laser = build.laser(&LaserKey::new("Laser_1", 1)).unwrap();
+    let parameters = laser.parameters.as_ref().unwrap();
+    assert_eq!(parameters.grids.len(), 1);
+    assert_eq!(parameters.grids[0].name, "Inverse_Correction_Data");
+    assert_eq!(parameters.grids[0].extents.as_slice(), [2, 3, 2]);
+    let grid = source
+        .read_grid(
+            &GridRequest::new(laser.key.clone(), "Inverse_Correction_Data"),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(grid.extents.as_slice(), [2, 3, 2]);
+    assert_eq!(
+        grid.values,
+        ColumnData::F64(build_log_model::Shared::new(
+            (0..12).map(f64::from).collect()
+        ))
+    );
+    for asked in [
+        GridRequest::new(laser.key.clone(), "Correction_Data"),
+        GridRequest::new(LaserKey::new("Laser_2", 2), "Inverse_Correction_Data"),
+    ] {
+        assert!(matches!(
+            source.read_grid(&asked, &context).unwrap_err().kind(),
+            ErrorKind::NotPresent { .. }
+        ));
+    }
+
+    // the power equation, by the names the file gave its constants, and where the correction file is
+    let equation = parameters.light_source.volts_to_watts.as_ref().unwrap();
+    assert_eq!(equation.kind, EquationKind::Linear);
+    assert_eq!(equation.constant("a"), Some(1.5));
+    assert_eq!(equation.constant("b"), Some(-0.25));
+    assert!(parameters
+        .extra
+        .attribute("Correction_File/Member")
+        .is_some());
+    assert!(parameters.extra.attribute("Correction_File/Name").is_some());
+}
+
+#[test]
+fn a_laser_with_a_focus_axis_stores_and_returns_its_streams() {
+    use build_log_model::{ChannelKind, LayerId, ReadContext};
+    let dir = TempDir::new("focus");
+    let path = dir.path("build.lbl");
+    let mut build = info();
+    let mut laser = LaserInfo::new(1, PositionChannels::XYZ_FOCUS);
+    laser.axes[3].actual = Some(StreamInfo {
+        bit_resolution: Some(16),
+        encoding: None,
+    });
+    build.lasers = vec![laser];
+    let mut w = BuildWriter::create(&path, &build, &start(), small_options()).unwrap();
+    w.begin_layer(1).unwrap();
+    let focus: Vec<i32> = (0..300).map(|i| i * 5 - 700).collect();
+    let other: Vec<i32> = (0..300).collect();
+    let o = Some(other.as_slice());
+    w.append_laser(
+        1,
+        &LaserBlock {
+            positions: [o, o, o, Some(&focus), o, o, o, Some(&focus)],
+            power: &[1.0; 300],
+            state: &[1; 300],
+        },
+    )
+    .unwrap();
+    w.end_layer_windows(
+        1,
+        &[LaserWindow {
+            laser: 1,
+            start_us: 0,
+            end_us: 3_000,
+        }],
+    )
+    .unwrap();
+    w.finish(
+        true,
+        &Finish {
+            final_archive: true,
+            expected: vec![],
+        },
+    )
+    .unwrap();
+
+    let opened = open(production(), &path).unwrap();
+    let source = opened.source();
+    let key = LaserKey::new("Laser_1", 1);
+    let meta = source.build().unwrap();
+    let kinds: Vec<_> = meta
+        .laser(&key)
+        .unwrap()
+        .channels
+        .iter()
+        .map(|c| c.kind.clone())
+        .collect();
+    assert!(kinds.contains(&ChannelKind::ActualPosition { axis: Axis::Focus }));
+    assert!(kinds.contains(&ChannelKind::CommandedPosition { axis: Axis::Focus }));
+    let raw = source
+        .read_raw_laser(LayerId(1), &key, &ReadContext::new())
+        .unwrap();
+    let axes: Vec<Axis> = raw.axes.iter().map(|a| a.axis).collect();
+    assert_eq!(axes, [Axis::X, Axis::Y, Axis::Z, Axis::Focus]);
+    let f = raw.axis(Axis::Focus).unwrap();
+    assert_eq!(
+        f.actual.as_ref().unwrap().values.as_slice(),
+        focus.as_slice()
+    );
+    assert_eq!(f.actual.as_ref().unwrap().captured.unwrap().bits, 16);
+    // the content digest covers the new channels
+    assert!(open(production(), &path).unwrap().check_done().is_ok());
+}
+
+#[test]
+fn a_layer_ends_when_the_caller_says_it_did_and_at_the_time_of_writing_when_it_does_not() {
+    let dir = TempDir::new("ended");
+    let path = dir.path("build.lbl");
+    let mut w = BuildWriter::create(&path, &info(), &start(), small_options()).unwrap();
+    let window = |laser| LaserWindow {
+        laser,
+        start_us: 0,
+        end_us: 10,
+    };
+    for (layer, ended) in [(1, Some(1_700_000_000_123_456)), (2, None)] {
+        w.begin_layer(layer).unwrap();
+        let x = [1, 2, 3, 4];
+        let o = Some(x.as_slice());
+        w.append_laser(
+            1,
+            &LaserBlock {
+                positions: [o, o, None, None, o, o, None, None],
+                power: &[1.0; 4],
+                state: &[1; 4],
+            },
+        )
+        .unwrap();
+        w.end_layer_at(layer, &[window(1)], ended).unwrap();
+    }
+    w.finish(true, &Finish::default()).unwrap();
+    let a = FileArchive::open_path(&path).unwrap();
+    let recorded: Vec<i64> = records(&a).iter().map(|r| r.ended_utc).collect();
+    assert_eq!(recorded[0], 1_700_000_000_123_456);
+    // the second was stamped when it was written, which is after the first one's given time
+    assert!(recorded[1] > 1_700_000_000_123_456);
 }

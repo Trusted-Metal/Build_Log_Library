@@ -16,7 +16,7 @@
 //! only the marker remains, because every version declares one.
 
 use crate::toolkit::lasers::ChannelSpec;
-use build_log_model::{Axis, ChannelKind};
+use build_log_model::{Axis, CapturedEncoding, ChannelKind};
 
 /// The mount and the marker of V18's first form, an HDF5 file: an HDF5 file that carries them is refused as unsupported.
 pub const MOUNT: &str = "Build";
@@ -35,22 +35,30 @@ pub const LASER_PREFIX: &str = "Laser_";
 pub const ACTUAL_X: &str = "Actual_X";
 pub const ACTUAL_Y: &str = "Actual_Y";
 pub const ACTUAL_Z: &str = "Actual_Z";
+pub const ACTUAL_FOCUS: &str = "Actual_Focus";
 pub const COMMANDED_X: &str = "Commanded_X";
 pub const COMMANDED_Y: &str = "Commanded_Y";
 pub const COMMANDED_Z: &str = "Commanded_Z";
+pub const COMMANDED_FOCUS: &str = "Commanded_Focus";
 /// The laser's power: `float32`, volts.
 pub const POWER: &str = "Power";
 /// The laser's state: `uint8`.
 pub const STATE: &str = "State";
 
-/// The six position channels (`int32`, bits), in the order that they are written; a laser has only those of the axes its machine has.
-pub const POSITIONS: [&str; 6] = [
+/// The axes a laser's columns can hold, in the order of the columns.
+pub const AXES: [Axis; 4] = [Axis::X, Axis::Y, Axis::Z, Axis::Focus];
+
+/// The position channels (`int32`, bits), in the order that they are written: the actual stream of each axis in the order of [`AXES`], then the commanded stream of each. A laser has only
+/// those of the axes its machine has. The slot of an actual stream is the axis's place in [`AXES`], and of a commanded one that plus the number of axes.
+pub const POSITIONS: [&str; 8] = [
     ACTUAL_X,
     ACTUAL_Y,
     ACTUAL_Z,
+    ACTUAL_FOCUS,
     COMMANDED_X,
     COMMANDED_Y,
     COMMANDED_Z,
+    COMMANDED_FOCUS,
 ];
 
 /// The channels of a laser, in the order that they are listed.
@@ -78,6 +86,10 @@ pub fn channel_specs() -> Vec<ChannelSpec> {
         position(ACTUAL_Y, ChannelKind::ActualPosition { axis: Axis::Y }),
         position(ACTUAL_Z, ChannelKind::ActualPosition { axis: Axis::Z }),
         position(
+            ACTUAL_FOCUS,
+            ChannelKind::ActualPosition { axis: Axis::Focus },
+        ),
+        position(
             COMMANDED_X,
             ChannelKind::CommandedPosition { axis: Axis::X },
         ),
@@ -88,6 +100,10 @@ pub fn channel_specs() -> Vec<ChannelSpec> {
         position(
             COMMANDED_Z,
             ChannelKind::CommandedPosition { axis: Axis::Z },
+        ),
+        position(
+            COMMANDED_FOCUS,
+            ChannelKind::CommandedPosition { axis: Axis::Focus },
         ),
     ]
 }
@@ -199,6 +215,212 @@ pub fn inverse_correction_member(laser: u32) -> String {
     format!("build/lasers/laser_{laser}/corrections/inverse_correction_data.f64le")
 }
 
+// ---------------------------------------------------------------- the attributes of a laser (the vocabulary: docs/layouts/v18-members.md, section 3)
+//
+// A laser's `Attributes` hold these and no others; the writer refuses a name that is not here (decision C12: what V18 stores beyond the fixture is discussed first).
+// A number that has a unit has it in the attribute of the same name with this suffix.
+
+/// The suffix of the attribute that holds the unit of a number.
+pub const UNITS_SUFFIX: &str = "_units";
+
+pub const SCAN_HEAD_OFFSET_X: &str = "Scan_Head_Offset_X";
+pub const SCAN_HEAD_OFFSET_Y: &str = "Scan_Head_Offset_Y";
+pub const SCAN_HEAD_ROTATION: &str = "Scan_Head_Rotation";
+/// The scan head's distance to the build plane. It is what V17 called `Scanner_Offset_Z`, with the value copied: the name changed, and the number did not.
+pub const NOMINAL_WORKING_DISTANCE: &str = "Nominal_Working_Distance";
+pub const SCAN_HEAD_FIELD_SIZE_X: &str = "Scan_Head_Field_Size_X";
+pub const SCAN_HEAD_FIELD_SIZE_Y: &str = "Scan_Head_Field_Size_Y";
+pub const SCAN_HEAD_FIELD_SIZE_Z: &str = "Scan_Head_Field_Size_Z";
+pub const WAVELENGTH: &str = "Wavelength";
+pub const POWER_MIN_ACTUAL: &str = "Power_Min_Actual";
+pub const POWER_MAX_ACTUAL: &str = "Power_Max_Actual";
+/// The scanner card's timing offsets: whole numbers of samples, as recorded; their unit is not stated.
+pub const ACTUAL_POSITION_TIMING_OFFSET: &str = "Actual_Position_Timing_Offset";
+pub const COMMANDED_POSITION_TIMING_OFFSET: &str = "Commanded_Position_Timing_Offset";
+/// The protocol of the link to the scanner card (`SL2-100`, `XY2-100E`): one for the laser, which every axis shares.
+pub const COMMUNICATION_PROTOCOL: &str = "Communication_Protocol";
+/// The two protocols the Model names; any other text is kept as it is written.
+pub const PROTOCOL_SL2_100: &str = "SL2-100";
+pub const PROTOCOL_XY2_100: &str = "XY2-100";
+pub const BEAM_WAIST_MAJOR: &str = "Beam_Waist_Major";
+pub const BEAM_WAIST_MINOR: &str = "Beam_Waist_Minor";
+pub const BEAM_WAIST_OFFSET_Z: &str = "Beam_Waist_Offset_Z";
+pub const M2_MAJOR: &str = "M2_Major";
+pub const M2_MINOR: &str = "M2_Minor";
+pub const MAJOR_AXIS_ANGLE: &str = "Major_Axis_Angle";
+pub const RAYLEIGH_LENGTH_MAJOR: &str = "Rayleigh_Length_Major";
+pub const RAYLEIGH_LENGTH_MINOR: &str = "Rayleigh_Length_Minor";
+pub const THERMAL_LENSING_FOCAL_PLANE_SHIFT: &str = "Thermal_Lensing_Focal_Plane_Shift";
+pub const THERMAL_LENSING_THRESHOLD: &str = "Thermal_Lensing_Threshold";
+/// A flag: 1 for a test that passed, 0 for one that did not.
+pub const THERMAL_LENSING_TEST_PASSED: &str = "Thermal_Lensing_Test_Passed";
+
+/// Read, never written: the first form of V18 (and ClearBox Capture up to rc.10) had one Rayleigh length for the laser, and one bit resolution for every axis of the laser.
+pub const LEGACY_RAYLEIGH_LENGTH: &str = "Rayleigh_Length";
+pub const LEGACY_ACTUAL_BIT_RESOLUTION: &str = "Actual_Bit_Resolution";
+pub const LEGACY_COMMANDED_BIT_RESOLUTION: &str = "Commanded_Bit_Resolution";
+
+/// The attributes a writer may be handed for a laser.
+pub const LASER_ATTRIBUTES: &[&str] = &[
+    SCAN_HEAD_OFFSET_X,
+    SCAN_HEAD_OFFSET_Y,
+    SCAN_HEAD_ROTATION,
+    NOMINAL_WORKING_DISTANCE,
+    SCAN_HEAD_FIELD_SIZE_X,
+    SCAN_HEAD_FIELD_SIZE_Y,
+    SCAN_HEAD_FIELD_SIZE_Z,
+    WAVELENGTH,
+    POWER_MIN_ACTUAL,
+    POWER_MAX_ACTUAL,
+    ACTUAL_POSITION_TIMING_OFFSET,
+    COMMANDED_POSITION_TIMING_OFFSET,
+    COMMUNICATION_PROTOCOL,
+    BEAM_WAIST_MAJOR,
+    BEAM_WAIST_MINOR,
+    BEAM_WAIST_OFFSET_Z,
+    M2_MAJOR,
+    M2_MINOR,
+    MAJOR_AXIS_ANGLE,
+    RAYLEIGH_LENGTH_MAJOR,
+    RAYLEIGH_LENGTH_MINOR,
+    THERMAL_LENSING_FOCAL_PLANE_SHIFT,
+    THERMAL_LENSING_THRESHOLD,
+    THERMAL_LENSING_TEST_PASSED,
+];
+
+/// Whether a laser attribute is in the vocabulary: a name of it, or the unit of one.
+pub fn is_laser_attribute(name: &str) -> bool {
+    LASER_ATTRIBUTES.contains(&name)
+        || name
+            .strip_suffix(UNITS_SUFFIX)
+            .is_some_and(|base| LASER_ATTRIBUTES.contains(&base))
+}
+
+/// How an axis is named in an axis entry of [`LaserJson`]: the letter or the word, and no other spelling.
+pub fn axis_name(axis: Axis) -> Option<&'static str> {
+    match axis {
+        Axis::X => Some("X"),
+        Axis::Y => Some("Y"),
+        Axis::Z => Some("Z"),
+        Axis::Focus => Some("Focus"),
+        _ => None,
+    }
+}
+
+/// The axis an entry names, or `None` for a name this version of the layout does not define.
+pub fn axis_from_name(name: &str) -> Option<Axis> {
+    match name {
+        "X" => Some(Axis::X),
+        "Y" => Some(Axis::Y),
+        "Z" => Some(Axis::Z),
+        "Focus" => Some(Axis::Focus),
+        _ => None,
+    }
+}
+
+/// How the bits of a stream's values are read, as an axis entry names it.
+pub fn encoding_name(encoding: CapturedEncoding) -> Option<&'static str> {
+    match encoding {
+        CapturedEncoding::Unsigned => Some("Unsigned"),
+        CapturedEncoding::TwosComplement => Some("TwosComplement"),
+        CapturedEncoding::OffsetBinary => Some("OffsetBinary"),
+        _ => None,
+    }
+}
+
+/// The encoding an entry names; any other text is not an encoding the reader knows, and is `Unknown`.
+pub fn encoding_from_name(name: &str) -> CapturedEncoding {
+    match name {
+        "Unsigned" => CapturedEncoding::Unsigned,
+        "TwosComplement" => CapturedEncoding::TwosComplement,
+        "OffsetBinary" => CapturedEncoding::OffsetBinary,
+        _ => CapturedEncoding::Unknown,
+    }
+}
+
+// ---------------------------------------------------------------- the camera frames, the grid and the power equation
+
+/// The folder of the camera frames: `images/<camera>/layer_<NNNNN>/<phase>.png`, appended as they arrive (8-bit or 16-bit grayscale PNG).
+pub const IMAGES_FOLDER: &str = "images/";
+const IMAGE_LAYER_FOLDER: &str = "layer_";
+const IMAGE_EXTENSION: &str = ".png";
+/// The two phases of a layer's frames, as the member names spell them.
+const IMAGE_PRE: &str = "pre";
+const IMAGE_POST: &str = "post";
+/// The same two phases as the Model's image channels name them (V17's names, so a consumer finds the phase the same way in either version).
+pub const PHASE_PRE_EXPOSURE: &str = "Pre_Exposure";
+pub const PHASE_POST_EXPOSURE: &str = "Post_Exposure";
+
+/// A camera frame's place in the archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageMember {
+    pub camera: String,
+    pub layer: u32,
+    /// The phase as a channel names it: [`PHASE_PRE_EXPOSURE`] or [`PHASE_POST_EXPOSURE`].
+    pub phase: &'static str,
+}
+
+/// The place a member name says it is, or `None` for any other name.
+pub fn parse_image_member(name: &str) -> Option<ImageMember> {
+    let rest = name.strip_prefix(IMAGES_FOLDER)?;
+    let mut parts = rest.split('/');
+    let camera = parts.next().filter(|c| !c.is_empty())?;
+    let layer = parts
+        .next()?
+        .strip_prefix(IMAGE_LAYER_FOLDER)?
+        .parse::<u32>()
+        .ok()?;
+    let file = parts.next()?.strip_suffix(IMAGE_EXTENSION)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let phase = match file {
+        IMAGE_PRE => PHASE_PRE_EXPOSURE,
+        IMAGE_POST => PHASE_POST_EXPOSURE,
+        _ => return None,
+    };
+    Some(ImageMember {
+        camera: camera.to_string(),
+        layer,
+        phase,
+    })
+}
+
+/// The name of the member that holds a frame.
+pub fn image_member(camera: &str, layer: u32, phase: &str) -> Option<String> {
+    let file = match phase {
+        PHASE_PRE_EXPOSURE => IMAGE_PRE,
+        PHASE_POST_EXPOSURE => IMAGE_POST,
+        _ => return None,
+    };
+    Some(format!(
+        "{IMAGES_FOLDER}{camera}/{IMAGE_LAYER_FOLDER}{layer:05}/{file}{IMAGE_EXTENSION}"
+    ))
+}
+
+/// The name a laser's inverse correction grid goes by (the key of its entry in [`CorrectionsJson`]).
+pub const GRID_INVERSE: &str = "Inverse_Correction_Data";
+/// The attribute of a laser's power calibration that names its algorithm, and the two algorithms the Model knows.
+pub const ALGORITHM_TYPE: &str = "Algorithm_Type";
+pub const ALGORITHM_LINEAR: &str = "LINEAR";
+pub const ALGORITHM_POLYNOMIAL: &str = "POLYNOMIAL";
+/// The text of the equation, and the units of what goes in and what comes out.
+pub const ALGORITHM_EQUATION: &str = "Algorithm_Equation";
+pub const INPUT_UNITS: &str = "Input_units";
+pub const OUTPUT_UNITS: &str = "Output_units";
+pub const VOLTS: &str = "Volts";
+pub const WATTS: &str = "Watts";
+/// How the Model's two named equations read.
+pub const EQUATION_LINEAR_TEXT: &str = "W = a*V + b";
+pub const EQUATION_POLYNOMIAL_FIRST: &str = "W = c0";
+/// Where a laser's correction file is kept in the parameters' remainder: the member that holds it, and the attributes of its document.
+pub const CORRECTION_FILE_MEMBER_KEY: &str = "Correction_File/Member";
+
+/// The key of one attribute of the correction file's document in the parameters' remainder.
+pub fn correction_file_attribute(name: &str) -> String {
+    format!("Correction_File/{name}")
+}
+
 /// A value of an attribute that a writer is handed and stores as it is: a whole number, a number or text.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
@@ -239,6 +461,13 @@ pub struct BuildJson {
     pub software: String,
     #[serde(rename = "Sample_Period")]
     pub sample_period_s: f64,
+    /// The machine's serial number, copied from the machine configuration so that the build log has it on its own. Absent in files made before it was stored.
+    #[serde(
+        rename = "Machine_Serial",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub machine_serial: String,
     #[serde(rename = "Lasers")]
     pub lasers: Vec<LaserJson>,
     /// The sensors whose calibration was known at the start, by name.
@@ -251,8 +480,13 @@ pub struct BuildJson {
 pub struct LaserJson {
     #[serde(rename = "Number")]
     pub number: u32,
-    /// The position channels it has, by their names (`Actual_X`, ...): the columns of its members.
-    #[serde(rename = "Channels")]
+    /// The axes the laser's scanner has, each with what decodes its streams: the columns of its members are `Actual_<Axis>` and `Commanded_<Axis>`. **This is the laser's
+    /// list of position channels.**
+    #[serde(rename = "Axes", default, skip_serializing_if = "Vec::is_empty")]
+    pub axes: Vec<AxisJson>,
+    /// The position channels it has, by their names (`Actual_X`, ...). Read only when there are no `Axes`: the first form of this list, which files made up to ClearBox Capture
+    /// rc.10 have. It is not written.
+    #[serde(rename = "Channels", default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
     /// Its own attributes, as they were given.
     #[serde(rename = "Attributes", default)]
@@ -265,11 +499,94 @@ pub struct LaserJson {
     pub corrections: Option<CorrectionsJson>,
 }
 
+impl LaserJson {
+    /// The names of the position columns the laser's members have: those of its `Axes`, or, in a file that has none, its `Channels`.
+    pub fn position_columns(&self) -> Vec<String> {
+        if self.axes.is_empty() {
+            return self.channels.clone();
+        }
+        let mut names = Vec::new();
+        for (actual, pick) in [(true, 0), (false, 1)] {
+            for entry in &self.axes {
+                let stream = if pick == 0 {
+                    &entry.actual
+                } else {
+                    &entry.commanded
+                };
+                if let (Some(_), Some(axis)) = (stream, axis_from_name(&entry.axis)) {
+                    if let Some(name) = position_column(actual, axis) {
+                        names.push(name.to_string());
+                    }
+                }
+            }
+        }
+        names
+    }
+}
+
+/// The column of a position channel: actual or commanded, of an axis this layout has columns for.
+pub fn position_column(actual: bool, axis: Axis) -> Option<&'static str> {
+    match (actual, axis) {
+        (true, Axis::X) => Some(ACTUAL_X),
+        (true, Axis::Y) => Some(ACTUAL_Y),
+        (true, Axis::Z) => Some(ACTUAL_Z),
+        (true, Axis::Focus) => Some(ACTUAL_FOCUS),
+        (false, Axis::X) => Some(COMMANDED_X),
+        (false, Axis::Y) => Some(COMMANDED_Y),
+        (false, Axis::Z) => Some(COMMANDED_Z),
+        (false, Axis::Focus) => Some(COMMANDED_FOCUS),
+        _ => None,
+    }
+}
+
+/// One axis of a laser's scanner: its actual and its commanded stream, each with its own bit resolution, and the axis's smoothing.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AxisJson {
+    #[serde(rename = "Axis")]
+    pub axis: String,
+    #[serde(rename = "Actual", default, skip_serializing_if = "Option::is_none")]
+    pub actual: Option<StreamJson>,
+    #[serde(rename = "Commanded", default, skip_serializing_if = "Option::is_none")]
+    pub commanded: Option<StreamJson>,
+    #[serde(rename = "Smoothing", default, skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<SmoothingJson>,
+}
+
+/// What decodes one stream: the bits the hardware delivered, and how they are read. Either may be unknown.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct StreamJson {
+    #[serde(
+        rename = "Bit_Resolution",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bit_resolution: Option<u8>,
+    #[serde(rename = "Encoding", default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+}
+
+/// How an axis's actual position is smoothed. The kernel is text (`GAUSSIAN` is the only one so far) and its parameter is in microseconds.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SmoothingJson {
+    #[serde(rename = "Kernel", default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<String>,
+    #[serde(
+        rename = "Parameters",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parameters: Option<f64>,
+}
+
 /// What a laser was calibrated with.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CorrectionsJson {
-    #[serde(rename = "Correction_File")]
-    pub correction_file: CorrectionFileJson,
+    #[serde(
+        rename = "Correction_File",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub correction_file: Option<CorrectionFileJson>,
     #[serde(
         rename = "Inverse_Correction_Data",
         default,

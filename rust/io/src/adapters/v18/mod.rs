@@ -42,7 +42,17 @@ pub fn adapter_set() -> AdapterSet {
                 .with(Direction::Read, Feature::Outcomes)
                 .with(Direction::Read, Feature::Events)
                 .with(Direction::Read, Feature::Samples)
-                .with(Direction::Read, Feature::EventColumns),
+                .with(Direction::Read, Feature::EventColumns)
+                .with(Direction::Read, Feature::Images)
+                .with(Direction::Read, Feature::ImageRegions)
+                .with(Direction::Read, Feature::CorrectionGrids)
+                .with(Direction::Write, Feature::Outcomes)
+                .with(Direction::Write, Feature::Events)
+                .with(Direction::Write, Feature::Samples)
+                .with(Direction::Write, Feature::Images)
+                .with(Direction::Write, Feature::CorrectionGrids)
+                .with(Direction::Write, Feature::Digests)
+                .with(Direction::Write, Feature::OpaqueBlobs),
         )
         .without_reader(
             "V18 is read from archives of per-layer members; its first form, one HDF5 member in a sealed archive, was replaced before release",
@@ -50,7 +60,7 @@ pub fn adapter_set() -> AdapterSet {
         .archive_reader(members_reader)
         .live_reader(members_follower)
         .content_check(members::check_content)
-        .without_writer("the registry's writer surface arrives with IP-08; V18's writer is `adapters::v18::write::BuildWriter`")
+        .writer(members::create_writer)
         .without_patcher("the V18 patcher arrives with IP-11")
         .build()
         .expect("the V18 adapter set is whole")

@@ -25,14 +25,16 @@ use std::sync::Arc;
 
 use build_log_model::{
     Accuracy, AttrValue, BuildIdentity, BuildMeta, BuildOverview, ChannelDType, ChannelDescriptor,
-    ChannelKey, ClockClass, EnumLabels, Error, ErrorKind, EventKind, EventPart, EventSeries,
-    ExtraAttribute, LaserInLayer, LaserKey, LaserLayerMeta, LaserMeta, LayerDetail, LayerId,
-    LayerMeta, NumericType, Outcome, Presence, Quantity, StoredAs, TextCharset, TimeAxis,
-    TimeValue, TimeWindow, Unit, UnitSource,
+    ChannelKey, ChannelKind, ClockClass, EnumLabels, Error, ErrorKind, EventKind, EventPart,
+    EventSeries, ExtraAttribute, LaserInLayer, LaserKey, LaserLayerMeta, LaserMeta, LayerDetail,
+    LayerId, LayerMeta, NumericType, Origin, Outcome, Presence, Quantity, StoredAs, TextCharset,
+    TimeAxis, TimeValue, TimeWindow, Unit, UnitSource,
 };
 
 use super::super::layout::{self, LaserJson};
-use super::contents::Contents;
+use super::contents::{Contents, FileBytes};
+use super::images;
+use super::parameters::{captured_width, parameters_of};
 use crate::toolkit::lasers::ChannelSpec;
 use crate::toolkit::meta::Walk;
 
@@ -72,12 +74,13 @@ fn descriptor(spec: &ChannelSpec) -> ChannelDescriptor {
 
 /// The channels a laser has, in the layout's order: power, state, and the positions it has.
 pub(crate) fn specs_of(laser: &LaserJson) -> Vec<ChannelSpec> {
+    let positions = laser.position_columns();
     layout::channel_specs()
         .into_iter()
         .filter(|s| {
             s.dataset == layout::POWER
                 || s.dataset == layout::STATE
-                || laser.channels.iter().any(|c| c == s.dataset)
+                || positions.iter().any(|c| c == s.dataset)
         })
         .collect()
 }
@@ -89,11 +92,13 @@ fn laser_key(number: u32) -> LaserKey {
 /// The metadata of a build of members.
 pub(crate) struct MembersWalk {
     contents: Arc<Contents>,
+    /// The file's bytes, for what the metadata describes from the file itself (the header of a camera frame).
+    bytes: FileBytes,
 }
 
 impl MembersWalk {
-    pub fn new(contents: Arc<Contents>) -> Self {
-        MembersWalk { contents }
+    pub fn new(contents: Arc<Contents>, bytes: FileBytes) -> Self {
+        MembersWalk { contents, bytes }
     }
 
     fn period(&self) -> Quantity {
@@ -114,6 +119,8 @@ impl MembersWalk {
             source_mcf_hash: Some(b.source_mcf_hash.clone()),
         };
         let mut build = BuildMeta::new(identity);
+        build.context.machine_serial =
+            (!b.machine_serial.is_empty()).then(|| b.machine_serial.clone());
         build.layer_thickness = Some(Quantity::from_file(
             f64::from(b.layer_thickness),
             Some(&b.layer_thickness_units),
@@ -145,10 +152,18 @@ impl MembersWalk {
                 ),
             );
         }
+        // the overview is made from this level, and processing reads a laser's calibration from the overview: the parameters are here, as they are in the whole build
         for laser in &b.lasers {
-            build.add_laser(LaserMeta::new(laser_key(laser.number)));
+            build.add_laser(self.laser_meta(laser));
         }
         build
+    }
+
+    /// A laser of the build with its calibration, and no layer.
+    fn laser_meta(&self, laser: &LaserJson) -> LaserMeta {
+        let mut meta = LaserMeta::new(laser_key(laser.number));
+        meta.parameters = Some(parameters_of(laser, Some(self.period())));
+        meta
     }
 
     /// One laser in one layer: its entry and its channels, each with its presence in this layer.
@@ -174,6 +189,12 @@ impl MembersWalk {
             .iter()
             .map(|spec| {
                 let mut d = descriptor(spec);
+                let width = match &spec.kind {
+                    ChannelKind::ActualPosition { axis } => captured_width(laser, *axis, true),
+                    ChannelKind::CommandedPosition { axis } => captured_width(laser, *axis, false),
+                    _ => None,
+                };
+                d.captured_width = width;
                 d.presence
                     .insert(LayerId(layer), Presence::from_count(rows));
                 d
@@ -243,7 +264,7 @@ impl Walk for MembersWalk {
                 .insert(LayerId(layer), LayerMeta::new(LayerId(layer)));
         }
         for laser in &self.contents.build.lasers {
-            let mut meta = LaserMeta::new(laser_key(laser.number));
+            let mut meta = self.laser_meta(laser);
             for &layer in &self.contents.layers {
                 let (entry, channels) = self.laser_in_layer(layer, laser);
                 meta.layers.insert(LayerId(layer), entry);
@@ -261,6 +282,13 @@ impl Walk for MembersWalk {
             build.add_laser(meta);
         }
         build.events = self.events();
+        let (frames, failed) = images::channels(&self.contents, &self.bytes);
+        build.sensors.extend(frames);
+        for (key, error) in failed {
+            build
+                .origins
+                .record(format!("image {key}"), Origin::not_read(&error));
+        }
         Ok(build)
     }
 }

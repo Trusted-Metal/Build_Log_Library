@@ -22,7 +22,9 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use build_log_model::{Error, ErrorKind, Violation};
+use std::path::Path;
+
+use build_log_model::{BuildSpec, BuildWrite, Error, ErrorKind, Violation, WriteOptions};
 
 use super::marker::VersionKey;
 use crate::adapters::{AdapterSet, MarkerPlace, Surface};
@@ -123,14 +125,32 @@ pub fn resolve<'r>(registry: &'r Registry, key: &VersionKey) -> Result<&'r Adapt
 }
 
 /// Finds the adapter set to create a file of a version. An unknown version is `UnsupportedVersion`; a version whose writer is declared unsupported is
-/// `UnsupportedInVersion`, with its reason. (Until IP-08 no version can provide a writer, so every registered version answers the second.)
+/// `UnsupportedInVersion`, with its reason.
 pub fn resolve_for_create<'r>(
     registry: &'r Registry,
     key: &VersionKey,
 ) -> Result<&'r AdapterSet, Error> {
     let set = resolve(registry, key)?;
     match set.writer() {
-        Surface::Provided(never) => match *never {},
+        Surface::Provided(_) => Ok(set),
+        Surface::Unsupported { reason } => Err(Error::new(ErrorKind::UnsupportedInVersion {
+            version: key.to_string(),
+            feature: format!("creating a file ({reason})"),
+        })),
+    }
+}
+
+/// Creates a build log of a version: finds its writer (see [`resolve_for_create`]) and makes the file at `path` (which must not exist), writing the start. The caller names the version
+/// by its key and nothing else of it; what the file is made of is the version's own.
+pub fn create(
+    registry: &Registry,
+    key: &VersionKey,
+    path: &Path,
+    spec: &BuildSpec,
+    options: &WriteOptions,
+) -> Result<Box<dyn BuildWrite>, Error> {
+    match resolve_for_create(registry, key)?.writer() {
+        Surface::Provided(make) => make(path, spec, options),
         Surface::Unsupported { reason } => Err(Error::new(ErrorKind::UnsupportedInVersion {
             version: key.to_string(),
             feature: format!("creating a file ({reason})"),

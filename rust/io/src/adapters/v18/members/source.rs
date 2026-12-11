@@ -22,9 +22,10 @@ use arrow_array::{Array, Float32Array, Int32Array, RecordBatch, UInt8Array};
 use build_log_archive::{FileArchive, ReadAt};
 use build_log_model::{
     availability_of, validate_build, AvailabilityReport, BuildMeta, BuildOverview, BuildSource,
-    ColumnData, ColumnRange, ColumnRequest, ColumnSource, Error, ErrorKind, EventColumns,
-    EventRequest, LaserKey, LayerDetail, LayerId, Location, Presence, ReadContext, Revision,
-    Shared, ValidationReport,
+    ColumnData, ColumnRange, ColumnRequest, ColumnSource, Dims, Error, ErrorKind, EventColumns,
+    EventRequest, GridData, GridRequest, ImageData, ImageRequest, LaserKey, LaserParameters,
+    LayerDetail, LayerId, Location, Presence, Quantity, ReadContext, Revision, Shared,
+    ValidationReport,
 };
 
 use super::super::layout;
@@ -66,9 +67,13 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn new(contents: Contents, revision: Revision) -> Result<Arc<Snapshot>, Error> {
+    pub fn new(
+        contents: Contents,
+        revision: Revision,
+        bytes: FileBytes,
+    ) -> Result<Arc<Snapshot>, Error> {
         let contents = Arc::new(contents);
-        let meta = Meta::lazy(Arc::new(MembersWalk::new(Arc::clone(&contents))))?;
+        let meta = Meta::lazy(Arc::new(MembersWalk::new(Arc::clone(&contents), bytes)))?;
         Ok(Arc::new(Snapshot {
             contents,
             meta,
@@ -145,9 +150,10 @@ impl MembersSource {
             .unwrap_or_else(|| layout::INDEX_MEMBER.to_string());
         let contents = Contents::of_finished(archive.reader(), archive.members(), Some(&index))?;
         let bytes: FileBytes = Arc::new(ArchiveBytes(archive));
+        let state = Snapshot::new(contents, Revision::default(), Arc::clone(&bytes))?;
         Ok(MembersSource {
             bytes,
-            state: RwLock::new(Snapshot::new(contents, Revision::default())?),
+            state: RwLock::new(state),
             follow: None,
         })
     }
@@ -345,9 +351,97 @@ impl ColumnSource for MembersSource {
         })()
         .map_err(|error| error.at(request.location()))
     }
+
+    fn read_image(
+        &self,
+        request: &ImageRequest,
+        context: &ReadContext,
+    ) -> Result<ImageData, Error> {
+        (|| {
+            context.check_cancelled()?;
+            self.check_file()?;
+            let build = self.state().meta.build()?;
+            let (member, format) = super::images::locate(&build, request)?;
+            let png = self.read_attachment(&member).map_err(|e| match e.kind() {
+                // the metadata says the frame is recorded, and the file does not hold it
+                ErrorKind::NotPresent { .. } => Error::new(ErrorKind::Corrupt {
+                    detail: format!(
+                        "the metadata says `{member}` is recorded, and the file has no such member"
+                    ),
+                }),
+                _ => e,
+            })?;
+            super::images::decode(&png, request, &format, context)
+        })()
+        .map_err(|error| error.at(request.location()))
+    }
+
+    fn read_grid(&self, request: &GridRequest, context: &ReadContext) -> Result<GridData, Error> {
+        (|| {
+            context.check_cancelled()?;
+            self.check_file()?;
+            let state = self.state();
+            let inverse = state
+                .contents
+                .build
+                .lasers
+                .iter()
+                .find(|laser| laser.number == request.laser.number)
+                .ok_or_else(|| not_present("the laser"))?
+                .corrections
+                .as_ref()
+                .and_then(|c| c.inverse.as_ref())
+                .filter(|_| request.grid == layout::GRID_INVERSE)
+                .ok_or_else(|| not_present("the grid of this laser"))?;
+            let extents: Vec<u64> = inverse.shape.iter().map(|n| *n as u64).collect();
+            // the shape comes from uild.json: its count and its size in bytes are checked, not trusted
+            let wanted = extents
+                .iter()
+                .try_fold(1u64, |count, extent| count.checked_mul(*extent))
+                .filter(|count| *count <= u64::MAX / 8)
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::Corrupt {
+                        detail: format!("the grid shape {extents:?} is too large"),
+                    })
+                })?;
+            let bytes = self.read_attachment(&inverse.member)?;
+            if bytes.len() as u64 != wanted * 8 {
+                return Err(Error::new(ErrorKind::Corrupt {
+                    detail: format!(
+                        "`{}` holds {} bytes, and a grid of {extents:?} float64 values is {}",
+                        inverse.member,
+                        bytes.len(),
+                        wanted * 8
+                    ),
+                }));
+            }
+            let values = bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|b| f64::from_le_bytes(*b))
+                .collect();
+            GridData::new(Dims::new(&extents)?, ColumnData::F64(Shared::new(values)))
+        })()
+        .map_err(|error| error.at(request.location()))
+    }
 }
 
 impl BuildSource for MembersSource {
+    /// A laser's calibration is in `build.json`, so it is read from there: no layer and no frame is walked, which a followed file would otherwise redo at every refresh.
+    fn laser_parameters(&self, laser: &LaserKey) -> Result<Option<LaserParameters>, Error> {
+        let state = self.state();
+        let build = &state.contents.build;
+        Ok(build
+            .lasers
+            .iter()
+            .find(|found| found.number == laser.number)
+            .map(|found| {
+                let period = Quantity::from_file(build.sample_period_s, Some("s"));
+                super::parameters::parameters_of(found, Some(period))
+            }))
+    }
+
     fn build(&self) -> Result<Arc<BuildMeta>, Error> {
         self.state().meta.build()
     }

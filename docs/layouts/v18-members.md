@@ -103,6 +103,51 @@ build.lbl
 
 Names in the JSON members are the names `v18.md` uses for the attributes they replace, so the meaning of every field stays documented in one place. **implemented**
 
+### 3.1 What a laser holds in `build.json`
+
+A laser's entry has its `Number`, its `Axes`, its `Attributes` and its `Corrections`. The build has `Machine_Serial` (the machine's serial number, copied from the machine configuration so that the build log has it on its own; absent when not known) and the one `Sample_Period` (seconds) that every laser shares.
+
+**`Axes`** is the list of the axes the laser's scanner has, and so of its position columns: an entry `X` makes `Actual_X` and `Commanded_X`. Each entry:
+
+```json
+{ "Axis": "X",
+  "Actual":    { "Bit_Resolution": 18, "Encoding": "TwosComplement" },
+  "Commanded": { "Bit_Resolution": 16 },
+  "Smoothing": { "Kernel": "GAUSSIAN", "Parameters": 60.0 } }
+```
+
+* `Actual` and `Commanded` are present for the streams the machine records, and each says the bits the hardware delivered (`Bit_Resolution`) and how they are read (`Encoding`: `Unsigned`, `TwosComplement` or `OffsetBinary`). A bit resolution is 1 to 32 bits (a position is stored as an int32), and the writer refuses any other. Either may be absent when not known; nothing is guessed. A position is stored signed in both ClearBox protocols, because the capture decodes the wire form before it stores it.
+* `Smoothing` applies to the actual position. `Kernel` is text (`GAUSSIAN` is the only one so far) and `Parameters` is in **microseconds**. The library only carries it.
+* The axes are `X`, `Y`, `Z` and `Focus`; a laser has the ones its scanner records, and a Focus axis has `Actual_Focus` and `Commanded_Focus` like the others. No capture records a Focus stream yet, so no file we hold has one. The columns are in the order of the actual streams of X, Y, Z, Focus and then the commanded ones, which is the order the three-axis files already have.
+* `Channels`, a list of column names, is the form that files made up to ClearBox Capture rc.10 have. It is **read when there are no `Axes`, and never written.** Those files also hold one `Actual_Bit_Resolution` and one `Commanded_Bit_Resolution` for the laser, which the reader gives to each axis the laser has, saying that the value was global.
+
+**`Attributes`** hold these and no others (a writer refuses any other name, so that nothing is added without being discussed). A number's unit is the text of the attribute of the same name with `_units`. The names follow V18's own where it renamed one, and V17's where it did not.
+
+| Attribute | Kind | Meaning |
+|---|---|---|
+| `Scan_Head_Offset_X`, `Scan_Head_Offset_Y`, `Scan_Head_Rotation` | number + unit | The scan head's offsets and rotation. |
+| `Nominal_Working_Distance` | number + unit | The scan head to the build plane. It is V17's `Scanner_Offset_Z` under a better name, **with the value copied**; the Z conversion uses it where V17 used the offset. |
+| `Scan_Head_Field_Size_X`, `_Y`, `_Z` | number + unit | The scan field of each axis. |
+| `Wavelength` | number + unit | The laser's wavelength. |
+| `Power_Min_Actual`, `Power_Max_Actual` | number + unit | The power limits. |
+| `Actual_Position_Timing_Offset`, `Commanded_Position_Timing_Offset` | whole number | The scanner card's offsets in samples, as recorded: their unit is not stated, and their sign depends on the protocol (Vision negates them unless the protocol is XY2). |
+| `Communication_Protocol` | text | `SL2-100`, `XY2-100` or the text as written; the laser's, shared by its axes. |
+| `Beam_Waist_Major`, `Beam_Waist_Minor`, `Beam_Waist_Offset_Z` | number + unit | The beam waist and its offset. |
+| `M2_Major`, `M2_Minor` | number | The beam quality. |
+| `Major_Axis_Angle` | number + unit | The beam's major axis. |
+| `Rayleigh_Length_Major`, `Rayleigh_Length_Minor` | number + unit | Both are stored as recorded. A file that holds the first form's single `Rayleigh_Length` is read as that value for both. |
+| `Thermal_Lensing_Focal_Plane_Shift`, `Thermal_Lensing_Threshold` | number + unit | The shift of the focal plane and the threshold of the test. |
+| `Thermal_Lensing_Test_Passed` | 0 or 1 | The result of the test. |
+
+Not stored, so a reader returns nothing for it (decisions of `docs/raw-contract-and-conversion.md`, section 11a): the build plate, the layer thickness and the layer's start and end time, the correction grid's extents, and the descriptive attributes that Vision does not use.
+
+### 3.2 What the reader gives of frames, the grid and the power equation
+
+* **Camera frames** are the attachments `images/<camera>/layer_<NNNNN>/pre.png` and `post.png`: grayscale PNG, 8 or 16 bits. Each camera and phase is a **channel of the whole build**, of the kind image: its key is the camera and then the phase (`camera_1`, `Pre_Exposure`; `Post_Exposure` is the other, the names V17 uses), and it is recorded in the layers that have a frame, one in each. A frame's format (rows, columns, the type of a pixel) is read from the header of the channel's first frame, with no pixel read; **a later frame that is stored differently is `Corrupt` when it is read**, because a channel has one format. `read_image` decodes the PNG whole (it has no random access) and cuts the region from it, **as stored**: 8-bit pixels are `u8` and 16-bit pixels `u16`. A channel or a layer without a frame is `NotPresent` and no byte is read.
+* **The inverse correction grid** is described in the laser's parameters (`Inverse_Correction_Data`, float64, the extents of its `Shape`) and read whole by `read_grid`, as stored: little-endian, row-major. There is no forward grid in this version, and asking for one is `NotPresent`.
+* **The power equation** is the laser's `Power_Calibration`: `Algorithm_Type` (`LINEAR` or `POLYNOMIAL`; any other text is kept as written, with no constants) and its constants **by the names the file gave them** (`b` and `a`; `c0`, `c1`, and so on), which is what the caller's conversion reads.
+* **The metadata digest declares every position column of every laser**, whether the laser lists its `Axes` or, in a file of the first form, its `Channels`., kept as the attachment `build/lasers/laser_<N>/corrections/correction_file`. The laser's parameters keep where it is and what its document says (`Correction_File/Member` and `Correction_File/<attribute>`, each as text); the bytes are read as an attachment.
+
 ---
 
 ## 4. Laser members
@@ -112,8 +157,8 @@ for it (as it had no window in `v18.md` 5.3).
 
 | Column | Parquet type | Meaning (as `v18.md` 5.3) | Encoding |
 |---|---|---|---|
-| `Actual_X`, `Actual_Y`, `Actual_Z` | INT32 | measured position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
-| `Commanded_X`, `Commanded_Y`, `Commanded_Z` | INT32 | commanded position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
+| `Actual_X`, `Actual_Y`, `Actual_Z`, `Actual_Focus` | INT32 | measured position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
+| `Commanded_X`, `Commanded_Y`, `Commanded_Z`, `Commanded_Focus` | INT32 | commanded position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
 | `Power` | FLOAT | volts | `PLAIN` (a byte-stream split, like HDF5's shuffle, nearly doubles real power) |
 | `State` | INT32, logical UINT_8 | 0 off, 1 on | dictionary |
 

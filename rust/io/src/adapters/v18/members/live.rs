@@ -253,9 +253,14 @@ impl MembersSource {
         };
         follow.commit(start.iter().cloned());
         let bytes: FileBytes = file;
+        let state = Snapshot::new(
+            Contents::started(build),
+            Default::default(),
+            Arc::clone(&bytes),
+        )?;
         let source = MembersSource {
             bytes,
-            state: RwLock::new(Snapshot::new(Contents::started(build), Default::default())?),
+            state: RwLock::new(state),
             follow: Some(Mutex::new(follow)),
         };
         source.refresh()?;
@@ -288,7 +293,7 @@ impl MembersSource {
         let Some(contents) = step.contents else {
             return Ok(unchanged(false, step.stalled));
         };
-        let next = Snapshot::new(contents, state.revision.next())?;
+        let next = Snapshot::new(contents, state.revision.next(), Arc::clone(&self.bytes))?;
         let refresh = Refresh {
             revision: next.revision,
             layers_added: step.added,

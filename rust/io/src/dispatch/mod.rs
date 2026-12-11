@@ -35,4 +35,4 @@ pub mod registry;
 pub use follow::{follow, Following};
 pub use marker::{peek_marker, VersionKey};
 pub use open::{open, open_at, open_probing, Opened};
-pub use registry::{production, resolve, resolve_for_create, Registry};
+pub use registry::{create, production, resolve, resolve_for_create, Registry};

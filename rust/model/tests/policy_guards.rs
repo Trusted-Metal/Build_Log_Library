@@ -31,7 +31,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// The modules of the Common Data Model (IP-02 Appendix A). Each is a file in `src/`, and each is scanned.
-const CDM_MODULES: [&str; 23] = [
+const CDM_MODULES: [&str; 25] = [
     "availability",
     "capabilities",
     "channel",
@@ -51,10 +51,12 @@ const CDM_MODULES: [&str; 23] = [
     "params",
     "provenance",
     "quality",
+    "raw",
     "selection",
     "time",
     "units",
     "validation",
+    "write",
 ];
 
 /// The modules and types of the pre-cleanup model, shaped like the V18 file and holding whole `Vec`s. They were removed in phase 2T (task T02.23, decision

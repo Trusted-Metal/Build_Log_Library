@@ -42,10 +42,12 @@ mod overview;
 mod params;
 mod provenance;
 mod quality;
+mod raw;
 mod selection;
 mod time;
 mod units;
 mod validation;
+mod write;
 
 // The Common Data Model, re-exported from the root: consumers never name a module (BL-AR-03).
 pub use availability::{
@@ -79,10 +81,12 @@ pub use overview::{BuildOverview, LaserInLayer, LaserOverview, LayerDetail};
 pub use params::{
     Equation, EquationKind, GalvoParameters, GalvoProtocol, LaserParameters, LightSourceParameters,
     NamedConstant, OpticalTrainParameters, ParameterValue, ScannerCardParameters,
-    ScannerParameters, BIT_RESOLUTION_GLOBAL, SCAN_HEAD_OFFSET_SIGN_OPPOSITE,
+    ScannerParameters, BIT_RESOLUTION_GLOBAL, RAYLEIGH_LENGTH_ONE_VALUE,
+    SCAN_HEAD_OFFSET_SIGN_OPPOSITE,
 };
 pub use provenance::{JoinStatus, NotReadCause, Origin, Origins, Provenance};
 pub use quality::{Outcome, QualityRecord};
+pub use raw::{read_raw_laser, RawAxis, RawLaser, RawStream, Smoothing};
 pub use selection::{
     select_rows, LaserRows, NativeIndex, ReadSelection, SelectedColumn, StateRows,
 };
@@ -93,4 +97,9 @@ pub use time::{
 pub use units::{parse_embedded, Dimension, Quantity, Unit, UnitSource};
 pub use validation::{
     validate_build, Finding, FindingCode, Severity, ValidationCounts, ValidationReport,
+};
+pub use write::{
+    AxisBlock, AxisSpec, BuildSpec, BuildWrite, CorrectionSpec, ExpectedItem, FinishSpec,
+    LaserSpec, LayerEnd, LayerWindow, RawBlock, RecordValue, SensorRecord, SensorSpec, StreamSpec,
+    WriteMember, WriteOptions, WriteReport, WriteSource, WriterFn,
 };

@@ -61,7 +61,7 @@ const RUNTIME_CONFIG: &str = "machine_configuration/clearbox_runtime_config.json
 
 fn info() -> BuildInfo {
     let mut l1 = LaserInfo::new(1, PositionChannels::XY);
-    l1.attributes = vec![("Bit_Resolution".into(), Attr::Int(20))];
+    l1.attributes = vec![("Wavelength".into(), Attr::Float(1070.0))];
     l1.corrections = Some(CorrectionSet {
         file: b"correction file bytes".to_vec(),
         file_attributes: vec![("Name".into(), Attr::Text("a.fc3".into()))],
@@ -72,6 +72,7 @@ fn info() -> BuildInfo {
     BuildInfo {
         build_id: "digest-1".into(),
         layer_thickness: 0.03,
+        machine_serial: String::new(),
         sample_period_s: 1e-5,
         software_name: "ClearBox Capture".into(),
         software_version: "1.1.0".into(),
@@ -114,7 +115,7 @@ fn options() -> members::Options {
 
 /// One laser's samples in one layer, by channel: six position channels (only those of the laser), power and state.
 struct Samples {
-    positions: [Vec<i32>; 6],
+    positions: [Vec<i32>; 8],
     power: Vec<f32>,
     state: Vec<u8>,
 }
@@ -126,7 +127,10 @@ impl Samples {
                 if channels.has(k) {
                     (0..n)
                         .map(|i| {
-                            (i as i32 * 7 + k as i32 * 101 + (layer * 3 + laser) as i32) % 40_000
+                            (i as i32 * 7
+                                + (k - usize::from(k >= 4)) as i32 * 101
+                                + (layer * 3 + laser) as i32)
+                                % 40_000
                                 - 20_000
                         })
                         .collect()
@@ -171,9 +175,11 @@ impl Samples {
             "Actual_X",
             "Actual_Y",
             "Actual_Z",
+            "Actual_Focus",
             "Commanded_X",
             "Commanded_Y",
             "Commanded_Z",
+            "Commanded_Focus",
         ]
         .iter()
         .enumerate()

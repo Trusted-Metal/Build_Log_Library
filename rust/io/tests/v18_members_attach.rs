@@ -103,7 +103,16 @@ fn samples(w: &mut BuildWriter, n: usize) {
     w.append_laser(
         1,
         &LaserBlock {
-            positions: [Some(&x), Some(&x), None, Some(&x), Some(&x), None],
+            positions: [
+                Some(&x),
+                Some(&x),
+                None,
+                None,
+                Some(&x),
+                Some(&x),
+                None,
+                None,
+            ],
             power: &power,
             state: &state,
         },

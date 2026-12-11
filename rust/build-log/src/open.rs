@@ -22,7 +22,8 @@ use build_log_io::container::Done;
 use build_log_io::dispatch;
 use build_log_io::live::{LiveSource, Refresh};
 use build_log_model::{
-    BuildSource, Capabilities, ContainerKind, Error, ReadContext, VersionReport, CDM_VERSION,
+    BuildSource, BuildSpec, BuildWrite, Capabilities, ContainerKind, Error, ReadContext,
+    VersionReport, WriteOptions, CDM_VERSION,
 };
 
 use crate::{Registry, VersionKey, PACKAGE_VERSION};
@@ -192,6 +193,30 @@ pub fn follow(path: impl AsRef<Path>) -> Result<Following, Error> {
 /// [`follow`] with a registry of the caller's choosing.
 pub fn follow_with(registry: &Registry, path: impl AsRef<Path>) -> Result<Following, Error> {
     dispatch::follow(registry, path).map(|inner| Following { inner })
+}
+
+/// Creates a build log of the version `version` at `path` (which must not exist) and writes its start: the writer that the registry holds for that version, as the neutral [`BuildWrite`].
+/// What is written is the raw contract: the build's description, then layers of [`RawBlock`](crate::RawBlock)s, sensor records and attachments. The caller names the version by its key
+/// (`"18"`) and nothing else of it. `UnsupportedVersion` for a version that is not registered, `UnsupportedInVersion` for one that has no writer.
+pub fn create(
+    version: &str,
+    path: impl AsRef<Path>,
+    spec: &BuildSpec,
+    options: &WriteOptions,
+) -> Result<Box<dyn BuildWrite>, Error> {
+    create_with(dispatch::production(), version, path, spec, options)
+}
+
+/// [`create`] with a registry of the caller's choosing.
+pub fn create_with(
+    registry: &Registry,
+    version: &str,
+    path: impl AsRef<Path>,
+    spec: &BuildSpec,
+    options: &WriteOptions,
+) -> Result<Box<dyn BuildWrite>, Error> {
+    let key = VersionKey::new(version)?;
+    dispatch::create(registry, &key, path.as_ref(), spec, options)
 }
 
 /// The versions of a file that this library can open, in the order of the versions.
