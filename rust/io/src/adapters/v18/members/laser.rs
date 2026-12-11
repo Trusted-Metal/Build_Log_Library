@@ -51,12 +51,12 @@ pub(crate) struct LaserClosed {
 #[derive(Default)]
 struct Summary {
     on_rows: u64,
-    bbox: [Option<[i32; 2]>; 6],
+    bbox: [Option<[i32; 2]>; 8],
     hashes: ChannelHashes,
 }
 
 impl Summary {
-    fn add(&mut self, positions: &[Option<&[i32]>; 6], power: &[f32], state: &[u8]) {
+    fn add(&mut self, positions: &[Option<&[i32]>; 8], power: &[f32], state: &[u8]) {
         self.hashes.add(positions, power, state);
         self.on_rows += state.iter().filter(|s| **s != 0).count() as u64;
         for (k, values) in positions.iter().enumerate() {
@@ -119,7 +119,7 @@ pub(crate) struct LaserMember {
     schema: SchemaRef,
     properties: WriterProperties,
     writer: ArrowWriter<Vec<u8>>,
-    held_positions: [Vec<i32>; 6],
+    held_positions: [Vec<i32>; 8],
     held_power: Vec<f32>,
     held_state: Vec<u8>,
     encoded: usize,
@@ -188,15 +188,15 @@ impl LaserMember {
     /// Encodes the oldest `n` held samples.
     fn encode(&mut self, n: usize) -> Result<(), Error> {
         let mut columns: Vec<ArrayRef> = Vec::with_capacity(8);
-        let mut taken: [Vec<i32>; 6] = Default::default();
-        for k in 0..6 {
+        let mut taken: [Vec<i32>; 8] = Default::default();
+        for k in 0..8 {
             if self.channels.has(k) {
                 taken[k] = self.held_positions[k].drain(..n).collect();
             }
         }
         let power: Vec<f32> = self.held_power.drain(..n).collect();
         let state: Vec<u8> = self.held_state.drain(..n).collect();
-        let views: [Option<&[i32]>; 6] =
+        let views: [Option<&[i32]>; 8] =
             std::array::from_fn(|k| self.channels.has(k).then_some(taken[k].as_slice()));
         self.summary.add(&views, &power, &state);
         for (k, values) in taken.into_iter().enumerate() {
@@ -293,7 +293,7 @@ fn rewrite(
                 .and_then(|c| c.as_any().downcast_ref::<Int32Array>())
                 .map(|a| a.values().to_vec())
         };
-        let positions: [Option<Vec<i32>>; 6] = std::array::from_fn(|k| {
+        let positions: [Option<Vec<i32>>; 8] = std::array::from_fn(|k| {
             if channels.has(k) {
                 ints(layout::POSITIONS[k])
             } else {

@@ -117,7 +117,7 @@ fn label_of(plc_ns: u64) -> u32 {
 // ---------------------------------------------------------------- the laser data
 
 struct Scan {
-    positions: [Vec<i32>; 6],
+    positions: [Vec<i32>; 8],
     power: Vec<f32>,
     state: Vec<u8>,
 }
@@ -161,7 +161,7 @@ fn scan(laser: u32, layer: u32, rng: &mut Rng) -> Scan {
         previous = actual;
         for k in 0..3 {
             s.positions[k].push(actual[k]);
-            s.positions[3 + k].push(commanded[k]);
+            s.positions[4 + k].push(commanded[k]);
         }
         s.power.push(if sweeping {
             3.5 + rng.signed() as f32 * 0.02
@@ -856,7 +856,11 @@ fn main() {
                     .append_laser(
                         laser,
                         &LaserBlock {
-                            positions: std::array::from_fn(|k| Some(&s.positions[k][at..end])),
+                            positions: std::array::from_fn(|k| {
+                                PositionChannels::XYZ
+                                    .has(k)
+                                    .then(|| &s.positions[k][at..end])
+                            }),
                             power: &s.power[at..end],
                             state: &s.state[at..end],
                         },

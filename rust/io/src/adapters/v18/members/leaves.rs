@@ -70,7 +70,7 @@ pub(crate) fn meta_of(build_json: &[u8]) -> Result<Meta, Error> {
 /// The running hashes of the channels of one laser member, fed in the order of the member.
 #[derive(Clone, Default)]
 pub(crate) struct ChannelHashes {
-    positions: [Option<Sha256>; 6],
+    positions: [Option<Sha256>; 8],
     power: Sha256,
     state: Sha256,
 }
@@ -88,7 +88,7 @@ fn feed<const N: usize, T: Copy>(hash: &mut Sha256, values: &[T], bytes: impl Fn
 }
 
 impl ChannelHashes {
-    pub fn add(&mut self, positions: &[Option<&[i32]>; 6], power: &[f32], state: &[u8]) {
+    pub fn add(&mut self, positions: &[Option<&[i32]>; 8], power: &[f32], state: &[u8]) {
         for (hash, values) in self.positions.iter_mut().zip(positions) {
             if let Some(values) = values {
                 feed(

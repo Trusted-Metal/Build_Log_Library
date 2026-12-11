@@ -98,9 +98,12 @@ fn channels_of(laser: u32) -> PositionChannels {
 /// `n` samples of one laser in one layer, handed over in blocks of 1,000.
 fn append(w: &mut members::BuildWriter, laser: u32, layer: u32, n: usize) {
     let channels = channels_of(laser);
-    let positions: [Vec<i32>; 6] = std::array::from_fn(|k| {
+    let positions: [Vec<i32>; 8] = std::array::from_fn(|k| {
         (0..n)
-            .map(|i| ((i * 5 + k * 333) as i32 + (layer * 13 + laser) as i32) % 60_000)
+            .map(|i| {
+                ((i * 5 + (k - usize::from(k >= 4)) * 333) as i32 + (layer * 13 + laser) as i32)
+                    % 60_000
+            })
             .collect()
     });
     let power: Vec<f32> = (0..n).map(|i| ((i % 37) as f32) * 0.5).collect();

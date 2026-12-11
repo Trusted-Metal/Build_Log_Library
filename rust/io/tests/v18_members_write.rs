@@ -134,7 +134,7 @@ fn start() -> Start {
 /// The samples of one laser in one layer: six position channels (only those the laser has are given), power and state.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Samples {
-    positions: [Vec<i32>; 6],
+    positions: [Vec<i32>; 8],
     power: Vec<f32>,
     state: Vec<u8>,
 }
@@ -146,6 +146,8 @@ impl Samples {
             if channels.has(k) {
                 *values = (0..n)
                     .map(|i| {
+                        // the numbering of the six channels of the first form, so the values stay what they were
+                        let k = k - usize::from(k >= 4);
                         (i as i32 * 7 + layer as i32 * 1000 + laser as i32 * 13 + k as i32)
                             .wrapping_mul(if k % 2 == 0 { 1 } else { -1 })
                     })
@@ -597,7 +599,7 @@ fn trim(n: usize) {
         .append_laser(
             1,
             &LaserBlock {
-                positions: [None; 6],
+                positions: [None; 8],
                 power: &[],
                 state: &[],
             },
@@ -652,7 +654,16 @@ fn a_mistake_is_refused_before_anything_is_written() {
         w.append_laser(
             1,
             &LaserBlock {
-                positions: [Some(&x), Some(&x), Some(&x), Some(&x), Some(&x), None],
+                positions: [
+                    Some(&x),
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    None,
+                ],
                 power: &[0.0; 2],
                 state: &[0; 2],
             },
@@ -663,7 +674,16 @@ fn a_mistake_is_refused_before_anything_is_written() {
         w.append_laser(
             1,
             &LaserBlock {
-                positions: [Some(&x), Some(&x), None, Some(&x), Some(&x), None],
+                positions: [
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    None,
+                    Some(&x),
+                    Some(&x),
+                    None,
+                    None,
+                ],
                 power: &[0.0; 3],
                 state: &[0; 2],
             },
@@ -674,7 +694,7 @@ fn a_mistake_is_refused_before_anything_is_written() {
         w.append_laser(
             9,
             &LaserBlock {
-                positions: [None; 6],
+                positions: [None; 8],
                 power: &[],
                 state: &[],
             },
@@ -1084,11 +1104,6 @@ fn what_this_layout_cannot_store_is_refused_before_a_file_is_made() {
         },
         "a legacy attribute",
     );
-    // an axis this layout has no columns for
-    refused(
-        &|l| l.axes.push(AxisInfo::both(Axis::Focus)),
-        "an axis without columns",
-    );
     refused(&|l| l.axes.push(AxisInfo::both(Axis::X)), "an axis twice");
     refused(
         &|l| {
@@ -1317,4 +1332,76 @@ fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written
         .attribute("Correction_File/Member")
         .is_some());
     assert!(parameters.extra.attribute("Correction_File/Name").is_some());
+}
+
+#[test]
+fn a_laser_with_a_focus_axis_stores_and_returns_its_streams() {
+    use build_log_model::{ChannelKind, LayerId, ReadContext};
+    let dir = TempDir::new("focus");
+    let path = dir.path("build.lbl");
+    let mut build = info();
+    let mut laser = LaserInfo::new(1, PositionChannels::XYZ_FOCUS);
+    laser.axes[3].actual = Some(StreamInfo {
+        bit_resolution: Some(16),
+        encoding: None,
+    });
+    build.lasers = vec![laser];
+    let mut w = BuildWriter::create(&path, &build, &start(), small_options()).unwrap();
+    w.begin_layer(1).unwrap();
+    let focus: Vec<i32> = (0..300).map(|i| i * 5 - 700).collect();
+    let other: Vec<i32> = (0..300).collect();
+    let o = Some(other.as_slice());
+    w.append_laser(
+        1,
+        &LaserBlock {
+            positions: [o, o, o, Some(&focus), o, o, o, Some(&focus)],
+            power: &[1.0; 300],
+            state: &[1; 300],
+        },
+    )
+    .unwrap();
+    w.end_layer_windows(
+        1,
+        &[LaserWindow {
+            laser: 1,
+            start_us: 0,
+            end_us: 3_000,
+        }],
+    )
+    .unwrap();
+    w.finish(
+        true,
+        &Finish {
+            final_archive: true,
+            expected: vec![],
+        },
+    )
+    .unwrap();
+
+    let opened = open(production(), &path).unwrap();
+    let source = opened.source();
+    let key = LaserKey::new("Laser_1", 1);
+    let meta = source.build().unwrap();
+    let kinds: Vec<_> = meta
+        .laser(&key)
+        .unwrap()
+        .channels
+        .iter()
+        .map(|c| c.kind.clone())
+        .collect();
+    assert!(kinds.contains(&ChannelKind::ActualPosition { axis: Axis::Focus }));
+    assert!(kinds.contains(&ChannelKind::CommandedPosition { axis: Axis::Focus }));
+    let raw = source
+        .read_raw_laser(LayerId(1), &key, &ReadContext::new())
+        .unwrap();
+    let axes: Vec<Axis> = raw.axes.iter().map(|a| a.axis).collect();
+    assert_eq!(axes, [Axis::X, Axis::Y, Axis::Z, Axis::Focus]);
+    let f = raw.axis(Axis::Focus).unwrap();
+    assert_eq!(
+        f.actual.as_ref().unwrap().values.as_slice(),
+        focus.as_slice()
+    );
+    assert_eq!(f.actual.as_ref().unwrap().captured.unwrap().bits, 16);
+    // the content digest covers the new channels
+    assert!(open(production(), &path).unwrap().check_done().is_ok());
 }

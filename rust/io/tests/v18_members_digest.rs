@@ -115,7 +115,7 @@ fn options() -> members::Options {
 
 /// One laser's samples in one layer, by channel: six position channels (only those of the laser), power and state.
 struct Samples {
-    positions: [Vec<i32>; 6],
+    positions: [Vec<i32>; 8],
     power: Vec<f32>,
     state: Vec<u8>,
 }
@@ -127,7 +127,10 @@ impl Samples {
                 if channels.has(k) {
                     (0..n)
                         .map(|i| {
-                            (i as i32 * 7 + k as i32 * 101 + (layer * 3 + laser) as i32) % 40_000
+                            (i as i32 * 7
+                                + (k - usize::from(k >= 4)) as i32 * 101
+                                + (layer * 3 + laser) as i32)
+                                % 40_000
                                 - 20_000
                         })
                         .collect()
@@ -172,9 +175,11 @@ impl Samples {
             "Actual_X",
             "Actual_Y",
             "Actual_Z",
+            "Actual_Focus",
             "Commanded_X",
             "Commanded_Y",
             "Commanded_Z",
+            "Commanded_Focus",
         ]
         .iter()
         .enumerate()

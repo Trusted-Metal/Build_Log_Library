@@ -136,9 +136,13 @@ fn blocks(
     channels: PositionChannels,
     mut give: impl FnMut(&LaserBlock<'_>),
 ) {
-    let positions: [Vec<i32>; 6] = std::array::from_fn(|k| {
+    let positions: [Vec<i32>; 8] = std::array::from_fn(|k| {
         (0..n)
-            .map(|i| ((i * 3 + k * 1000) as i32 - 5_000 + (layer * 7 + laser) as i32 * 11) % 70_000)
+            .map(|i| {
+                ((i * 3 + (k - usize::from(k >= 4)) * 1000) as i32 - 5_000
+                    + (layer * 7 + laser) as i32 * 11)
+                    % 70_000
+            })
             .collect()
     });
     let power: Vec<f32> = (0..n).map(|i| ((i % 41) as f32) * 0.25).collect();

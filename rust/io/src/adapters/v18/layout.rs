@@ -35,22 +35,30 @@ pub const LASER_PREFIX: &str = "Laser_";
 pub const ACTUAL_X: &str = "Actual_X";
 pub const ACTUAL_Y: &str = "Actual_Y";
 pub const ACTUAL_Z: &str = "Actual_Z";
+pub const ACTUAL_FOCUS: &str = "Actual_Focus";
 pub const COMMANDED_X: &str = "Commanded_X";
 pub const COMMANDED_Y: &str = "Commanded_Y";
 pub const COMMANDED_Z: &str = "Commanded_Z";
+pub const COMMANDED_FOCUS: &str = "Commanded_Focus";
 /// The laser's power: `float32`, volts.
 pub const POWER: &str = "Power";
 /// The laser's state: `uint8`.
 pub const STATE: &str = "State";
 
-/// The six position channels (`int32`, bits), in the order that they are written; a laser has only those of the axes its machine has.
-pub const POSITIONS: [&str; 6] = [
+/// The axes a laser's columns can hold, in the order of the columns.
+pub const AXES: [Axis; 4] = [Axis::X, Axis::Y, Axis::Z, Axis::Focus];
+
+/// The position channels (`int32`, bits), in the order that they are written: the actual stream of each axis in the order of [`AXES`], then the commanded stream of each. A laser has only
+/// those of the axes its machine has. The slot of an actual stream is the axis's place in [`AXES`], and of a commanded one that plus the number of axes.
+pub const POSITIONS: [&str; 8] = [
     ACTUAL_X,
     ACTUAL_Y,
     ACTUAL_Z,
+    ACTUAL_FOCUS,
     COMMANDED_X,
     COMMANDED_Y,
     COMMANDED_Z,
+    COMMANDED_FOCUS,
 ];
 
 /// The channels of a laser, in the order that they are listed.
@@ -78,6 +86,10 @@ pub fn channel_specs() -> Vec<ChannelSpec> {
         position(ACTUAL_Y, ChannelKind::ActualPosition { axis: Axis::Y }),
         position(ACTUAL_Z, ChannelKind::ActualPosition { axis: Axis::Z }),
         position(
+            ACTUAL_FOCUS,
+            ChannelKind::ActualPosition { axis: Axis::Focus },
+        ),
+        position(
             COMMANDED_X,
             ChannelKind::CommandedPosition { axis: Axis::X },
         ),
@@ -88,6 +100,10 @@ pub fn channel_specs() -> Vec<ChannelSpec> {
         position(
             COMMANDED_Z,
             ChannelKind::CommandedPosition { axis: Axis::Z },
+        ),
+        position(
+            COMMANDED_FOCUS,
+            ChannelKind::CommandedPosition { axis: Axis::Focus },
         ),
     ]
 }
@@ -286,6 +302,7 @@ pub fn axis_name(axis: Axis) -> Option<&'static str> {
         Axis::X => Some("X"),
         Axis::Y => Some("Y"),
         Axis::Z => Some("Z"),
+        Axis::Focus => Some("Focus"),
         _ => None,
     }
 }
@@ -296,6 +313,7 @@ pub fn axis_from_name(name: &str) -> Option<Axis> {
         "X" => Some(Axis::X),
         "Y" => Some(Axis::Y),
         "Z" => Some(Axis::Z),
+        "Focus" => Some(Axis::Focus),
         _ => None,
     }
 }
@@ -503,9 +521,11 @@ pub fn position_column(actual: bool, axis: Axis) -> Option<&'static str> {
         (true, Axis::X) => Some(ACTUAL_X),
         (true, Axis::Y) => Some(ACTUAL_Y),
         (true, Axis::Z) => Some(ACTUAL_Z),
+        (true, Axis::Focus) => Some(ACTUAL_FOCUS),
         (false, Axis::X) => Some(COMMANDED_X),
         (false, Axis::Y) => Some(COMMANDED_Y),
         (false, Axis::Z) => Some(COMMANDED_Z),
+        (false, Axis::Focus) => Some(COMMANDED_FOCUS),
         _ => None,
     }
 }

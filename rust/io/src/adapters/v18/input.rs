@@ -42,36 +42,40 @@ pub struct PowerCalibration {
     pub constants: Vec<(String, f64)>,
 }
 
-/// Which position channels a laser has, in the order of the datasets: actual X, Y, Z, then commanded X, Y, Z. **A channel that the machine does not have is not written**: a machine with an
-/// f-theta lens and no Z axis has no Z channels, and its layers hold no Z dataset. The caller says which exist, from the scanner configuration of the machine configuration.
+/// Which position channels a laser has, in the order of the datasets: the actual stream of X, Y, Z and Focus, then the commanded stream of each. **A channel that the machine does not have is not written**: a
+/// machine with an f-theta lens and no Z axis has no Z channels, and its layers hold no Z dataset. The caller says which exist, from the scanner configuration of the machine configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PositionChannels {
-    pub actual: [bool; 3],
-    pub commanded: [bool; 3],
+    pub actual: [bool; 4],
+    pub commanded: [bool; 4],
 }
 
 impl PositionChannels {
     /// A scanner with X and Y axes only (an f-theta lens).
     pub const XY: PositionChannels = PositionChannels {
-        actual: [true, true, false],
-        commanded: [true, true, false],
+        actual: [true, true, false, false],
+        commanded: [true, true, false, false],
     };
     /// A scanner with X, Y and Z axes, each measured and commanded.
     pub const XYZ: PositionChannels = PositionChannels {
-        actual: [true; 3],
-        commanded: [true; 3],
+        actual: [true, true, true, false],
+        commanded: [true, true, true, false],
+    };
+    /// A scanner with X, Y, Z and Focus axes, each measured and commanded.
+    pub const XYZ_FOCUS: PositionChannels = PositionChannels {
+        actual: [true; 4],
+        commanded: [true; 4],
     };
 
-    /// Whether the channel `k` exists: 0 to 2 are actual X, Y, Z, and 3 to 5 are commanded X, Y, Z.
+    /// Whether the channel `k` exists: 0 to 3 are actual X, Y, Z, Focus, and 4 to 7 are commanded X, Y, Z, Focus.
     pub fn has(&self, k: usize) -> bool {
-        if k < 3 {
+        if k < 4 {
             self.actual[k]
         } else {
-            self.commanded[k - 3]
+            self.commanded[k - 4]
         }
     }
 }
-
 /// What decodes one stream of an axis: the bits the hardware delivered and how they are read. Either may be unknown, and then it is not written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StreamInfo {
@@ -106,7 +110,6 @@ impl AxisInfo {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct LaserInfo {
     pub number: u32,
@@ -120,14 +123,14 @@ pub struct LaserInfo {
 impl LaserInfo {
     /// A laser with the axes that `channels` says it has, and nothing known of how their streams are decoded.
     pub fn new(number: u32, channels: PositionChannels) -> Self {
-        let axes = [Axis::X, Axis::Y, Axis::Z]
+        let axes = super::layout::AXES
             .into_iter()
             .enumerate()
-            .filter(|(k, _)| channels.has(*k) || channels.has(k + 3))
+            .filter(|(k, _)| channels.has(*k) || channels.has(k + 4))
             .map(|(k, axis)| AxisInfo {
                 axis,
                 actual: channels.has(k).then(StreamInfo::default),
-                commanded: channels.has(k + 3).then(StreamInfo::default),
+                commanded: channels.has(k + 4).then(StreamInfo::default),
                 smoothing: None,
             })
             .collect();
@@ -142,15 +145,12 @@ impl LaserInfo {
     /// The position channels the axes have. An axis that this layout has no column for is not here (the writer refuses it).
     pub fn channels(&self) -> PositionChannels {
         let mut channels = PositionChannels {
-            actual: [false; 3],
-            commanded: [false; 3],
+            actual: [false; 4],
+            commanded: [false; 4],
         };
         for entry in &self.axes {
-            let k = match entry.axis {
-                Axis::X => 0,
-                Axis::Y => 1,
-                Axis::Z => 2,
-                _ => continue,
+            let Some(k) = super::layout::AXES.iter().position(|a| *a == entry.axis) else {
+                continue;
             };
             channels.actual[k] = entry.actual.is_some();
             channels.commanded[k] = entry.commanded.is_some();
@@ -186,8 +186,8 @@ pub struct BuildInfo {
 /// Some samples of one laser in one layer, of one length: the position channels that the laser has, and its power and state.
 #[derive(Debug, Clone, Copy)]
 pub struct LaserBlock<'a> {
-    /// Actual X, Y, Z, then Commanded X, Y, Z. `Some` for exactly the channels that the laser has.
-    pub positions: [Option<&'a [i32]>; 6],
+    /// Actual X, Y, Z, Focus, then Commanded X, Y, Z, Focus. `Some` for exactly the channels that the laser has.
+    pub positions: [Option<&'a [i32]>; 8],
     pub power: &'a [f32],
     pub state: &'a [u8],
 }

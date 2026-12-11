@@ -118,7 +118,7 @@ A laser's entry has its `Number`, its `Axes`, its `Attributes` and its `Correcti
 
 * `Actual` and `Commanded` are present for the streams the machine records, and each says the bits the hardware delivered (`Bit_Resolution`) and how they are read (`Encoding`: `Unsigned`, `TwosComplement` or `OffsetBinary`). Either may be absent when not known; nothing is guessed. A position is stored signed in both ClearBox protocols, because the capture decodes the wire form before it stores it.
 * `Smoothing` applies to the actual position. `Kernel` is text (`GAUSSIAN` is the only one so far) and `Parameters` is in **microseconds**. The library only carries it.
-* The axes are `X`, `Y` and `Z`. **Focus** has no columns in this container version: it arrives with the neutral writer, and a writer refuses it until then.
+* The axes are `X`, `Y`, `Z` and `Focus`; a laser has the ones its scanner records, and a Focus axis has `Actual_Focus` and `Commanded_Focus` like the others. No capture records a Focus stream yet, so no file we hold has one. The columns are in the order of the actual streams of X, Y, Z, Focus and then the commanded ones, which is the order the three-axis files already have.
 * `Channels`, a list of column names, is the form that files made up to ClearBox Capture rc.10 have. It is **read when there are no `Axes`, and never written.** Those files also hold one `Actual_Bit_Resolution` and one `Commanded_Bit_Resolution` for the laser, which the reader gives to each axis the laser has, saying that the value was global.
 
 **`Attributes`** hold these and no others (a writer refuses any other name, so that nothing is added without being discussed). A number's unit is the text of the attribute of the same name with `_units`. The names follow V18's own where it renamed one, and V17's where it did not.
@@ -157,8 +157,8 @@ for it (as it had no window in `v18.md` 5.3).
 
 | Column | Parquet type | Meaning (as `v18.md` 5.3) | Encoding |
 |---|---|---|---|
-| `Actual_X`, `Actual_Y`, `Actual_Z` | INT32 | measured position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
-| `Commanded_X`, `Commanded_Y`, `Commanded_Z` | INT32 | commanded position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
+| `Actual_X`, `Actual_Y`, `Actual_Z`, `Actual_Focus` | INT32 | measured position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
+| `Commanded_X`, `Commanded_Y`, `Commanded_Z`, `Commanded_Focus` | INT32 | commanded position, bits; only the axes the machine has | `DELTA_BINARY_PACKED` |
 | `Power` | FLOAT | volts | `PLAIN` (a byte-stream split, like HDF5's shuffle, nearly doubles real power) |
 | `State` | INT32, logical UINT_8 | 0 off, 1 on | dictionary |
 
