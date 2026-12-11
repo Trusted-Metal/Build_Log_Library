@@ -257,57 +257,87 @@ pub(crate) fn read_members<R: ReadAt + ?Sized>(reader: &R) -> Result<Option<Vec<
             ))
         })?;
     let entries = parse_entries(&directory, end.entries)?;
-    let mut members: Vec<Member> = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if members.iter().any(|m| m.name == entry.name) {
-            return Err(corrupt(format!(
-                "the archive holds two members named `{}`",
-                entry.name
-            )));
-        }
-        let mut local = [0u8; 30];
-        reader
-            .read_exact_at(entry.header_offset, &mut local)
-            .map_err(|e| {
-                corrupt(format!(
+    let mut names = std::collections::HashSet::with_capacity(entries.len());
+    if let Some(twice) = entries.iter().find(|e| !names.insert(e.name.as_str())) {
+        return Err(corrupt(format!(
+            "the archive holds two members named `{}`",
+            twice.name
+        )));
+    }
+    let offsets = entries
+        .iter()
+        .map(|e| data_offset_of(reader, e))
+        .collect::<Result<Vec<u64>, Error>>()?;
+    Ok(Some(
+        entries
+            .into_iter()
+            .zip(offsets)
+            .map(|(entry, data_offset)| Member {
+                data_offset,
+                name: entry.name,
+                header_offset: entry.header_offset,
+                size: entry.size,
+                compressed_size: entry.compressed_size,
+                crc32: entry.crc32,
+                stored: entry.stored,
+            })
+            .collect(),
+    ))
+}
+
+/// Where `entry`'s data starts: after its local header, which is read in one call (its fixed part and the name the central directory gives) and checked against the entry.
+fn data_offset_of<R: ReadAt + ?Sized>(reader: &R, entry: &Entry) -> Result<u64, Error> {
+    let mut local = vec![0u8; 30 + entry.name.len()];
+    let mut got = 0;
+    while got < local.len() {
+        match reader.read_at(entry.header_offset + got as u64, &mut local[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(corrupt(format!(
                     "the local header of `{}` cannot be read at {}: {e}",
                     entry.name, entry.header_offset
-                ))
-            })?;
-        if u32_at(&local, 0) != SIG_LOCAL {
-            return Err(corrupt(format!(
-                "there is no local header for `{}` at {}, where the central directory puts it",
-                entry.name, entry.header_offset
-            )));
+                )))
+            }
         }
-        let name_len = u64::from(u16_at(&local, 26));
-        let extra_len = u64::from(u16_at(&local, 28));
-        let mut local_name = vec![0u8; name_len as usize];
-        reader
-            .read_exact_at(entry.header_offset + 30, &mut local_name)
-            .map_err(|e| {
-                corrupt(format!(
-                    "the local header of `{}` is cut short: {e}",
-                    entry.name
-                ))
-            })?;
-        if local_name != entry.name.as_bytes() {
-            return Err(corrupt(format!(
-                "the local header at {} names another member than the central directory's `{}`",
-                entry.header_offset, entry.name
-            )));
-        }
-        members.push(Member {
-            data_offset: entry.header_offset + 30 + name_len + extra_len,
-            name: entry.name,
-            header_offset: entry.header_offset,
-            size: entry.size,
-            compressed_size: entry.compressed_size,
-            crc32: entry.crc32,
-            stored: entry.stored,
-        });
     }
-    Ok(Some(members))
+    if got < 30 {
+        return Err(corrupt(format!(
+            "the local header of `{}` cannot be read at {}: the file ends at {}",
+            entry.name,
+            entry.header_offset,
+            entry.header_offset + got as u64
+        )));
+    }
+    if u32_at(&local, 0) != SIG_LOCAL {
+        return Err(corrupt(format!(
+            "there is no local header for `{}` at {}, where the central directory puts it",
+            entry.name, entry.header_offset
+        )));
+    }
+    let name_len = usize::from(u16_at(&local, 26));
+    let extra_len = u64::from(u16_at(&local, 28));
+    if name_len != entry.name.len() {
+        return Err(corrupt(format!(
+            "the local header at {} names another member than the central directory's `{}`",
+            entry.header_offset, entry.name
+        )));
+    }
+    if got < local.len() {
+        return Err(corrupt(format!(
+            "the local header of `{}` is cut short: the file ends at {}",
+            entry.name,
+            entry.header_offset + got as u64
+        )));
+    }
+    if &local[30..] != entry.name.as_bytes() {
+        return Err(corrupt(format!(
+            "the local header at {} names another member than the central directory's `{}`",
+            entry.header_offset, entry.name
+        )));
+    }
+    Ok(entry.header_offset + 30 + name_len as u64 + extra_len)
 }
 
 // ---------------------------------------------------------------- what a writer produces
@@ -500,4 +530,78 @@ pub(crate) fn end_records(directory_offset: u64, directory_size: u64, entries: u
     out.extend_from_slice(&(directory_offset.min(U32_MAX) as u32).to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// An archive in memory whose members are `(central directory's name, local header's name, bytes, ZIP64 local fields)`.
+    fn archive(members: &[(&str, &str, &[u8], bool)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut directory = Vec::new();
+        for &(central, local, bytes, force_zip64) in members {
+            let spec = |name| HeaderSpec {
+                name,
+                offset: out.len() as u64,
+                size: bytes.len() as u64,
+                crc32: 0,
+                force_zip64,
+                dos_time: 0,
+                dos_date: 0,
+            };
+            directory.extend(central_entry(&spec(central)));
+            let (header, _) = local_header(&spec(local));
+            out.extend(header);
+            out.extend_from_slice(bytes);
+        }
+        let at = out.len() as u64;
+        out.extend_from_slice(&directory);
+        out.extend(end_records(
+            at,
+            directory.len() as u64,
+            members.len() as u64,
+        ));
+        out
+    }
+
+    fn corrupt_detail(file: &[u8]) -> String {
+        match read_members(file).map(|_| ()).unwrap_err().kind() {
+            ErrorKind::Corrupt { detail } => detail.clone(),
+            other => panic!("not Corrupt: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_members_data_starts_after_its_local_header_and_its_extra_field() {
+        let file = archive(&[
+            ("a.json", "a.json", b"first", false),
+            ("b.parquet", "b.parquet", b"second", true),
+        ]);
+        let members = read_members(file.as_slice()).unwrap().unwrap();
+        let bytes = |m: &Member| &file[m.data_offset as usize..m.data_end() as usize];
+        assert_eq!(bytes(&members[0]), b"first");
+        assert_eq!(bytes(&members[1]), b"second");
+    }
+
+    #[test]
+    fn a_name_listed_twice_is_corrupt() {
+        let file = archive(&[
+            ("a.json", "a.json", b"1", false),
+            ("b.json", "b.json", b"2", false),
+            ("a.json", "a.json", b"3", false),
+        ]);
+        assert!(corrupt_detail(&file).contains("two members named `a.json`"));
+    }
+
+    #[test]
+    fn a_local_header_that_names_another_member_is_corrupt() {
+        for local in ["b.json", "a.jsonl"] {
+            let file = archive(&[("a.json", local, b"1", false)]);
+            assert!(
+                corrupt_detail(&file).contains("names another member"),
+                "{local}"
+            );
+        }
+    }
 }
