@@ -1118,6 +1118,44 @@ fn what_this_layout_cannot_store_is_refused_before_a_file_is_made() {
         },
         "a grid shape that overflows",
     );
+    // an empty buffer does not excuse a shape that says there is a grid
+    refused(
+        &|l| {
+            let mut corrections = l.corrections.clone().unwrap_or_default();
+            corrections.inverse = Vec::new();
+            corrections.inverse_shape = [2, 3, 2];
+            l.corrections = Some(corrections);
+        },
+        "a shape without values",
+    );
+    // JSON has no NaN and no infinity: a number that is not finite is refused before the file is made, and the correction grid (binary) keeps its NaNs
+    refused(
+        &|l| {
+            l.attributes
+                .push(("Wavelength".into(), Attr::Float(f64::NAN)))
+        },
+        "a NaN attribute",
+    );
+    refused(
+        &|l| {
+            l.axes[0].smoothing = Some(SmoothingInfo {
+                kernel: None,
+                parameters: Some(f64::INFINITY),
+            })
+        },
+        "an infinite smoothing parameter",
+    );
+    refused(
+        &|l| {
+            let mut corrections = l.corrections.clone().unwrap_or_default();
+            corrections.power = Some(PowerCalibration {
+                attributes: vec![],
+                constants: vec![("a".into(), f64::NEG_INFINITY)],
+            });
+            l.corrections = Some(corrections);
+        },
+        "an infinite power constant",
+    );
     // the first form's attributes are read, and never written
     refused(
         &|l| {

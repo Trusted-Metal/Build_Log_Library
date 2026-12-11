@@ -182,31 +182,28 @@ pub fn read_raw_laser<B: BuildSource + ?Sized>(
     laser: &LaserKey,
     context: &ReadContext,
 ) -> Result<RawLaser, Error> {
-    let build = source.build().map_err(|e| located(e, layer, laser))?;
-    let meta = build.laser(laser).ok_or_else(|| {
+    // what the layer records of the laser, and no more of the build: reading one laser must not walk every layer (a followed file reads each new layer as it completes)
+    let detail = source
+        .layer_meta(layer)
+        .map_err(|e| located(e, layer, laser))?;
+    let found = detail.laser(laser).ok_or_else(|| {
         located(
             Error::new(ErrorKind::InvalidIndex {
-                what: "a laser that the build does not have".to_string(),
+                what: "a laser that the layer does not record".to_string(),
             }),
             layer,
             laser,
         )
     })?;
-    let in_layer = meta.layers.get(layer).ok_or_else(|| {
-        located(
-            Error::new(ErrorKind::InvalidIndex {
-                what: "a layer in which the laser has nothing".to_string(),
-            }),
-            layer,
-            laser,
-        )
-    })?;
-
+    let in_layer = &found.entry;
+    let parameters = source
+        .laser_parameters(laser)
+        .map_err(|e| located(e, layer, laser))?;
     let mut raw = RawLaser::new(layer, laser.clone());
     raw.window = in_layer.time_axis.window.clone();
     raw.period = in_layer.time_axis.period.clone();
 
-    for descriptor in &meta.channels {
+    for descriptor in &found.channels {
         if !recorded(descriptor.presence.get(layer)) {
             continue;
         }
@@ -226,7 +223,7 @@ pub fn read_raw_laser<B: BuildSource + ?Sized>(
                         laser,
                     )
                 })?;
-                let galvo = meta.parameters.as_ref().map(|p| p.galvo(*axis));
+                let galvo = parameters.as_ref().map(|p| p.galvo(*axis));
                 let bits = galvo
                     .and_then(|g| {
                         if actual {

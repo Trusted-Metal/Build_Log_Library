@@ -23,8 +23,9 @@ use build_log_archive::{FileArchive, ReadAt};
 use build_log_model::{
     availability_of, validate_build, AvailabilityReport, BuildMeta, BuildOverview, BuildSource,
     ColumnData, ColumnRange, ColumnRequest, ColumnSource, Dims, Error, ErrorKind, EventColumns,
-    EventRequest, GridData, GridRequest, ImageData, ImageRequest, LaserKey, LayerDetail, LayerId,
-    Location, Presence, ReadContext, Revision, Shared, ValidationReport,
+    EventRequest, GridData, GridRequest, ImageData, ImageRequest, LaserKey, LaserParameters,
+    LayerDetail, LayerId, Location, Presence, Quantity, ReadContext, Revision, Shared,
+    ValidationReport,
 };
 
 use super::super::layout;
@@ -427,6 +428,20 @@ impl ColumnSource for MembersSource {
 }
 
 impl BuildSource for MembersSource {
+    /// A laser's calibration is in `build.json`, so it is read from there: no layer and no frame is walked, which a followed file would otherwise redo at every refresh.
+    fn laser_parameters(&self, laser: &LaserKey) -> Result<Option<LaserParameters>, Error> {
+        let state = self.state();
+        let build = &state.contents.build;
+        Ok(build
+            .lasers
+            .iter()
+            .find(|found| found.number == laser.number)
+            .map(|found| {
+                let period = Quantity::from_file(build.sample_period_s, Some("s"));
+                super::parameters::parameters_of(found, Some(period))
+            }))
+    }
+
     fn build(&self) -> Result<Arc<BuildMeta>, Error> {
         self.state().meta.build()
     }

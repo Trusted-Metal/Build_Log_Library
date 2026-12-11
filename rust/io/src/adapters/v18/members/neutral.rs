@@ -69,10 +69,13 @@ pub(crate) fn create(
         username: spec.identity.username.clone().unwrap_or_default(),
         alloy: spec.identity.alloy.clone().unwrap_or_default(),
         project_id: spec.identity.project_id.clone().unwrap_or_default(),
+        // an absent count is 0; a count that is there and does not fit is refused, and not written as something else
         number_of_parts: spec
             .identity
             .part_count
-            .and_then(|n| i32::try_from(n).ok())
+            .map(i32::try_from)
+            .transpose()
+            .map_err(|_| refuse("the part count does not fit V18's Number_of_Parts"))?
             .unwrap_or(0),
         layer_thickness: layer_thickness.as_ref().map_or(0.0, |(v, _)| *v),
         layer_thickness_units: layer_thickness.and_then(|(_, u)| u).unwrap_or_default(),
@@ -316,6 +319,19 @@ fn laser_info(laser: &build_log_model::LaserSpec) -> Result<(LaserInfo, Vec<Stri
             return Err(refuse(format!("laser {number} has the axis {name} twice")));
         }
         let galvo = laser.parameters.galvo(entry.axis);
+        // a width that stands in for one the spec does not give is checked before it is narrowed: a value that does not fit is refused, and not dropped
+        for (stream, bits) in [
+            (&entry.actual, galvo.actual_bit_resolution),
+            (&entry.commanded, galvo.commanded_bit_resolution),
+        ] {
+            if stream.as_ref().is_some_and(|s| s.captured.is_none())
+                && bits.is_some_and(|b| !(1..=32).contains(&b))
+            {
+                return Err(refuse(format!(
+                    "laser {number}: the axis {name} has a bit resolution outside 1 to 32"
+                )));
+            }
+        }
         let smoothing = entry
             .smoothing
             .as_ref()
@@ -430,22 +446,25 @@ impl BuildWrite for Neutral {
         let number = block.laser.number;
         let channels = self.slot(block.laser)?.channels;
         let mut positions: [Option<&[i32]>; 8] = [None; 8];
-        for entry in block.axes {
+        for (index, entry) in block.axes.iter().enumerate() {
+            // an axis is given once, whether or not its samples are: a second entry would replace the first's streams before they were checked
+            if block.axes[..index]
+                .iter()
+                .any(|other| other.axis == entry.axis)
+            {
+                return Err(refuse(format!(
+                    "laser {number}: a block gave the axis {:?} twice",
+                    entry.axis
+                )));
+            }
             let Some(k) = layout::AXES.iter().position(|a| *a == entry.axis) else {
                 return Err(refuse(format!(
                     "laser {number}: a block gave the axis {:?}, which V18 has no columns for",
                     entry.axis
                 )));
             };
-            for (slot, samples) in [(k, entry.actual), (k + 4, entry.commanded)] {
-                if samples.is_some() && positions[slot].is_some() {
-                    return Err(refuse(format!(
-                        "laser {number}: a block gave the axis {:?} twice",
-                        entry.axis
-                    )));
-                }
-                positions[slot] = samples;
-            }
+            positions[k] = entry.actual;
+            positions[k + 4] = entry.commanded;
         }
         for (k, samples) in positions.iter().enumerate() {
             if samples.is_some() != channels.has(k) {

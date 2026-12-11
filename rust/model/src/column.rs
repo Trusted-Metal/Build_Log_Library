@@ -50,6 +50,7 @@ use crate::identity::{ChannelKey, LaserKey, LayerId};
 use crate::image_regions::{ImageData, ImageRegion, ImageRequest};
 use crate::meta::BuildMeta;
 use crate::overview::{BuildOverview, LayerDetail};
+use crate::params::LaserParameters;
 use crate::raw::{read_raw_laser, RawLaser};
 use crate::selection::{
     laser_rows, read_rows, read_selected, LaserRows, NativeIndex, ReadSelection, SelectedColumn,
@@ -753,6 +754,14 @@ pub trait BuildSource: ColumnSource {
         read_raw_laser(self, layer, laser, context)
     }
 
+    /// The calibration of one laser, as the build's metadata holds it, or `None` for a laser the build does not have or one with no parameters. Provided through [`BuildSource::build`]
+    /// (which a source computes once); **a source that can answer without the whole build overrides it**, so that reading one laser's raw samples does not walk every layer.
+    fn laser_parameters(&self, laser: &LaserKey) -> Result<Option<LaserParameters>, Error> {
+        Ok(self
+            .build()?
+            .laser(laser)
+            .and_then(|found| found.parameters.clone()))
+    }
     /// Reads the column a request names, **keeping only the samples a selection keeps** (IP-27 phase 27C): every `stride`-th sample of the native grid, then the strided
     /// rows that the laser's state selects, with **the native index of each kept sample**. The semantics and the answers at the edges are in the module `selection`.
     ///

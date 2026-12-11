@@ -222,9 +222,8 @@ fn check_laser(laser: &LaserInfo) -> Result<(), Error> {
     }
     if let Some(c) = &laser.corrections {
         let [a, b, d] = c.inverse_shape;
-        if !c.inverse.is_empty()
-            && a.checked_mul(b).and_then(|n| n.checked_mul(d)) != Some(c.inverse.len())
-        {
+        // the absent grid is the shape [0, 0, 0] and no values; any other shape must be filled exactly
+        if a.checked_mul(b).and_then(|n| n.checked_mul(d)) != Some(c.inverse.len()) {
             return Err(invalid(format!(
                 "the inverse correction grid of laser {} does not fill its shape",
                 laser.number
@@ -236,6 +235,49 @@ fn check_laser(laser: &LaserInfo) -> Result<(), Error> {
             return Err(invalid(format!(
                 "`{name}` is not an attribute of a laser in this layout (docs/layouts/v18-members.md, section 3)"
             )));
+        }
+    }
+    check_finite(laser)
+}
+
+/// What goes into `build.json` is JSON, which has no NaN and no infinity: a number that is not finite would be written as `null` (or fail the write after the file was made), so it is refused here.
+/// The correction grid is binary and keeps its NaNs.
+fn check_finite(laser: &LaserInfo) -> Result<(), Error> {
+    let number = laser.number;
+    let finite = |what: &str, value: f64| {
+        if value.is_finite() {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "laser {number}: {what} is not a finite number, which JSON cannot hold"
+            )))
+        }
+    };
+    for (name, value) in &laser.attributes {
+        if let Attr::Float(v) = value {
+            finite(&format!("`{name}`"), *v)?;
+        }
+    }
+    for entry in &laser.axes {
+        if let Some(p) = entry.smoothing.as_ref().and_then(|s| s.parameters) {
+            finite("a smoothing parameter", p)?;
+        }
+    }
+    if let Some(c) = &laser.corrections {
+        for (name, value) in &c.file_attributes {
+            if let Attr::Float(v) = value {
+                finite(&format!("`{name}` of the correction file"), *v)?;
+            }
+        }
+        if let Some(p) = &c.power {
+            for (name, value) in &p.attributes {
+                if let Attr::Float(v) = value {
+                    finite(&format!("`{name}` of the power calibration"), *v)?;
+                }
+            }
+            for (name, value) in &p.constants {
+                finite(&format!("the constant `{name}`"), *value)?;
+            }
         }
     }
     Ok(())
@@ -395,6 +437,11 @@ impl BuildWriter {
         {
             return Err(invalid(
                 "a page, a sensor chunk and a row group hold at least one row",
+            ));
+        }
+        if !info.sample_period_s.is_finite() || !info.layer_thickness.is_finite() {
+            return Err(invalid(
+                "the sample period and the layer thickness are finite numbers, which JSON can hold",
             ));
         }
         for (k, laser) in info.lasers.iter().enumerate() {

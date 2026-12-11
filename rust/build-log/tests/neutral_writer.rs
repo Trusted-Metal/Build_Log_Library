@@ -361,3 +361,139 @@ fn a_value_of_an_axis_that_is_not_written_is_reported_and_conflicting_protocols_
     );
     assert!(!dir.0.join("p.lbl").exists());
 }
+
+#[test]
+fn what_cannot_be_written_as_it_was_given_is_refused_and_not_changed() {
+    let before = read(miniature::V17_MARCH, 1);
+    let dir = TempDir::new("given");
+    let refused = |spec: &BuildSpec, why: &str| {
+        let path = dir.0.join(format!("{}.lbl", why.replace(' ', "_")));
+        let error = create("18", &path, spec, &WriteOptions::default())
+            .err()
+            .unwrap_or_else(|| panic!("{why}: it was written"));
+        assert!(
+            matches!(error.kind(), ErrorKind::ValidationError { .. }),
+            "{why}: {error}"
+        );
+        assert!(!path.exists(), "{why}: a file was made");
+    };
+    // a part count that does not fit is not written as 0
+    let mut spec = before.spec.clone();
+    spec.identity.part_count = Some(i64::from(i32::MAX) + 1);
+    refused(&spec, "a part count outside i32");
+    // a width that stands in for one the spec does not give must be a width
+    for bits in [-1i64, 0, 33, 256] {
+        let mut spec = before.spec.clone();
+        spec.lasers[0].axes[0].actual = Some(StreamSpec::new(None));
+        spec.lasers[0].parameters.galvo_x.actual_bit_resolution = Some(bits);
+        refused(&spec, &format!("a fallback bit resolution of {bits}"));
+    }
+    // a sample period or a thickness that JSON cannot hold
+    let mut spec = before.spec.clone();
+    spec.sample_period_s = f64::NAN;
+    refused(&spec, "a NaN sample period");
+}
+
+#[test]
+fn a_block_that_repeats_an_axis_is_refused_even_when_one_of_its_entries_has_no_samples() {
+    let before = read(miniature::V17_MARCH, 1);
+    let dir = TempDir::new("repeat");
+    // the first laser records only the actual stream of X
+    let mut spec = before.spec.clone();
+    spec.lasers.truncate(1);
+    spec.lasers[0].axes = vec![{
+        let mut x = AxisSpec::new(build_log::Axis::X);
+        x.actual = Some(StreamSpec::default());
+        x
+    }];
+    let laser = spec.lasers[0].key.clone();
+    let mut w = create("18", dir.0.join("r.lbl"), &spec, &WriteOptions::default()).unwrap();
+    w.begin_layer(build_log::LayerId(1)).unwrap();
+    let samples = [1, 2, 3];
+    // commanded samples the laser does not record, then the actual ones: the second entry must not erase the first before it is checked
+    let blocks = [
+        AxisBlock::new(build_log::Axis::X, None, Some(&samples)),
+        AxisBlock::new(build_log::Axis::X, Some(&samples), None),
+    ];
+    let error = w
+        .append(&RawBlock::new(&laser, &blocks, &[0.0; 3], &[1; 3]))
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ErrorKind::ValidationError { .. }),
+        "{error}"
+    );
+}
+
+/// A source that counts how often the whole build's metadata is asked for, and answers everything else from the source it wraps.
+struct Counting<'a> {
+    inner: &'a dyn build_log::BuildSource,
+    builds: std::sync::atomic::AtomicUsize,
+}
+
+impl build_log::ColumnSource for Counting<'_> {
+    fn read(
+        &self,
+        request: &build_log::ColumnRequest,
+        context: &ReadContext,
+    ) -> Result<build_log::ColumnData, build_log::Error> {
+        self.inner.read(request, context)
+    }
+}
+
+impl build_log::BuildSource for Counting<'_> {
+    fn build(&self) -> Result<std::sync::Arc<build_log::BuildMeta>, build_log::Error> {
+        self.builds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.build()
+    }
+
+    fn revision(&self) -> Result<build_log::Revision, build_log::Error> {
+        self.inner.revision()
+    }
+
+    fn layer_meta(
+        &self,
+        layer: build_log::LayerId,
+    ) -> Result<std::sync::Arc<build_log::LayerDetail>, build_log::Error> {
+        self.inner.layer_meta(layer)
+    }
+
+    fn laser_parameters(
+        &self,
+        laser: &build_log::LaserKey,
+    ) -> Result<Option<build_log::LaserParameters>, build_log::Error> {
+        self.inner.laser_parameters(laser)
+    }
+}
+
+#[test]
+fn reading_one_laser_of_a_v18_file_does_not_walk_the_whole_build() {
+    let before = read(miniature::V17_MARCH, 2);
+    let dir = TempDir::new("walk");
+    let path = dir.0.join("w.lbl");
+    write(&path, "18", &before);
+    let opened = open(&path).unwrap();
+    let counting = Counting {
+        inner: opened.source(),
+        builds: Default::default(),
+    };
+    let (layer, lasers) = &before.layers[1];
+    let key = &lasers[0].laser;
+    let context = ReadContext::new();
+    let raw =
+        build_log::read_raw_laser(&counting, build_log::LayerId(*layer), key, &context).unwrap();
+    assert_eq!(
+        counting.builds.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a raw read asked for the whole build's metadata"
+    );
+    // and it is the same raw laser as the source's own method gives
+    let direct = opened
+        .source()
+        .read_raw_laser(build_log::LayerId(*layer), key, &context)
+        .unwrap();
+    assert_eq!(raw, direct);
+    assert!(raw.axes.iter().all(|a| a.actual.is_some()));
+    // the calibration came with it: the width each stream was captured in
+    assert!(raw.axes[0].actual.as_ref().unwrap().captured.is_some());
+}
