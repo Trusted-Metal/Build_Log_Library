@@ -286,7 +286,8 @@ pub(crate) fn captured_width(laser: &LaserJson, axis: Axis, actual: bool) -> Opt
         }
         None => (None, CapturedEncoding::Unknown),
     };
-    bits.filter(|b| (1..=64).contains(b))
+    // a position is stored as an int32, so a width is 1 to 32 bits
+    bits.filter(|b| (1..=32).contains(b))
         .map(|bits| CapturedWidth { bits, encoding })
 }
 

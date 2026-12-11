@@ -39,7 +39,8 @@ pub(crate) fn meta_of(build_json: &[u8]) -> Result<Meta, Error> {
         .map_err(|e| corrupt(format!("`{}` is not JSON: {e}", layout::BUILD_MEMBER)))?;
     let mut channels = Vec::new();
     for laser in &build.lasers {
-        for name in &laser.channels {
+        // the position columns of its axes, or, in a file that has none, its channel names
+        for name in &laser.position_columns() {
             channels.push(Channel {
                 laser: laser.number,
                 key: name.clone(),
@@ -177,4 +178,82 @@ pub(crate) fn add_build_leaves(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use layout::{AxisJson, BuildJson, LaserJson, StreamJson};
+
+    fn build_json(laser: LaserJson) -> Vec<u8> {
+        serde_json::to_vec(&BuildJson {
+            build_id: "b".into(),
+            date: String::new(),
+            username: String::new(),
+            alloy: String::new(),
+            project_id: String::new(),
+            number_of_parts: 1,
+            layer_thickness: 0.03,
+            layer_thickness_units: "mm".into(),
+            source_mcf_name: String::new(),
+            source_mcf_hash: String::new(),
+            software_name: String::new(),
+            software_version: String::new(),
+            software: String::new(),
+            sample_period_s: 1e-5,
+            machine_serial: String::new(),
+            lasers: vec![laser],
+            sensors: Default::default(),
+        })
+        .unwrap()
+    }
+
+    fn laser(axes: Vec<AxisJson>, channels: Vec<String>) -> LaserJson {
+        LaserJson {
+            number: 1,
+            axes,
+            channels,
+            attributes: Default::default(),
+            corrections: None,
+        }
+    }
+
+    fn axis(name: &str, actual: bool, commanded: bool) -> AxisJson {
+        AxisJson {
+            axis: name.into(),
+            actual: actual.then(StreamJson::default),
+            commanded: commanded.then(StreamJson::default),
+            smoothing: None,
+        }
+    }
+
+    fn declared(build_json: &[u8]) -> Vec<String> {
+        meta_of(build_json)
+            .unwrap()
+            .channels
+            .into_iter()
+            .map(|c| c.key)
+            .collect()
+    }
+
+    #[test]
+    fn the_metadata_digest_declares_the_position_columns_of_the_axes_and_of_the_first_form() {
+        // a file with `Axes` has no `Channels`, and its position columns are still declared
+        let with_axes = build_json(laser(
+            vec![axis("X", true, true), axis("Focus", true, false)],
+            Vec::new(),
+        ));
+        let names = declared(&with_axes);
+        for name in [layout::ACTUAL_X, layout::COMMANDED_X, layout::ACTUAL_FOCUS] {
+            assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+        }
+        assert!(!names.iter().any(|n| n == layout::COMMANDED_FOCUS));
+        // the first form lists them by name
+        let first_form = build_json(laser(
+            Vec::new(),
+            vec![layout::ACTUAL_X.into(), layout::ACTUAL_Y.into()],
+        ));
+        let names = declared(&first_form);
+        assert!(names.iter().any(|n| n == layout::ACTUAL_Y), "{names:?}");
+    }
 }

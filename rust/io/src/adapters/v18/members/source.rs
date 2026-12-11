@@ -360,7 +360,7 @@ impl ColumnSource for MembersSource {
             context.check_cancelled()?;
             self.check_file()?;
             let build = self.state().meta.build()?;
-            let member = super::images::locate(&build, request)?;
+            let (member, format) = super::images::locate(&build, request)?;
             let png = self.read_attachment(&member).map_err(|e| match e.kind() {
                 // the metadata says the frame is recorded, and the file does not hold it
                 ErrorKind::NotPresent { .. } => Error::new(ErrorKind::Corrupt {
@@ -370,7 +370,7 @@ impl ColumnSource for MembersSource {
                 }),
                 _ => e,
             })?;
-            super::images::decode(&png, request, context)
+            super::images::decode(&png, request, &format, context)
         })()
         .map_err(|error| error.at(request.location()))
     }
@@ -393,7 +393,16 @@ impl ColumnSource for MembersSource {
                 .filter(|_| request.grid == layout::GRID_INVERSE)
                 .ok_or_else(|| not_present("the grid of this laser"))?;
             let extents: Vec<u64> = inverse.shape.iter().map(|n| *n as u64).collect();
-            let wanted: u64 = extents.iter().product();
+            // the shape comes from uild.json: its count and its size in bytes are checked, not trusted
+            let wanted = extents
+                .iter()
+                .try_fold(1u64, |count, extent| count.checked_mul(*extent))
+                .filter(|count| *count <= u64::MAX / 8)
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::Corrupt {
+                        detail: format!("the grid shape {extents:?} is too large"),
+                    })
+                })?;
             let bytes = self.read_attachment(&inverse.member)?;
             if bytes.len() as u64 != wanted * 8 {
                 return Err(Error::new(ErrorKind::Corrupt {

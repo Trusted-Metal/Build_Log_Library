@@ -21,8 +21,9 @@
 use std::collections::BTreeMap;
 
 use build_log_model::{
-    BuildMeta, ByLayer, ChannelDescriptor, ChannelKey, ChannelKind, ColumnData, Error, ErrorKind,
-    ImageData, ImageFormat, ImageRegion, ImageRequest, NumericType, Presence, ReadContext, Shared,
+    BuildMeta, ByLayer, ChannelDType, ChannelDescriptor, ChannelKey, ChannelKind, ColumnData,
+    Error, ErrorKind, ImageData, ImageFormat, ImageRegion, ImageRequest, NumericType, Presence,
+    ReadContext, Shared,
 };
 
 use super::super::layout;
@@ -109,8 +110,11 @@ pub(crate) fn channels(
     (channels, failed)
 }
 
-/// The member that holds the frame a request names. The metadata says whether it is recorded.
-pub(crate) fn locate(build: &BuildMeta, request: &ImageRequest) -> Result<String, Error> {
+/// The member that holds the frame a request names, and the format the channel advertises for its frames. The metadata says whether it is recorded.
+pub(crate) fn locate(
+    build: &BuildMeta,
+    request: &ImageRequest,
+) -> Result<(String, ImageFormat), Error> {
     let channel = build
         .sensors
         .iter()
@@ -120,17 +124,23 @@ pub(crate) fn locate(build: &BuildMeta, request: &ImageRequest) -> Result<String
         Some(Presence::Recorded { .. }) | Some(Presence::RecordedEmpty) => {}
         _ => return Err(not_present("the image in this layer")),
     }
-    match request.channel.segments.as_slice() {
+    let format = match &channel.dtype {
+        ChannelDType::Image(format) => format.clone(),
+        _ => return Err(not_present("an image format for the channel")),
+    };
+    let member = match request.channel.segments.as_slice() {
         [camera, phase] => layout::image_member(camera, request.layer.0, phase),
         _ => None,
     }
-    .ok_or_else(|| not_present("a camera and a phase of V18"))
+    .ok_or_else(|| not_present("a camera and a phase of V18"))?;
+    Ok((member, format))
 }
 
 /// The pixels of the region a request names, from the PNG of its frame.
 pub(crate) fn decode(
     png_bytes: &[u8],
     request: &ImageRequest,
+    expected: &ImageFormat,
     context: &ReadContext,
 ) -> Result<ImageData, Error> {
     context.check_cancelled()?;
@@ -165,6 +175,18 @@ pub(crate) fn decode(
                 wanted.rows.start, wanted.rows.end, wanted.columns.start, wanted.columns.end
             ),
         }));
+    }
+    // a channel has one format: a frame that is stored differently is not what the metadata says it is
+    let pixel = if wide {
+        NumericType::U16
+    } else {
+        NumericType::U8
+    };
+    if (rows, columns, pixel) != (expected.rows, expected.columns, expected.pixel) {
+        return Err(corrupt(format!(
+            "the frame is {rows} rows by {columns} columns of {pixel:?}, and the channel's frames are {} by {} of {:?}",
+            expected.rows, expected.columns, expected.pixel
+        )));
     }
     let bytes_per_pixel = if wide { 2 } else { 1 };
     let (first, last) = (wanted.columns.start as usize, wanted.columns.end as usize);

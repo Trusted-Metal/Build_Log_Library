@@ -43,8 +43,16 @@ pub fn adapter_set() -> AdapterSet {
                 .with(Direction::Read, Feature::Events)
                 .with(Direction::Read, Feature::Samples)
                 .with(Direction::Read, Feature::EventColumns)
+                .with(Direction::Read, Feature::Images)
                 .with(Direction::Read, Feature::ImageRegions)
-                .with(Direction::Read, Feature::CorrectionGrids),
+                .with(Direction::Read, Feature::CorrectionGrids)
+                .with(Direction::Write, Feature::Outcomes)
+                .with(Direction::Write, Feature::Events)
+                .with(Direction::Write, Feature::Samples)
+                .with(Direction::Write, Feature::Images)
+                .with(Direction::Write, Feature::CorrectionGrids)
+                .with(Direction::Write, Feature::Digests)
+                .with(Direction::Write, Feature::OpaqueBlobs),
         )
         .without_reader(
             "V18 is read from archives of per-layer members; its first form, one HDF5 member in a sealed archive, was replaced before release",

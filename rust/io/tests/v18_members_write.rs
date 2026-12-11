@@ -1096,6 +1096,28 @@ fn what_this_layout_cannot_store_is_refused_before_a_file_is_made() {
         &|l| l.attributes.push(("Head".into(), Attr::Text("A".into()))),
         "an attribute outside the vocabulary",
     );
+    // a width that does not fit the int32 a position is stored as, or is no width at all
+    for bits in [0u8, 33, 65] {
+        refused(
+            &|l| {
+                l.axes[0].actual = Some(StreamInfo {
+                    bit_resolution: Some(bits),
+                    encoding: None,
+                })
+            },
+            "a bit resolution outside 1 to 32",
+        );
+    }
+    // a grid shape whose size does not fit a count is refused, and does not overflow
+    refused(
+        &|l| {
+            let mut corrections = l.corrections.clone().unwrap_or_default();
+            corrections.inverse = vec![0.0; 12];
+            corrections.inverse_shape = [1 << 40, 1 << 40, 1 << 40];
+            l.corrections = Some(corrections);
+        },
+        "a grid shape that overflows",
+    );
     // the first form's attributes are read, and never written
     refused(
         &|l| {
@@ -1202,7 +1224,9 @@ fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written
     write_layers(&mut w, 2, 1);
     let (pre_1, pre_values) = png_frame(5, 6, false);
     let (post_1, _) = png_frame(5, 6, false);
-    let (post_2, _) = png_frame(5, 6, true);
+    // a camera of 16-bit frames, and a frame of the first camera that is not the size of its others
+    let (wide_1, _) = png_frame(5, 6, true);
+    let (odd_2, _) = png_frame(6, 5, false);
     let member = |name: &str, bytes: &[u8]| SealMember {
         name: name.into(),
         source: MemberSource::Bytes(bytes.to_vec()),
@@ -1210,7 +1234,8 @@ fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written
     w.attach(&[
         member("images/camera_1/layer_00001/pre.png", &pre_1),
         member("images/camera_1/layer_00001/post.png", &post_1),
-        member("images/camera_1/layer_00002/post.png", &post_2),
+        member("images/camera_2/layer_00001/post.png", &wide_1),
+        member("images/camera_1/layer_00002/post.png", &odd_2),
     ])
     .unwrap();
     w.finish(
@@ -1243,6 +1268,10 @@ fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written
     assert!(pre.presence.get(LayerId(1)).is_some());
     assert!(pre.presence.get(LayerId(2)).is_none());
     assert!(channel("Post_Exposure").presence.get(LayerId(2)).is_some());
+    assert!(build
+        .sensors
+        .iter()
+        .any(|c| c.key == ChannelKey::new(["camera_2", "Post_Exposure"])));
 
     // a whole frame, and a region of it, as stored
     let context = ReadContext::new();
@@ -1274,7 +1303,7 @@ fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written
     // a 16-bit frame keeps its 16 bits, and the metadata answers for a layer that has no frame
     let wide = source
         .read_image(
-            &ImageRequest::new(LayerId(2), channel("Post_Exposure").key.clone()),
+            &ImageRequest::new(LayerId(1), ChannelKey::new(["camera_2", "Post_Exposure"])),
             &context,
         )
         .unwrap();
@@ -1286,6 +1315,14 @@ fn camera_frames_grids_and_the_power_equation_are_read_back_as_they_were_written
             .kind(),
         ErrorKind::NotPresent { .. }
     ));
+    // a frame that is not what its channel advertises is corrupt, and is not returned as if it were
+    let odd = source
+        .read_image(
+            &ImageRequest::new(LayerId(2), channel("Post_Exposure").key.clone()),
+            &context,
+        )
+        .unwrap_err();
+    assert!(matches!(odd.kind(), ErrorKind::Corrupt { .. }), "{odd}");
     let outside = request.with_region(ImageRegion::new(0..9, 0..2));
     let error = source.read_image(&outside, &context).unwrap_err();
     assert!(

@@ -203,9 +203,30 @@ fn check_laser(laser: &LaserInfo) -> Result<(), Error> {
                 laser.number
             )));
         }
+        for stream in entry.actual.iter().chain(entry.commanded.iter()) {
+            if let Some(bits) = stream.bit_resolution {
+                if !(1..=32).contains(&bits) {
+                    return Err(invalid(format!(
+                        "the axis {name} of laser {} has a bit resolution of {bits}, which does not fit a stored int32 position",
+                        laser.number
+                    )));
+                }
+            }
+        }
         if entry.actual.is_none() && entry.commanded.is_none() {
             return Err(invalid(format!(
                 "the axis {name} of laser {} has neither an actual nor a commanded stream",
+                laser.number
+            )));
+        }
+    }
+    if let Some(c) = &laser.corrections {
+        let [a, b, d] = c.inverse_shape;
+        if !c.inverse.is_empty()
+            && a.checked_mul(b).and_then(|n| n.checked_mul(d)) != Some(c.inverse.len())
+        {
+            return Err(invalid(format!(
+                "the inverse correction grid of laser {} does not fill its shape",
                 laser.number
             )));
         }
@@ -418,7 +439,7 @@ impl BuildWriter {
                 None => None,
                 Some(c) => {
                     let [a, b, d] = c.inverse_shape;
-                    if c.inverse.len() != a * b * d {
+                    if a.checked_mul(b).and_then(|n| n.checked_mul(d)) != Some(c.inverse.len()) {
                         return Err(invalid(
                             "the inverse correction grid does not fill its shape",
                         ));

@@ -164,7 +164,11 @@ fn widen_positions(data: &ColumnData) -> Result<Shared<i32>, String> {
 }
 
 fn recorded(presence: Option<&Presence>) -> bool {
-    matches!(presence, Some(Presence::Recorded { .. }))
+    // a stream that is in the file and holds no sample is recorded: it is an empty stream, which is not the same as one the file does not have
+    matches!(
+        presence,
+        Some(Presence::Recorded { .. }) | Some(Presence::RecordedEmpty)
+    )
 }
 
 /// The raw contract for one laser in one layer, read through the source's own columns and the descriptors of its channels. Provided for every source by
@@ -527,6 +531,30 @@ mod tests {
         assert!(matches!(power_as_ints.kind(), ErrorKind::Corrupt { .. }));
     }
 
+    #[test]
+    fn a_stream_that_is_recorded_and_empty_is_there_and_empty() {
+        // a laser that stored nothing in a layer (V16 keeps one in every layer) still has its streams, with no sample
+        let raw = read(&source(
+            None,
+            vec![
+                (
+                    "ax",
+                    ChannelKind::ActualPosition { axis: Axis::X },
+                    ints(&[]),
+                ),
+                (
+                    "p",
+                    ChannelKind::LaserPower,
+                    ColumnData::F32(Shared::new(Vec::new())),
+                ),
+            ],
+        ))
+        .unwrap();
+        let x = raw.axis(Axis::X).expect("the axis is recorded");
+        assert_eq!(x.actual.as_ref().unwrap().values.len(), 0);
+        assert_eq!(raw.power.as_ref().unwrap().values.len(), 0);
+        assert!(raw.state.is_none());
+    }
     #[test]
     fn a_laser_or_a_layer_the_build_does_not_have_is_an_invalid_index() {
         let source = source(None, vec![]);

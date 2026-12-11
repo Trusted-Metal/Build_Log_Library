@@ -243,7 +243,8 @@ fn a_v17_build_written_as_v18_reads_back_as_it_was_read() {
         assert_eq!(bits(&back), bits(grid));
     }
 
-    // the original layer end time is the one that was given    assert!(converted.check_done().is_ok());
+    // the finished archive passes the done check: every member, the index and the content digest
+    assert!(converted.check_done().is_ok());
 }
 
 #[test]
@@ -317,4 +318,46 @@ fn what_the_neutral_writer_cannot_do_is_refused_and_says_why() {
         matches!(error.kind(), ErrorKind::ValidationError { .. }),
         "{error}"
     );
+}
+
+#[test]
+fn a_value_of_an_axis_that_is_not_written_is_reported_and_conflicting_protocols_are_refused() {
+    use build_log::{Axis, GalvoProtocol};
+    let before = read(miniature::V17_MARCH, 1);
+    let dir = TempDir::new("axes");
+
+    // an XY laser whose parameters still hold Z values: nothing is written for Z, and the values are named
+    let mut spec = before.spec.clone();
+    spec.lasers.truncate(1);
+    spec.lasers[0].axes.retain(|a| a.axis != Axis::Z);
+    spec.lasers[0].parameters.galvo_z.actual_bit_resolution = Some(20);
+    spec.lasers[0].parameters.galvo_z.smoothing_parameters = Some(60.0);
+    let w = create("18", dir.0.join("xy.lbl"), &spec, &WriteOptions::default()).unwrap();
+    let named = |name: &str| {
+        w.not_written()
+            .iter()
+            .any(|n| n == &format!("laser 1: {name}"))
+    };
+    assert!(
+        named("galvo_z.actual_bit_resolution"),
+        "{:?}",
+        w.not_written()
+    );
+    assert!(named("galvo_z.smoothing_parameters"));
+    // and what is written is not reported
+    assert!(!named("galvo_x.actual_bit_resolution"));
+
+    // two axes that name different protocols cannot be stored as one
+    let mut spec = before.spec.clone();
+    spec.lasers.truncate(1);
+    spec.lasers[0].parameters.galvo_x.protocol = Some(GalvoProtocol::Sl2100);
+    spec.lasers[0].parameters.galvo_y.protocol = Some(GalvoProtocol::Xy2100);
+    let error = create("18", dir.0.join("p.lbl"), &spec, &WriteOptions::default())
+        .err()
+        .expect("conflicting protocols were written");
+    assert!(
+        matches!(error.kind(), ErrorKind::ValidationError { .. }),
+        "{error}"
+    );
+    assert!(!dir.0.join("p.lbl").exists());
 }

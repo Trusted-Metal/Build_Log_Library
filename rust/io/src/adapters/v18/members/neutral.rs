@@ -21,7 +21,7 @@ use std::path::Path;
 
 use build_log_archive::{ExpectedMember, MemberSource, SealMember};
 use build_log_model::{
-    BuildSpec, BuildWrite, CapturedEncoding, CapturedWidth, Equation, EquationKind, Error,
+    Axis, BuildSpec, BuildWrite, CapturedEncoding, CapturedWidth, Equation, EquationKind, Error,
     ErrorKind, ExpectedItem, FinishSpec, LaserKey, LaserParameters, LayerEnd, LayerId,
     ParameterValue, Quantity, RawBlock, SensorRecord, Violation, WriteMember, WriteOptions,
     WriteReport, WriteSource,
@@ -144,26 +144,36 @@ fn stream_info(
     })
 }
 
-/// The names of the parameters whose values are written by something other than the attribute table: the axes' bit resolutions and smoothing, the protocol (one for the laser), the
-/// build's sample period.
-fn is_handled_elsewhere(name: &str) -> bool {
-    name == "scanner_card.sample_period"
-        || ["galvo_x", "galvo_y", "galvo_z", "galvo_focus"]
-            .iter()
-            .any(|galvo| {
-                name.strip_prefix(galvo)
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .is_some_and(|field| {
-                        matches!(
-                            field,
-                            "actual_bit_resolution"
-                                | "commanded_bit_resolution"
-                                | "smoothing_kernel"
-                                | "smoothing_parameters"
-                                | "protocol"
-                        )
-                    })
-            })
+/// Whether a parameter is written by something other than the attribute table: the build's sample period, and an axis's bit resolutions, smoothing and protocol **when that axis, and for a
+/// bit resolution that stream, is written**. A value of an axis or stream that is not written is not handled: it is reported, and never lost silently.
+fn is_handled_elsewhere(name: &str, axes: &[AxisInfo]) -> bool {
+    if name == "scanner_card.sample_period" {
+        return true;
+    }
+    let axis = [
+        ("galvo_x", Axis::X),
+        ("galvo_y", Axis::Y),
+        ("galvo_z", Axis::Z),
+        ("galvo_focus", Axis::Focus),
+    ]
+    .into_iter()
+    .find_map(|(galvo, axis)| {
+        name.strip_prefix(galvo)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .map(|field| (axis, field))
+    });
+    let Some((axis, field)) = axis else {
+        return false;
+    };
+    let Some(entry) = axes.iter().find(|a| a.axis == axis) else {
+        return false;
+    };
+    match field {
+        "actual_bit_resolution" => entry.actual.is_some(),
+        "commanded_bit_resolution" => entry.commanded.is_some(),
+        "smoothing_kernel" | "smoothing_parameters" | "protocol" => true,
+        _ => false,
+    }
 }
 
 fn attr_of(kind: Kind, value: &ParameterValue) -> Option<(Attr, Option<String>)> {
@@ -181,11 +191,15 @@ fn attr_of(kind: Kind, value: &ParameterValue) -> Option<(Attr, Option<String>)>
 type Written = (Vec<(String, Attr)>, Vec<String>);
 
 /// The attributes of a laser from its parameters, by the reader's own table, and the names of the values it has no place for.
-fn attributes(parameters: &LaserParameters, number: u32) -> Result<Written, Error> {
+fn attributes(
+    parameters: &LaserParameters,
+    number: u32,
+    axes: &[AxisInfo],
+) -> Result<Written, Error> {
     let mut attributes = Vec::new();
     let mut skipped = Vec::new();
     for (name, value) in parameters.values() {
-        if is_handled_elsewhere(&name) {
+        if is_handled_elsewhere(&name, axes) {
             continue;
         }
         let Some(row) = ROWS.iter().find(|row| row.name == name) else {
@@ -206,16 +220,21 @@ fn attributes(parameters: &LaserParameters, number: u32) -> Result<Written, Erro
             ));
         }
     }
-    // the protocol is one value for the laser: the first axis that has one
-    let protocol = [
-        &parameters.galvo_x,
-        &parameters.galvo_y,
-        &parameters.galvo_z,
-        &parameters.galvo_focus,
-    ]
-    .iter()
-    .find_map(|g| g.protocol.clone());
-    if let Some(protocol) = protocol {
+    // the protocol is one value for the laser, which every axis it writes shares: axes that name different protocols cannot be stored as one, and are refused
+    let mut protocols: Vec<build_log_model::GalvoProtocol> = Vec::new();
+    for entry in axes {
+        if let Some(protocol) = &parameters.galvo(entry.axis).protocol {
+            if !protocols.contains(protocol) {
+                protocols.push(protocol.clone());
+            }
+        }
+    }
+    if protocols.len() > 1 {
+        return Err(refuse(format!(
+            "laser {number}: its axes name different protocols ({protocols:?}), and V18 stores one protocol for a laser"
+        )));
+    }
+    if let Some(protocol) = protocols.pop() {
         use build_log_model::GalvoProtocol as P;
         let text = match protocol {
             P::Sl2100 => layout::PROTOCOL_SL2_100.to_string(),
@@ -312,7 +331,7 @@ fn laser_info(laser: &build_log_model::LaserSpec) -> Result<(LaserInfo, Vec<Stri
             smoothing: smoothing.map(|(kernel, parameters)| SmoothingInfo { kernel, parameters }),
         });
     }
-    let (attributes, mut skipped) = attributes(&laser.parameters, number)?;
+    let (attributes, mut skipped) = attributes(&laser.parameters, number, &axes)?;
     // what V18 keeps beside the numbers: the grid, the file, and the equation
     let power = laser.parameters.light_source.volts_to_watts.as_ref();
     let corrections = if laser.corrections.is_some() || power.is_some() {
