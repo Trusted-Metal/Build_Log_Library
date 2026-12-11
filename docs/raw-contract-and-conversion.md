@@ -29,7 +29,8 @@ All by Richard O'Connell, 2026-12-09, unless marked **proposed**.
 | C10 | A conversion never makes an MCF. The MCF is the source of truth on machine state. |
 | C11 | V18's `build.json` lists each laser's **axes** (`Axes`), and each axis entry holds what decodes its streams: the **bit resolution and encoding** of the actual and the commanded stream, and the axis's **smoothing** (kernel and parameters; it applies to the X and Y actual streams, and the library only carries it: another team processes it). The list is the laser's axes: a stream's columns are `Actual_<Axis>` and `Commanded_<Axis>`. These facts stay in the data file so a build decodes, and smooths, without an MCF. Range of motion, control type and the rest of the MCF's per-axis facts stay in the MCF. Vision still needs smoothing, so the stable interface returns it where a file holds it. |
 | C12 | Anything V18 would store beyond the V18 fixture is discussed first, because some V17 attributes were removed on purpose. **Discussed and settled in section 11a (2026-12-10).** |
-| C13 | **Rayleigh length (owner, 2026-12-10, final): V18 carries both values as recorded.** Vision's spot size uses a Rayleigh length per beam axis, so `Rayleigh_Length_Major` and `Rayleigh_Length_Minor` are stored as V17 holds them, with their units, and a V17 to V18 conversion copies both: nothing is averaged and nothing is lost. A V18 file that holds only the single `Rayleigh_Length` of the first fixture (and the files made at rc.10 or earlier) is read as that value for both axes, with the origin "stored as one value; a circular beam". The spot-size code is untouched. A simpler representation of spot size as Z and Focus move is still open (section 11).
+| C13 | **Rayleigh length (owner, 2026-12-10, final): V18 carries both values as recorded.** Vision's spot size uses a Rayleigh length per beam axis, so `Rayleigh_Length_Major` and `Rayleigh_Length_Minor` are stored as V17 holds them, with their units, and a V17 to V18 conversion copies both: nothing is averaged and nothing is lost. A V18 file that holds only the single `Rayleigh_Length` of the first fixture (and the files made at rc.10 or earlier) is read as that value for both axes, with the origin "stored as one value; a circular beam". The spot-size code is untouched. A simpler representation of spot size as Z and Focus move is still open (section 11). |
+| C14 | Processing requests take an explicit stage to stop at. |
 | C15 | The MCF member's hook is built the way the spike proved (section 8). |
 | C16 | **What the axes are.** X and Y steer the beam. **Z** is typically used in place of an f-theta lens: it moves the focus along the beam path as the galvo steers, so the spot stays in focus as the distance to the last mirror changes. It is not the height of the build. **Focus** is a separate axis that focuses the raw beam and changes the diameter of the beam waist while it stays in focus. It usually accompanies Z and may work with an f-theta lens. Without it, a Z system can change the spot size only by moving Z out of focus, which is unstable. |
 | C17 | No capture records a Focus stream yet. Doing so needs hardware and software changes to the capture device, which are outside this effort. The shape allows Focus now, and a file lists Focus only when it records it. |
@@ -131,6 +132,21 @@ Under C1, V18 returns the Model's shape for everything the data file holds, and 
 | `Beam_Waist_Major`, `Beam_Waist_Minor`, `Beam_Waist_Offset_Z`, `M2_Major`, `M2_Minor`, `Major_Axis_Angle` | laser | the optics, as recorded |
 | `Thermal_Lensing_Focal_Plane_Shift`, `Thermal_Lensing_Threshold`, `Thermal_Lensing_Test_Passed` | laser | the thermal-lensing values, with units |
 | `Rayleigh_Length_Major`, `Rayleigh_Length_Minor` (C13) | laser | `optics.rayleigh_length_major` and `_minor`, as recorded; a file with only the single first-fixture `Rayleigh_Length` gives it for both |
+| `Corrections/Inverse_Correction_Data` | laser | the correction grids (`read_grid`) |
+| `Corrections/Correction_File` and its attributes | laser | opaque blobs |
+| `Corrections/Power_Calibration` | laser | `light_source.volts_to_watts` |
+| Images (`images/<camera>/layer_NNNNN/<phase>.png`) | members | `read_image` |
+
+Not carried, so the reader returns null (and a conversion reports each):
+
+* The build plate (`Build_Plate_*`): MCF only.
+* Layer thickness and `Start/End_Layer_Time`. The reader derives a layer's end from the layer record's `ended_utc` and the lasers' windows.
+* The correction grid's extents (`X_Min` and the rest): legacy, absent from current files.
+* The descriptive attributes Vision does not use (scan head model and serial, `Scaling_X/Y`, galvo range and tuning, laser model and serial, nominal power limits, power bit resolution, the collimator and build-plane offsets, sensor descriptors). Assumed, not yet confirmed by the owner.
+* A V16 or V17 quantity with no V18 slot, such as the V16 `Second_Moment_*_At_Build_Plane`.
+
+Adding these slots changes V18's `build.json`, so each one is a format change recorded in `layouts/v18-members.md` with the phase that makes it. The V18 files made before it (the 32 GB conversion, tauri's captures at rc.10) hold none of them and read as null.
+## 6. The neutral writer (IP-08)
 
 - A facade call creates a writer for a version through the registry (`create(version, path, description)`), replacing V18's `without_writer` registration. A writer trait is implemented by V18, and later by V17.
 - **Its input is the raw contract** (C4): the build description, then `RawLaser` blocks, sensor records and attachments.
