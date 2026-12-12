@@ -52,6 +52,22 @@ fn every_crate_opts_into_the_workspace_lints() {
     }
 }
 
+/// The content digest reads the build's description back from its JSON, so the text of a number in the digest is the double the parser makes of it. Without `float_roundtrip` serde_json can make
+/// one a unit in the last place away, and the leaf then depends on how the reading program was built. The IO layer asks for it itself: in the workspace's own tests the conformance crate turns it on
+/// for every crate, so no test of a value can see it missing, and this reads the manifest instead.
+#[test]
+fn the_io_layer_reads_json_numbers_exactly_in_every_build() {
+    let manifest = fs::read_to_string(repo_root().join("rust/io/Cargo.toml")).expect("a manifest");
+    let line = manifest
+        .lines()
+        .find(|l| l.trim_start().starts_with("serde_json"))
+        .expect("the IO layer depends on serde_json");
+    assert!(
+        line.contains("float_roundtrip"),
+        "rust/io/Cargo.toml's serde_json does not enable `float_roundtrip`, so the content digest of a V18 description would depend on the build: {line}"
+    );
+}
+
 #[test]
 fn unsafe_code_is_forbidden_where_the_decision_says() {
     // D01-7: forbid in the Model, Processing and the facade; the IO layer stays at the workspace's `deny` (it may need `unsafe` for the HDF5 binding).
