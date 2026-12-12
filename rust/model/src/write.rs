@@ -146,6 +146,9 @@ pub struct CorrectionSpec {
     pub file_attributes: Vec<(String, String)>,
     /// The inverse correction grid, `float64`, as the reader gives it.
     pub inverse: Option<GridData>,
+    /// What the inverse grid's nodes and values are (decision Q9): decide it with [`GridMeaning::guess_like_vision`](crate::GridMeaning::guess_like_vision) from the forward grid, which the file
+    /// does not keep. `None` writes the grid with its meaning unrecorded.
+    pub inverse_meaning: Option<crate::GridMeaning>,
 }
 
 /// One laser of the build: its key, the axes its scanner has, what its calibration says (the Model's [`LaserParameters`]) and what it was corrected with. The equation from volts to watts

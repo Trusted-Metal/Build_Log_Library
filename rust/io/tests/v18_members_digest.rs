@@ -67,6 +67,7 @@ fn info() -> BuildInfo {
         file_attributes: vec![("Name".into(), Attr::Text("a.fc3".into()))],
         inverse: (0..12).map(f64::from).collect(),
         inverse_shape: [2, 3, 2],
+        inverse_meaning: None,
         power: None,
     });
     BuildInfo {

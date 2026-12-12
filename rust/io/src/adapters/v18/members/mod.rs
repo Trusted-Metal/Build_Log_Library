@@ -516,6 +516,7 @@ impl BuildWriter {
                         Some(layout::InverseJson {
                             member,
                             shape: c.inverse_shape,
+                            meaning: c.inverse_meaning.as_ref().map(layout::GridMeaningJson::of),
                         })
                     };
                     Some(layout::CorrectionsJson {

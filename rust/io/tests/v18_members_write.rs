@@ -92,6 +92,7 @@ fn info() -> BuildInfo {
         file_attributes: vec![("Name".into(), Attr::Text("a.fc3".into()))],
         inverse: (0..12).map(f64::from).collect(),
         inverse_shape: [2, 3, 2],
+        inverse_meaning: None,
         power: Some(PowerCalibration {
             attributes: vec![
                 ("Units".into(), Attr::Text("W".into())),
@@ -1512,4 +1513,28 @@ fn a_layer_ends_when_the_caller_says_it_did_and_at_the_time_of_writing_when_it_d
     assert_eq!(recorded[0], 1_700_000_000_123_456);
     // the second was stamped when it was written, which is after the first one's given time
     assert!(recorded[1] > 1_700_000_000_123_456);
+}
+
+#[test]
+fn a_grid_meaning_is_spelled_in_words_and_words_this_version_does_not_know_read_as_unrecorded() {
+    use build_log_model::{GridDecision, GridMeaning, GridNodes, GridValues};
+    let guessed = GridMeaning::guess_like_vision(&[376_323.1], 600.0, 600.0, 20);
+    let given = GridMeaning::new(GridNodes::FieldMm, GridValues::DisplacementMm);
+    for meaning in [guessed, given] {
+        let json = layout::GridMeaningJson::of(&meaning);
+        let text = serde_json::to_string(&json).unwrap();
+        let back: layout::GridMeaningJson = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.meaning(), Some(meaning), "{text}");
+    }
+    assert!(matches!(
+        guessed.decided_by,
+        GridDecision::VisionGuess { .. }
+    ));
+    // a later writer's words are not refused: the grid is read as unrecorded
+    let mut later = layout::GridMeaningJson::of(&guessed);
+    later.nodes = "galvo_codes_v2".into();
+    assert_eq!(later.meaning(), None);
+    let mut no_bits = layout::GridMeaningJson::of(&guessed);
+    no_bits.bits = None;
+    assert_eq!(no_bits.meaning(), None);
 }

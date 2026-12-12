@@ -617,6 +617,113 @@ pub struct InverseJson {
     pub member: String,
     #[serde(rename = "Shape")]
     pub shape: [usize; 3],
+    /// What the grid's nodes and values are, as the writer decided it (decision Q9). Absent in a file written before it.
+    #[serde(rename = "Meaning", default, skip_serializing_if = "Option::is_none")]
+    pub meaning: Option<GridMeaningJson>,
+}
+
+/// A grid's meaning as `build.json` spells it. Every value is a word, so a later meaning is read as unrecorded by this version rather than refused.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GridMeaningJson {
+    /// `galvo_codes` or `field_mm`.
+    #[serde(rename = "Nodes")]
+    pub nodes: String,
+    /// The bits of the codes, when the nodes are codes.
+    #[serde(rename = "Bits", default, skip_serializing_if = "Option::is_none")]
+    pub bits: Option<u32>,
+    /// `absolute_mm` or `displacement_mm`.
+    #[serde(rename = "Values")]
+    pub values: String,
+    /// `file_axis_0_is_x`.
+    #[serde(rename = "Axes")]
+    pub axes: String,
+    /// `vision_guess` or `supplied`.
+    #[serde(rename = "Decided_By")]
+    pub decided_by: String,
+    /// With `vision_guess`: the forward grid's largest finite absolute value, and the threshold it was compared with.
+    #[serde(
+        rename = "Forward_Max_Abs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub forward_max_abs: Option<f64>,
+    #[serde(rename = "Threshold", default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
+}
+
+const NODES_GALVO_CODES: &str = "galvo_codes";
+const NODES_FIELD_MM: &str = "field_mm";
+const VALUES_ABSOLUTE_MM: &str = "absolute_mm";
+const VALUES_DISPLACEMENT_MM: &str = "displacement_mm";
+const AXES_FILE_AXIS_0_IS_X: &str = "file_axis_0_is_x";
+const DECIDED_VISION_GUESS: &str = "vision_guess";
+const DECIDED_SUPPLIED: &str = "supplied";
+
+impl GridMeaningJson {
+    /// The meaning as `build.json` spells it.
+    pub fn of(meaning: &build_log_model::GridMeaning) -> Self {
+        use build_log_model::{GridDecision, GridNodes, GridValues};
+        let (nodes, bits) = match meaning.nodes {
+            GridNodes::GalvoCodes { bits } => (NODES_GALVO_CODES, Some(bits)),
+            GridNodes::FieldMm => (NODES_FIELD_MM, None),
+            _ => ("", None),
+        };
+        let values = match meaning.values {
+            GridValues::AbsoluteMm => VALUES_ABSOLUTE_MM,
+            GridValues::DisplacementMm => VALUES_DISPLACEMENT_MM,
+            _ => "",
+        };
+        let (decided_by, forward_max_abs, threshold) = match meaning.decided_by {
+            GridDecision::VisionGuess {
+                forward_max_abs,
+                threshold,
+            } => (DECIDED_VISION_GUESS, Some(forward_max_abs), Some(threshold)),
+            _ => (DECIDED_SUPPLIED, None, None),
+        };
+        GridMeaningJson {
+            nodes: nodes.to_string(),
+            bits,
+            values: values.to_string(),
+            axes: AXES_FILE_AXIS_0_IS_X.to_string(),
+            decided_by: decided_by.to_string(),
+            forward_max_abs,
+            threshold,
+        }
+    }
+
+    /// The meaning it spells, or `None` for words this version does not know (a later writer's), which a reader then takes as unrecorded.
+    pub fn meaning(&self) -> Option<build_log_model::GridMeaning> {
+        use build_log_model::{GridDecision, GridMeaning, GridNodes, GridValues};
+        let nodes = match (self.nodes.as_str(), self.bits) {
+            (NODES_GALVO_CODES, Some(bits)) => GridNodes::GalvoCodes { bits },
+            (NODES_FIELD_MM, _) => GridNodes::FieldMm,
+            _ => return None,
+        };
+        let values = match self.values.as_str() {
+            VALUES_ABSOLUTE_MM => GridValues::AbsoluteMm,
+            VALUES_DISPLACEMENT_MM => GridValues::DisplacementMm,
+            _ => return None,
+        };
+        if self.axes != AXES_FILE_AXIS_0_IS_X {
+            return None;
+        }
+        let mut meaning = GridMeaning::new(nodes, values);
+        meaning.decided_by = match (
+            self.decided_by.as_str(),
+            self.forward_max_abs,
+            self.threshold,
+        ) {
+            (DECIDED_VISION_GUESS, Some(forward_max_abs), Some(threshold)) => {
+                GridDecision::VisionGuess {
+                    forward_max_abs,
+                    threshold,
+                }
+            }
+            (DECIDED_SUPPLIED, _, _) => GridDecision::Given,
+            _ => return None,
+        };
+        Some(meaning)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

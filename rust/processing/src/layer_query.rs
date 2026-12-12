@@ -26,9 +26,10 @@ use std::sync::{Arc, Mutex};
 use build_log_model::{
     AvailabilityReport, Axis, BuildMeta, BuildOverview, BuildSource, CacheStats, ChannelDescriptor,
     ChannelKind, ColumnData, ColumnRequest, ColumnSource, CorrectionOverride, Error, EventColumns,
-    EventRequest, GridData, GridRequest, GridRole, ImageData, ImageRequest, LaserKey,
-    LaserParameters, LaserRows, LayerDetail, LayerId, NativeIndex, Quantity, RawLaser, ReadContext,
-    ReadSelection, Revision, SelectedColumn, Shared, TimingOverride, ValidationReport,
+    EventRequest, GridData, GridDecision, GridInterpretation, GridNodes, GridRequest, GridRole,
+    GridValues, ImageData, ImageRequest, LaserKey, LaserParameters, LaserRows, LayerDetail,
+    LayerId, NativeIndex, Quantity, RawLaser, ReadContext, ReadSelection, Revision, SelectedColumn,
+    Shared, TimingOverride, ValidationReport,
 };
 use rayon::prelude::*;
 
@@ -184,8 +185,51 @@ impl Profile {
         o
     }
 
-    /// The grid's assumptions as Vision's reader makes them, and a note when the file gives no forward grid to guess the domain from.
-    fn grid(&self, parameters: &LaserParameters, notes: &mut Vec<String>) -> GridAssumptions {
+    /// The grid's assumptions: **what the file records** of the inverse grid's meaning (decision Q9), else as Vision's reader makes them (its guess from the forward grid), else, with no forward
+    /// grid to guess from, the bits convention, with a note. `None` when the file records the millimetre convention, which a bits grid does not serve.
+    fn grid(
+        &self,
+        parameters: &LaserParameters,
+        notes: &mut Vec<String>,
+    ) -> Option<GridAssumptions> {
+        let recorded = parameters
+            .grids
+            .iter()
+            .find(|g| g.role == Some(GridRole::Inverse))
+            .and_then(|g| match g.interpretation {
+                GridInterpretation::Recorded(meaning) => Some(meaning),
+                _ => None,
+            });
+        if let Some(meaning) = recorded {
+            let how = match meaning.decided_by {
+                GridDecision::VisionGuess {
+                    forward_max_abs,
+                    threshold,
+                } => format!(
+                    "decided by its writer with Vision's rule: the forward grid's largest value {forward_max_abs} against {threshold}"
+                ),
+                _ => "given by its writer".to_string(),
+            };
+            return match (meaning.nodes, meaning.values) {
+                (GridNodes::GalvoCodes { bits }, GridValues::AbsoluteMm) => {
+                    notes.push(format!(
+                        "grid: galvo codes of {bits} bits to absolute mm, as the file records it ({how})"
+                    ));
+                    Some(GridAssumptions::new(
+                        GridValueDomain::Bits,
+                        GridRole::Inverse,
+                        GridAxes::FileAxis0IsX,
+                        GridDomain::SymmetricBits { bits },
+                    ))
+                }
+                _ => {
+                    notes.push(format!(
+                        "correction: the identity conversion (the file records the grid in the millimetre convention, which is not served; {how})"
+                    ));
+                    None
+                }
+            };
+        }
         let field = |q: &Option<Quantity>| q.as_ref().map_or(VISION_FIELD_SIZE_MM, |q| q.value);
         let bits = parameters
             .galvo_x
@@ -209,16 +253,16 @@ impl Profile {
             }
         } else {
             notes.push(
-                "grid values: taken as bits-domain (the file has no forward grid to guess the domain from)".to_string(),
+                "grid values: taken as bits-domain (the file records no meaning and has no forward grid to guess it from)".to_string(),
             );
             GridValueDomain::Bits
         };
-        GridAssumptions::new(
+        Some(GridAssumptions::new(
             values,
             GridRole::Inverse,
             GridAxes::FileAxis0IsX,
             GridDomain::SymmetricBits { bits },
-        )
+        ))
     }
 
     /// The conversion of the laser's power: the file's equation, else the volts as they are.
@@ -683,26 +727,26 @@ impl<'s> NormalizedReader<'s> {
         let (kind, lookup, grid) = match parameters
             .as_ref()
             .filter(|p| p.grids.iter().any(|g| g.role == Some(GridRole::Inverse)))
+            .and_then(|p| Some((p, self.profile.grid(p, &mut notes)?)))
         {
-            Some(p) => {
-                let grid = self.profile.grid(p, &mut notes);
-                match BitsGridLookup::read(&self.source, key, p, &grid, context) {
-                    Ok(lookup) => (CorrectionKind::BitsGrid, Some(lookup), Some(grid)),
-                    Err(reason) => {
-                        context.check_cancelled()?;
-                        notes.push(format!(
-                            "correction: the identity conversion (the grid cannot be used: {})",
-                            unusable_words(&reason)
-                        ));
-                        (CorrectionKind::Identity, None, None)
-                    }
+            Some((p, grid)) => match BitsGridLookup::read(&self.source, key, p, &grid, context) {
+                Ok(lookup) => (CorrectionKind::BitsGrid, Some(lookup), Some(grid)),
+                Err(reason) => {
+                    context.check_cancelled()?;
+                    notes.push(format!(
+                        "correction: the identity conversion (the grid cannot be used: {})",
+                        unusable_words(&reason)
+                    ));
+                    (CorrectionKind::Identity, None, None)
                 }
-            }
+            },
             None => {
-                notes.push(
-                    "correction: the identity conversion (the laser has no inverse grid)"
-                        .to_string(),
-                );
+                if !notes.iter().any(|n| n.starts_with("correction:")) {
+                    notes.push(
+                        "correction: the identity conversion (the laser has no inverse grid)"
+                            .to_string(),
+                    );
+                }
                 (CorrectionKind::Identity, None, None)
             }
         };

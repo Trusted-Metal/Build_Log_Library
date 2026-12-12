@@ -385,6 +385,7 @@ fn laser_info(laser: &build_log_model::LaserSpec) -> Result<(LaserInfo, Vec<Stri
                 .unwrap_or_default(),
             inverse,
             inverse_shape,
+            inverse_meaning: c.and_then(|c| c.inverse_meaning),
             power: power.map(power_calibration),
         })
     } else {

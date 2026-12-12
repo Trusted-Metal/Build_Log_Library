@@ -72,7 +72,10 @@ pub use extra::{
     AttrShape, AttrValue, Dims, Extra, ExtraAttribute, NodeKind, StoredAs, StoredClass,
     TextCharset, TextPadding, UnknownNode, MAX_ATTRIBUTE_BYTES, MAX_DIMS,
 };
-pub use grids::{CorrectionGrid, GridData, GridInterpretation, GridRequest, GridRole};
+pub use grids::{
+    CorrectionGrid, GridAxisOrder, GridData, GridDecision, GridInterpretation, GridMeaning,
+    GridNodes, GridRequest, GridRole, GridValues,
+};
 pub use identity::{Availability, ByLayer, ChannelKey, LaserKey, LayerId, Presence};
 pub use image_regions::{ImageData, ImageRegion, ImageRequest};
 pub use meta::{BuildIdentity, BuildMeta, LaserLayerMeta, LaserMeta, LayerMeta};

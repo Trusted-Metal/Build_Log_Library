@@ -535,6 +535,8 @@ fn corrections(number: u32) -> CorrectionSet {
             .map(|i| (i % 257) as f64 * 1e-4)
             .collect(),
         inverse_shape: [257, 257, 2],
+        // a made-up grid: what it means is not recorded (as in a file written before decision Q9)
+        inverse_meaning: None,
         power: Some(PowerCalibration {
             attributes: vec![
                 ("Algorithm_Equation".into(), text("W = a*V + b")),

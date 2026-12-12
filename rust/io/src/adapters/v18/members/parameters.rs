@@ -22,8 +22,8 @@
 
 use build_log_model::{
     AttrValue, Axis, CapturedEncoding, CapturedWidth, CorrectionGrid, Dims, Equation, EquationKind,
-    Error, ErrorKind, ExtraAttribute, GalvoProtocol, GridRole, LaserParameters, NumericType,
-    Origin, ParameterValue, Quantity, StoredAs, TextCharset, BIT_RESOLUTION_GLOBAL,
+    Error, ErrorKind, ExtraAttribute, GalvoProtocol, GridInterpretation, GridRole, LaserParameters,
+    NumericType, Origin, ParameterValue, Quantity, StoredAs, TextCharset, BIT_RESOLUTION_GLOBAL,
     RAYLEIGH_LENGTH_ONE_VALUE,
 };
 
@@ -384,12 +384,17 @@ pub(crate) fn parameters_of(laser: &LaserJson, period: Option<Quantity>) -> Lase
         if let Some(inverse) = &corrections.inverse {
             let extents: Vec<u64> = inverse.shape.iter().map(|n| *n as u64).collect();
             if let Ok(extents) = Dims::new(&extents) {
-                parameters.grids.push(CorrectionGrid::new(
+                let mut grid = CorrectionGrid::new(
                     layout::GRID_INVERSE,
                     Some(GridRole::Inverse),
                     NumericType::F64,
                     extents,
-                ));
+                );
+                // a meaning in words this version does not know is unrecorded, as before decision Q9
+                if let Some(meaning) = inverse.meaning.as_ref().and_then(|m| m.meaning()) {
+                    grid.interpretation = GridInterpretation::Recorded(meaning);
+                }
+                parameters.grids.push(grid);
             }
         }
     }

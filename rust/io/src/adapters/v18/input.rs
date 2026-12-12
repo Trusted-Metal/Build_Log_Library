@@ -31,6 +31,8 @@ pub struct CorrectionSet {
     /// The inverse correction grid: `float64` of `inverse_shape`, row-major.
     pub inverse: Vec<f64>,
     pub inverse_shape: [usize; 3],
+    /// What the inverse grid's nodes and values are (decision Q9), if the writer was told.
+    pub inverse_meaning: Option<build_log_model::GridMeaning>,
     /// How a power in volts becomes watts.
     pub power: Option<PowerCalibration>,
 }

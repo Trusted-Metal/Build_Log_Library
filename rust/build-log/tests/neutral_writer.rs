@@ -134,6 +134,170 @@ fn write(path: &std::path::Path, version: &str, read: &Read) -> build_log::Write
 }
 
 #[test]
+fn a_grid_meaning_decided_from_the_forward_grid_is_recorded_read_back_and_used_by_the_query() {
+    use build_log_processing::{LayerQuery, NormalizedReader, Profile};
+
+    let source_path = miniature_path(miniature::V17_MARCH);
+    let mut before = read(miniature::V17_MARCH, 2);
+    // what a conversion does (decision Q9): Vision's rule on the forward grid, which V18 does not keep, while it is still at hand
+    let opened = open(&source_path).unwrap();
+    let mut decided = Vec::new();
+    for laser in &mut before.spec.lasers {
+        let p = &laser.parameters;
+        let Some(forward) = p
+            .grids
+            .iter()
+            .find(|g| g.role == Some(build_log::GridRole::Forward))
+        else {
+            continue;
+        };
+        let values = opened
+            .source()
+            .read_grid(
+                &build_log::GridRequest::new(laser.key.clone(), forward.name.clone()),
+                &ReadContext::new(),
+            )
+            .unwrap();
+        let field = |q: &Option<build_log::Quantity>| q.as_ref().map_or(400.0, |q| q.value);
+        let bits = p
+            .galvo_x
+            .actual_bit_resolution
+            .and_then(|b| u32::try_from(b).ok())
+            .unwrap_or(20);
+        let meaning = build_log::GridMeaning::guess_like_vision(
+            values.values.as_f64().unwrap(),
+            field(&p.scanner.field_size_x),
+            field(&p.scanner.field_size_y),
+            bits,
+        );
+        laser.corrections.as_mut().unwrap().inverse_meaning = Some(meaning);
+        decided.push((laser.key.clone(), meaning));
+    }
+    assert!(
+        !decided.is_empty(),
+        "the miniature's lasers have forward grids"
+    );
+    // the period as the profile reads V17's (a bare 10 is microseconds), so that only the grid's meaning differs between the two files
+    let first = before.layers[0].0;
+    before.spec.sample_period_s = NormalizedReader::new(opened.source(), Profile::vision())
+        .layer(
+            build_log::LayerId(first),
+            &LayerQuery::new(),
+            &ReadContext::new(),
+        )
+        .unwrap()
+        .lasers[0]
+        .period_s;
+    let dir = TempDir::new("grid-meaning");
+    let path = dir.0.join("converted.lbl");
+    write(&path, "18", &before);
+
+    // the V18 reader gives the meaning back, as it was decided
+    let v18 = open(&path).unwrap();
+    for (key, meaning) in &decided {
+        assert!(
+            matches!(meaning.nodes, build_log::GridNodes::GalvoCodes { .. }),
+            "the miniature is in the bits convention"
+        );
+        let p = v18.source().laser_parameters(key).unwrap().unwrap();
+        let inverse = p
+            .grids
+            .iter()
+            .find(|g| g.role == Some(build_log::GridRole::Inverse))
+            .unwrap();
+        assert_eq!(
+            inverse.interpretation,
+            build_log::GridInterpretation::Recorded(*meaning)
+        );
+    }
+
+    // the query takes the recorded meaning, and the positions are those of the V17 original, which it guessed from the forward grid
+    let context = ReadContext::new();
+    let from_v18 = NormalizedReader::new(v18.source(), Profile::vision());
+    let from_v17 = NormalizedReader::new(opened.source(), Profile::vision());
+    for (layer, _) in &before.layers {
+        let a = from_v18
+            .layer(build_log::LayerId(*layer), &LayerQuery::new(), &context)
+            .unwrap();
+        let b = from_v17
+            .layer(build_log::LayerId(*layer), &LayerQuery::new(), &context)
+            .unwrap();
+        assert_eq!(a.lasers.len(), b.lasers.len());
+        for (x, y) in a.lasers.iter().zip(&b.lasers) {
+            assert!(
+                x.provenance
+                    .notes
+                    .iter()
+                    .any(|n| n.contains("as the file records it")),
+                "{:?}",
+                x.provenance.notes
+            );
+            assert!(!y
+                .provenance
+                .notes
+                .iter()
+                .any(|n| n.contains("as the file records it")));
+            let bits = |xy: &Option<build_log_processing::PlateXy>| {
+                xy.as_ref().map(|xy| {
+                    let b = |v: &build_log::Shared<f32>| {
+                        v.as_slice().iter().map(|f| f.to_bits()).collect::<Vec<_>>()
+                    };
+                    (b(&xy.x_mm), b(&xy.y_mm), xy.shift_s.to_bits())
+                })
+            };
+            assert_eq!(
+                bits(&x.commanded),
+                bits(&y.commanded),
+                "layer {layer} laser {}",
+                x.laser.number
+            );
+            assert_eq!(
+                bits(&x.actual),
+                bits(&y.actual),
+                "layer {layer} laser {}",
+                x.laser.number
+            );
+        }
+    }
+}
+
+#[test]
+fn a_grid_recorded_in_the_millimetre_convention_is_not_served_and_the_query_says_why() {
+    use build_log_processing::{CorrectionKind, LayerQuery, NormalizedReader, Profile};
+
+    let mut before = read(miniature::V17_MARCH, 1);
+    let given = build_log::GridMeaning::new(
+        build_log::GridNodes::FieldMm,
+        build_log::GridValues::DisplacementMm,
+    );
+    for laser in &mut before.spec.lasers {
+        if let Some(c) = laser.corrections.as_mut() {
+            c.inverse_meaning = Some(given);
+        }
+    }
+    let dir = TempDir::new("grid-meaning-mm");
+    let path = dir.0.join("mm.lbl");
+    write(&path, "18", &before);
+    let v18 = open(&path).unwrap();
+    let layer = build_log::LayerId(before.layers[0].0);
+    let artifact = NormalizedReader::new(v18.source(), Profile::vision())
+        .layer(layer, &LayerQuery::new(), &ReadContext::new())
+        .unwrap();
+    assert!(!artifact.lasers.is_empty());
+    for l in &artifact.lasers {
+        assert_eq!(l.provenance.correction, Some(CorrectionKind::Identity));
+        assert!(
+            l.provenance
+                .notes
+                .iter()
+                .any(|n| n.contains("records the grid in the millimetre convention")),
+            "{:?}",
+            l.provenance.notes
+        );
+    }
+}
+
+#[test]
 fn a_v17_build_written_as_v18_reads_back_as_it_was_read() {
     let before = read(miniature::V17_MARCH, 2);
     assert!(before.layers.iter().any(|(_, l)| !l.is_empty()));
