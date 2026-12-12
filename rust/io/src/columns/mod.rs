@@ -60,6 +60,7 @@ use build_log_model::{
 use hdf5::dataset::Dataset;
 
 pub use cache::Cache;
+pub(crate) use cache::{Held, Key};
 pub use engine::can_read;
 pub use frames::read_frame;
 pub use grids::{describe_grid, read_grid};

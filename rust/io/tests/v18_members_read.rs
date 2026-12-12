@@ -517,6 +517,48 @@ fn a_cancelled_read_is_cancelled() {
 }
 
 #[test]
+fn a_column_read_again_within_the_budget_is_served_from_the_cache() {
+    let dir = TempDir::new("cache");
+    let path = dir.path("m.lbl");
+    write_members(&path, small_options());
+    let hits = |s: &dyn BuildSource| s.cache_stats().expect("V18 keeps a cache").hits;
+
+    let kept = open(production(), &path).unwrap();
+    let source = kept.source();
+    let budget = ReadContext::new().with_cache_budget(64 << 20);
+    let first = source.read(&request(1, 1, "Power"), &budget).unwrap();
+    assert_eq!(hits(source), 0);
+    assert_eq!(
+        source.read(&request(1, 1, "Power"), &budget).unwrap(),
+        first
+    );
+    let part = request(1, 1, "Power").with_range(ColumnRange::Indices(1..3));
+    assert_eq!(
+        source.read(&part, &budget).unwrap(),
+        first.slice(1..3).unwrap()
+    );
+    assert_eq!(hits(source), 2);
+    // another column of the same member, and the same column of another laser, are other blocks
+    source.read(&request(1, 1, "State"), &budget).unwrap();
+    source.read(&request(1, 2, "Power"), &budget).unwrap();
+    assert_eq!(hits(source), 2);
+
+    // with no budget (the default) nothing is kept, and every read decodes
+    let unkept = open(production(), &path).unwrap();
+    let none = ReadContext::new();
+    for _ in 0..2 {
+        assert_eq!(
+            unkept
+                .source()
+                .read(&request(1, 1, "Power"), &none)
+                .unwrap(),
+            first
+        );
+    }
+    assert_eq!(hits(unkept.source()), 0);
+}
+
+#[test]
 fn a_recovered_build_reads_as_one_in_progress_with_the_samples_and_records_of_its_kept_layers() {
     let dir = TempDir::new("recovered");
     let (whole, cut) = (dir.path("whole.lbl"), dir.path("cut.lbl"));

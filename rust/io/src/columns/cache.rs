@@ -30,14 +30,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use build_log_model::{CacheStats, ChannelKey, Error, LaserKey, LayerId, ReadContext, Shared};
+use build_log_model::{
+    CacheStats, ChannelKey, ColumnData, Error, LaserKey, LayerId, ReadContext, Shared,
+};
 
 /// How often a reader that waits for another's fill looks at its own token.
 const POLL: Duration = Duration::from_millis(20);
 
 /// A decoded block, of whichever stored type the column has.
 #[derive(Debug, Clone)]
-pub(super) enum Held {
+pub(crate) enum Held {
     I16(Shared<i16>),
     I32(Shared<i32>),
     U64(Shared<u64>),
@@ -57,11 +59,36 @@ impl Held {
             Held::U8(v) => std::mem::size_of_val(v.as_slice()) as u64,
         }
     }
+
+    /// A whole decoded column as a block, sharing its buffer; `None` for a stored type that the cache does not hold.
+    pub(crate) fn of_column(column: &ColumnData) -> Option<Held> {
+        Some(match column {
+            ColumnData::I16(v) => Held::I16(v.clone()),
+            ColumnData::I32(v) => Held::I32(v.clone()),
+            ColumnData::U64(v) => Held::U64(v.clone()),
+            ColumnData::F32(v) => Held::F32(v.clone()),
+            ColumnData::F64(v) => Held::F64(v.clone()),
+            ColumnData::U8(v) => Held::U8(v.clone()),
+            _ => return None,
+        })
+    }
+
+    /// The block as a column, sharing its buffer.
+    pub(crate) fn to_column(&self) -> ColumnData {
+        match self {
+            Held::I16(v) => ColumnData::I16(v.clone()),
+            Held::I32(v) => ColumnData::I32(v.clone()),
+            Held::U64(v) => ColumnData::U64(v.clone()),
+            Held::F32(v) => ColumnData::F32(v.clone()),
+            Held::F64(v) => ColumnData::F64(v.clone()),
+            Held::U8(v) => ColumnData::U8(v.clone()),
+        }
+    }
 }
 
 /// Which block of which column of which generation of a source.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct Key {
+pub(crate) struct Key {
     pub layer: LayerId,
     pub laser: Option<LaserKey>,
     pub channel: ChannelKey,
@@ -234,7 +261,7 @@ impl Cache {
     ///   returns `Cancelled`.
     /// * **Nobody has it and it fits the budget:** this reader registers a fill, **decodes it with `decode` outside the lock**, keeps it and wakes the waiters (a miss).
     /// * **Nobody has it and it does not fit the budget:** `None` (a miss), and the reader decodes what it needs for itself.
-    pub(super) fn block(
+    pub(crate) fn block(
         &self,
         key: &Key,
         context: &ReadContext,

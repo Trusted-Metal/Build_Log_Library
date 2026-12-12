@@ -262,6 +262,7 @@ impl MembersSource {
             bytes,
             state: RwLock::new(state),
             follow: Some(Mutex::new(follow)),
+            cache: crate::columns::Cache::new(),
         };
         source.refresh()?;
         Ok(source)

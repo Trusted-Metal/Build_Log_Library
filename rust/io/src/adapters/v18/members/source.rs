@@ -22,10 +22,10 @@ use arrow_array::{Array, Float32Array, Int32Array, RecordBatch, UInt8Array};
 use build_log_archive::{FileArchive, ReadAt};
 use build_log_model::{
     availability_of, validate_build, AvailabilityReport, BuildMeta, BuildOverview, BuildSource,
-    ColumnData, ColumnRange, ColumnRequest, ColumnSource, Dims, Error, ErrorKind, EventColumns,
-    EventRequest, GridData, GridRequest, ImageData, ImageRequest, LaserKey, LaserParameters,
-    LayerDetail, LayerId, Location, Presence, Quantity, ReadContext, Revision, Shared,
-    ValidationReport,
+    CacheStats, ColumnData, ColumnRange, ColumnRequest, ColumnSource, Dims, Error, ErrorKind,
+    EventColumns, EventRequest, GridData, GridRequest, ImageData, ImageRequest, LaserKey,
+    LaserParameters, LayerDetail, LayerId, Location, Presence, Quantity, ReadContext, Revision,
+    Shared, ValidationReport,
 };
 
 use super::super::layout;
@@ -34,6 +34,7 @@ use super::contents::{Contents, FileBytes, LaserPart};
 use super::live::Follow;
 use super::read::{read_columns, Scan};
 use super::walk::MembersWalk;
+use crate::columns::{Cache, Held, Key};
 use crate::toolkit::meta::Meta;
 
 fn not_present(what: impl Into<String>) -> Error {
@@ -138,6 +139,9 @@ pub struct MembersSource {
     pub(super) state: RwLock<Arc<Snapshot>>,
     /// How a growing file is followed; `None` for a finished one, which does not change.
     pub(super) follow: Option<Mutex<Follow>>,
+    /// The decoded columns it has served, as much as each read's budget allows (decision D06-5: one cache for each open file). A laser's member in a layer is written whole and
+    /// never changes, so a column is one block, and its key's generation is **the member's offset in the file**: a growing file's new members never meet an old block.
+    pub(super) cache: Cache,
 }
 
 impl MembersSource {
@@ -155,12 +159,68 @@ impl MembersSource {
             bytes,
             state: RwLock::new(state),
             follow: None,
+            cache: Cache::new(),
         })
     }
 
     /// The snapshot that queries answer from now.
     pub(super) fn state(&self) -> Arc<Snapshot> {
         Arc::clone(&self.state.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The whole column `name` of the laser's member `part`, as stored: from the cache, or decoded (and kept if the context's budget allows). Readers of the same column at once
+    /// decode it once (the cache's fill). `length` is the rows the layer record gives the member, which the decoded column must have.
+    fn whole_column(
+        &self,
+        request: &ColumnRequest,
+        name: &str,
+        part: &LaserPart,
+        length: usize,
+        context: &ReadContext,
+    ) -> Result<ColumnData, Error> {
+        let decode = || -> Result<ColumnData, Error> {
+            let mut scan = Scan::new();
+            let batches =
+                read_columns(&self.bytes, &part.place, &[name], None, context, &mut scan)?;
+            scan.finish(context);
+            let whole = gather(&batches, name)?.unwrap_or_else(|| empty(name));
+            if whole.len() != length {
+                return Err(Error::new(ErrorKind::Corrupt {
+                    detail: format!(
+                        "`{}` holds {} values of `{name}`, and its layer record says {length}",
+                        part.place.member,
+                        whole.len()
+                    ),
+                }));
+            }
+            Ok(whole)
+        };
+        let key = Key {
+            layer: request.layer,
+            laser: request.laser.clone(),
+            channel: request.channel.clone(),
+            block: 0,
+            generation: part.place.offset,
+        };
+        // a value is at least a byte: a column that cannot fit even so is not registered, and one that turns out larger is decoded and not kept
+        let held =
+            self.cache
+                .block(&key, context, context.cache_budget(), length as u64, || {
+                    let whole = decode()?;
+                    Held::of_column(&whole).ok_or_else(|| {
+                        Error::new(ErrorKind::Corrupt {
+                            detail: format!("the column `{name}` is not stored as it should be"),
+                        })
+                    })
+                })?;
+        match held {
+            Some(held) => {
+                // served from the cache or by another reader's decode: the read is still reported complete, as a read that decodes is
+                context.report(length as u64, length as u64);
+                Ok(held.to_column())
+            }
+            None => decode(),
+        }
     }
 
     /// Checks the members of `layer`, as of the snapshot queries answer from now: each one's bytes against its SHA-256, and each leaf of the content digest recomputed from the
@@ -307,26 +367,7 @@ impl ColumnSource for MembersSource {
             let Some(part) = part else {
                 return empty(&name).with_precision(request.precision);
             };
-            let mut scan = Scan::new();
-            let batches = read_columns(
-                &self.bytes,
-                &part.place,
-                &[name.as_str()],
-                None,
-                context,
-                &mut scan,
-            )?;
-            scan.finish(context);
-            let whole = gather(&batches, &name)?.unwrap_or_else(|| empty(&name));
-            if whole.len() != length {
-                return Err(Error::new(ErrorKind::Corrupt {
-                    detail: format!(
-                        "`{}` holds {} values of `{name}`, and its layer record says {length}",
-                        part.place.member,
-                        whole.len()
-                    ),
-                }));
-            }
+            let whole = self.whole_column(request, &name, part, length, context)?;
             let cut = if range == (0..length) {
                 whole
             } else {
@@ -424,6 +465,10 @@ impl ColumnSource for MembersSource {
             GridData::new(Dims::new(&extents)?, ColumnData::F64(Shared::new(values)))
         })()
         .map_err(|error| error.at(request.location()))
+    }
+
+    fn cache_stats(&self) -> Option<CacheStats> {
+        Some(self.cache.stats())
     }
 }
 
