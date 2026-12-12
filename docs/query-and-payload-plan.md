@@ -28,8 +28,8 @@ A viewer or an analysis tool takes that artifact and renders it or processes it 
 | Q4 | Part segmentation and mesh analysis (Vision's crates today) belong to the library. | Owner, 2026-12-11 (to confirm the crate boundary: section 9, item 3) |
 | Q5 | The caller does not size a thread pool. Parallelism is dynamic (section 7). | Owner, 2026-12-11 |
 | Q6 | Vision's migration to the library is done on a new branch from Vision's `dev`. | Owner, 2026-12-11 |
-| Q7 | **Proposed.** Positions, power and derived values are `f32` in the artifact; time is implied by the sample index. On the wire to a browser, positions can be quantized and delta-encoded (section 6). | Proposed, with the measurements of section 6 |
-| Q8 | **Proposed.** Vision's assumptions (field size 400 mm when absent, the bit-resolution fallback, the period rule, the shift sign by protocol, the power line) become a named, versioned **profile** the query names. Every artifact records which profile it used and every fallback it applied. This amends D27-18 from "every caller supplies every assumption" to "the caller chooses a profile". | Proposed |
+| Q7 | Positions, power and derived values are **`f32`** in the artifact; **time is `f64`** seconds from the layer's start. On the wire to a browser, positions can additionally be quantized and delta-encoded (section 6). | Owner, 2026-12-11 (f32 positions, f64 time) |
+| Q8 | Vision's assumptions (field size 400 mm when absent, the bit-resolution fallback, the period rule, the shift sign by protocol, the power line) become a named, versioned **profile** the query names. Every artifact records which profile it used and every fallback it applied. This amends D27-18 from "every caller supplies every assumption" to "the caller chooses a profile". | Owner, 2026-12-11 |
 
 ## 3. What is true today
 
@@ -103,7 +103,7 @@ What exists already: scope, the column read, `ReadSelection` (stride, state), an
 ## 5. The normalized artifact
 
 - **One shape for every version.** Per layer, per laser, columns of equal length:
-  - `x`, `y` (commanded and actual), `z`, in mm
+  - `x`, `y` (commanded and actual), `z`, in mm (`f32`)
   - `power` in W
   - `state`
   - `speed` in mm/s
@@ -111,7 +111,7 @@ What exists already: scope, the column read, `ReadSelection` (stride, state), an
   - `segment` (kind and run index)
 
   Plus:
-  - the sample period and the layer's start, from which time is implied (section 6)
+  - `time` (`f64` seconds from the layer's start; Q7), with the sample period and the layer's absolute start
   - the native index of each row, when rows were filtered, so a value can always be traced back
   - sensor series on the layer's time axis
   - frames by phase
@@ -149,9 +149,9 @@ Measured with `lbl-read-bench payload` on 100 layers of Story 14.1.1.1 (a median
 - 0.1 µm is about a quarter of one galvo code. The rounding (at most 0.05 µm) is far below what the data resolves.
 - It needs one pass to encode on the server, and one to decode in the browser. Decoding is a running sum, cheaper than parsing.
 
-**Proposal (Q7):**
-- **In memory** (Vision, Morphology's server, the addon): `f32` columns, time implied, `u32` native index when filtered. `f64` stays available on request for analysis that wants it.
-- **On the wire to a browser:** the quantized delta form, compressed with zstd. Chrome and Edge (123+) and Firefox (126+) accept `zstd` as a content encoding; Safari is to be checked, with brotli or gzip on cached payloads as the fallback.
+**Decided (Q7):**
+- **In memory** (Vision, Morphology's server and its add-on): `f32` positions, power and derived values; **`f64` time**, seconds from the layer's start (exact for any layer length; 8 bytes a sample, so 29 bytes a sample for the columns above); a `u32` native index when rows were filtered. `f64` positions stay available on request for analysis that wants them.
+- **On the wire to a browser** (Morphology's M4): the quantized delta form for positions, compressed with zstd. Chrome and Edge (123+) and Firefox (126+) accept `zstd` as a content encoding; Safari is to be checked, with brotli or gzip on cached payloads as the fallback. Time may be sent as the period and start when rows are unfiltered.
 - **Arrow IPC** for other languages: the same columns.
 
 ## 7. Parallelism (measured)
@@ -188,26 +188,24 @@ Measured with `lbl-read-bench scaling`: 100 layers read cold, on a rayon pool of
 
 ## 9. Open items for the owner
 
-1. **Q7, the shape:** `f32` in memory with time implied, and the quantized delta form on the wire?
-2. **Q8, the profile:** a named, versioned Vision profile in the library?
-3. **Q4, the crate boundary:** part segmentation and mesh analysis need a mesh (3MF). Should they be a crate of this workspace (`build-log-analysis`, depending on the reader) rather than the reader itself? That keeps mesh dependencies out of every consumer that only reads.
-4. **Smoothing's reference:** where Vision's `signal_smoothing` and the library's smoothing differ, which one is right?
+1. **Q4, the crate boundary:** part segmentation and mesh analysis need a mesh (3MF). Should they be a crate of this workspace (`build-log-analysis`, depending on the reader) rather than the reader itself? That keeps mesh dependencies out of every consumer that only reads.
+2. **Smoothing's reference:** where Vision's `signal_smoothing` and the library's smoothing differ, which one is right?
 
 ## 10. Phases
 
 | Phase | Work | Exit |
 |---|---|---|
-| 0 | This plan reviewed; Q7 and Q8 decided. | Reviewed plan |
+| 0 | This plan reviewed; Q7 and Q8 decided (done, 2026-12-11). | Reviewed plan |
 | 1 | `fix/v18-json-doubles-exact` and `perf/v18-open-and-cache` merged; rc.16. | Released |
 | 2 | The query (scope, quantities, rows with time windows, stage, profile) and the artifact for positions, power, state and time, built in parallel on rayon; provenance; content key. Parity with Vision's output and with Morphology's (layer 448 already matches). | V18 ≤ 10 ms median; V17 ≤ 35 ms; bit-identical to the stages |
-| 3 | Smoothing, speed, Z and spot size in the query; one smoothing kept (item 4). | Vision's processed, smoothed and spot-size tiers equal through the query |
+| 3 | Smoothing, speed, Z and spot size in the query; one smoothing kept (section 9, item 2). | Vision's processed, smoothed and spot-size tiers equal through the query |
 | 4 | Segments, region, point budget; statistics, percentiles, hatch pitch. | Vision's `analysis` tests pass on the library |
 | 5 | Sensors and OPC UA on the time axis; frames and previews. | Vision's sensor panel reads through it |
 | 6 | The wire shape: the quantized delta form, zstd, Arrow IPC. | A browser decodes a layer; sizes as in section 6 |
 | 7 | Vision: a new branch from `dev`. A library `BuildLoader` returns artifacts; the legacy loader, the copies in section 3b, and the tiers retire. | Vision renders V16, V17, V18 from the library |
-| 8 | Part segmentation and mesh analysis (item 3). | Vision's tests pass on the library's crate |
+| 8 | Part segmentation and mesh analysis (section 9, item 1). | Vision's tests pass on the library's crate |
 
-Morphology's integration runs alongside from phase 2: see `morphology-integration-roadmap` (to be agreed with the owner).
+Morphology's integration runs alongside from phase 2: see Morphology's `docs/build-log-library.md` (the roadmap, M1 to M6).
 
 ## 11. Risks
 
