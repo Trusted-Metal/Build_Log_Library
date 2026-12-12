@@ -30,6 +30,7 @@ A viewer or an analysis tool takes that artifact and renders it or processes it 
 | Q6 | Vision's migration to the library is done on a new branch from Vision's `dev`. | Owner, 2026-12-11 |
 | Q7 | Positions, power and derived values are **`f32`** in the artifact; **time is `f64`** seconds from the layer's start. On the wire to a browser, positions can additionally be quantized and delta-encoded (section 6). | Owner, 2026-12-11 (f32 positions, f64 time) |
 | Q8 | Vision's assumptions (field size 400 mm when absent, the bit-resolution fallback, the period rule, the shift sign by protocol, the power line) become a named, versioned **profile** the query names. Every artifact records which profile it used and every fallback it applied. This amends D27-18 from "every caller supplies every assumption" to "the caller chooses a profile". | Owner, 2026-12-11 |
+| Q9 | **A V18 writer records how its correction grid is to be read** (section 5a). Readers no longer guess, and no longer need the forward grid. | Owner, 2026-12-11 |
 
 ## 3. What is true today
 
@@ -124,6 +125,53 @@ What exists already: scope, the column read, `ReadSelection` (stride, state), an
   - V17 synchronous sensors are per sample. V17 global sensors, V16 custom sensors and V18 OPC UA records are timestamped. All are put on the layer's time axis in seconds, and the rule is stated per series: hold the last value, or interpolate.
   - A series can be asked for as a window with a point budget (min/max per bucket, so a spike is never thinned away).
   - Playback speed comes from the file's period, not a fixed 10 µs.
+
+## 5a. The correction grid's meaning is recorded (Q9)
+
+**Why.** Vision reads a laser's grids in one of two conventions, and no file says which:
+
+| | "Bits" convention | "Millimetre" convention |
+|---|---|---|
+| The forward grid (`Correction_Data`) holds | galvo commands, in codes (±~5×10⁵ at 20 bits) | displacements in mm (well under 1 mm) |
+| The inverse grid's nodes | evenly over the codes, `±(2^n − 1)/2` | over the field, in mm |
+| The inverse grid's values | the beam's absolute position, in mm | a displacement, in mm |
+| What corrects the positions | the inverse grid: code → mm on the plate, bilinear | the forward grid, as a displacement field |
+
+- **Vision's guess.** Vision tells them apart by the **forward** grid's largest finite value. Above 4 × the larger field size, it cannot be millimetres, so the grids are in the bits convention (`build_reader.rs`, `read_correction_data_from_3d_dataset`). The library mirrors this as `GridValueDomain::GuessLikeVision`.
+- **The gap.** V18 stores only the inverse grid, so the guess cannot be made, and the profile assumes the bits convention.
+- **Where the grids come from.** Both grids come from the machine configuration (the MCF's ClearBox extension, `Correction_Data` and `Inverse_Correction_Data` per optical train), which records only their shape and values. A capture seals the MCF into its archive, so the forward grid is there when the capture had an MCF. It is not read by this library, and it is absent from conversions of V17, which never carried an MCF.
+
+**Measured.**
+- Every real V17 file and V17 miniature is in the bits convention:
+  - the forward grid spans ±2.7×10⁵ to ±3.8×10⁵ codes, against a threshold of 2,400
+  - the inverse grid spans −220 to +220 mm
+- The V16 miniature's single grid is all NaN.
+
+**The decision.** The writer applies Vision's rule **once, while it has the forward grid**, and records the answer with the inverse grid:
+- tauri applies it from the MCF it loaded
+- a conversion applies it from the V17 file
+
+What it records (names to be settled in `layouts/v18-members.md`):
+
+| Field | Values | Notes |
+|---|---|---|
+| `nodes` | `galvo_codes` or `plate_mm` | what the grid's axes run over |
+| `bits` | an integer | the code range of the nodes, when they are codes: `±(2^bits − 1)/2` |
+| `values` | `absolute_mm` or `displacement_mm` | |
+| `axes` | `file_axis_0_is_x` | |
+| `decided_by` | `vision_guess` (with the forward grid's largest value and the threshold) or `given` | the provenance |
+
+**Reading.**
+- The model's `GridInterpretation` (today only `Unrecorded`, D24-11) gains a variant that carries this record. The V18 reader fills it.
+- The profile uses it: a recorded bits convention is `GridValueDomain::Bits` with the recorded `bits`; a recorded millimetre convention is served as `NotInBitsDomain`, as today.
+- A file without the record (V18 written before this, the provisional miniature) keeps today's assumption, with its note.
+- V16 and V17 are unchanged: their forward grid is there, and the guess is made.
+
+**Work** (phase 2 of this plan, before V18 is final):
+1. The library: the layout, the model's variant, the neutral writer's input for it, the V18 reader and writer, and the profile.
+2. tauri's sink: apply the rule from the MCF's grids at capture.
+3. The converter: apply it from V17's forward grid.
+4. Regenerate the reference conversion.
 
 ## 6. Shape and payload size (measured)
 
