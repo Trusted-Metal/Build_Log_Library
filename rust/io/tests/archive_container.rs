@@ -605,6 +605,10 @@ impl ColumnSource for Recording {
         self.note("cache_stats");
         None
     }
+    fn reads_in_parallel(&self) -> bool {
+        self.note("reads_in_parallel");
+        false
+    }
 }
 
 impl BuildSource for Recording {
@@ -696,6 +700,9 @@ impl ColumnSource for Shared {
     }
     fn cache_stats(&self) -> Option<CacheStats> {
         self.0.cache_stats()
+    }
+    fn reads_in_parallel(&self) -> bool {
+        self.0.reads_in_parallel()
     }
 }
 
@@ -790,6 +797,8 @@ fn the_guard_delegates_every_method_of_both_traits_to_the_source_it_wraps() {
     );
     let _ = guarded.read_grid(&GridRequest::new(laser.clone(), "grid"), &context);
     let _ = guarded.cache_stats();
+    // a source that answers `false` must still say so through the guard (the default would say `true`)
+    assert!(!guarded.reads_in_parallel());
     let _ = guarded.build();
     let _ = guarded.revision();
     let _ = guarded.layers();
@@ -823,6 +832,7 @@ fn the_guard_delegates_every_method_of_both_traits_to_the_source_it_wraps() {
             "read_image",
             "read_grid",
             "cache_stats",
+            "reads_in_parallel",
             "build",
             "revision",
             "layers",

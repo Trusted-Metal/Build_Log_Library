@@ -102,6 +102,10 @@ impl ColumnSource for GuardedSource {
     fn cache_stats(&self) -> Option<CacheStats> {
         self.inner.cache_stats()
     }
+
+    fn reads_in_parallel(&self) -> bool {
+        self.inner.reads_in_parallel()
+    }
 }
 
 impl BuildSource for GuardedSource {

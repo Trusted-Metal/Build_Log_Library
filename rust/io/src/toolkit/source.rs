@@ -86,6 +86,11 @@ impl<L: Locator> ColumnSource for SampleSource<L> {
     fn cache_stats(&self) -> Option<CacheStats> {
         Some(self.columns.stats())
     }
+
+    /// HDF5 serializes every call in the process behind one lock, so reads of a file of HDF5 do not overlap whoever asks.
+    fn reads_in_parallel(&self) -> bool {
+        false
+    }
 }
 
 impl<L: Locator> BuildSource for SampleSource<L> {

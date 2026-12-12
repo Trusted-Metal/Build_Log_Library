@@ -629,6 +629,13 @@ pub trait ColumnSource: Send + Sync {
     fn cache_stats(&self) -> Option<CacheStats> {
         None
     }
+
+    /// Whether reads from several threads at once overlap. `false` for a source whose reads are serialized underneath (HDF5 holds one lock for the whole process), so a caller that splits its work
+    /// over threads gains nothing by reading from many of them and loses to the lock's hand-offs (measured: a V17 layer took 62 ms on 20 threads and 37 ms on 2). Such a caller reads one at a
+    /// time and keeps the arithmetic parallel. Defaulted to `true`.
+    fn reads_in_parallel(&self) -> bool {
+        true
+    }
 }
 
 /// What a source's cache of decoded columns has done since the source was opened, and what it holds now.
