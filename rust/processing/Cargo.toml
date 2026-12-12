@@ -13,6 +13,8 @@ build-log-model = { workspace = true }
 tmscanfieldcorrector = { path = "../../vendor/tmscanfieldcorrector", default-features = false }
 realfft = "3.5"
 rustfft = "6.4"
+# the tasks of a normalized layer (layer_query): the lasers, and each laser's streams and power, on the caller's pool or the global one
+rayon = "1.10"
 
 [dev-dependencies]
 build-log-testkit = { workspace = true }

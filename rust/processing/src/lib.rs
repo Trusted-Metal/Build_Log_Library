@@ -52,9 +52,12 @@
 //! * [`power_conversion`]: **the conversion of a laser's volts to watts** by a conversion the caller gives, an equation, a line or "unchanged": Vision's evaluation, to the last bit, with no default and no
 //!   machine in the library (IP-30 phase 30C).
 //! * [`smoothing`]: **kernel smoothing and XY velocity** of selected position columns, preserving their native sample indices.
+//! * [`layer_query`]: **a layer as a query asks for it, normalized** (`docs/query-and-payload-plan.md`, phase 2): the stages above composed under a named, versioned [`Profile`], in parallel, into one
+//!   artifact per laser (positions `f32` in mm, power `f32` in W, state, time `f64` in s) that records what was applied.
 //!
 //! **The library reports and the caller decides what a report means** (decision D27-18): an absent value is reported as absent, and Vision supplies its own defaults, applies its own rules and
-//! decides what a refused series means for a laser. The rest of the stages (spot size, decimation and corrections) arrive with their own phases.
+//! decides what a refused series means for a laser. **Amended by Q8 (2026-12-11):** the caller may instead name a profile ([`Profile::vision`]) that answers what the file leaves open; every answer
+//! it gives is recorded in the result. The rest of the stages (spot size, decimation and corrections) arrive with their own phases.
 
 #![forbid(unsafe_code)]
 
@@ -64,6 +67,7 @@ pub mod bits_grid;
 pub mod calibration;
 pub mod correction_inputs;
 mod laser_facts;
+pub mod layer_query;
 pub mod position_access;
 pub mod power_access;
 pub mod power_conversion;
@@ -96,6 +100,10 @@ pub use correction_inputs::{
     CorrectionAssumptions, CorrectionFinding, CorrectionInputs, CorrectionKind, CorrectionRequest,
     CorrectionUnavailable, PositionStream, PositionStreams, SeriesDepth, StoredXyWidths,
     XyCalibration,
+};
+pub use layer_query::{
+    LaserArtifact, LayerArtifact, LayerQuery, NormalizedReader, PlateXy, Profile, Provenance,
+    ARTIFACT_VERSION,
 };
 pub use position_access::{laser_position, LaserPosition, PositionRequest};
 pub use power_access::{convert_power, ConvertedPower, PowerRequest, PowerUnavailable};
