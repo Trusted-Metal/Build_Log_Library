@@ -159,7 +159,7 @@ What it records (names to be settled in `layouts/v18-members.md`):
 | `bits` | an integer | the code range of the nodes, when they are codes: `±(2^bits − 1)/2` |
 | `values` | `absolute_mm` or `displacement_mm` | |
 | `axes` | `file_axis_0_is_x` | |
-| `decided_by` | `vision_guess` (with the forward grid's largest value and the threshold) or `given` | the provenance |
+| `decided_by` | `vision_guess` (with the forward grid's largest value and the threshold) or `supplied` | the provenance |
 
 **Reading.**
 - The model's `GridInterpretation` (today only `Unrecorded`, D24-11) gains a variant that carries this record. The V18 reader fills it.
@@ -167,11 +167,13 @@ What it records (names to be settled in `layouts/v18-members.md`):
 - A file without the record (V18 written before this, the provisional miniature) keeps today's assumption, with its note.
 - V16 and V17 are unchanged: their forward grid is there, and the guess is made.
 
-**Work** (phase 2 of this plan, before V18 is final):
-1. The library: the layout, the model's variant, the neutral writer's input for it, the V18 reader and writer, and the profile.
-2. tauri's sink: apply the rule from the MCF's grids at capture.
-3. The converter: apply it from V17's forward grid.
-4. Regenerate the reference conversion.
+**Work** (phase 2 of this plan, before V18 is final). **Done 2026-12-12:**
+1. **The library** (`feat/grid-interpretation`, `1bae85a`): the layout (`Inverse_Correction_Data/Meaning`, `layouts/v18-members.md` §3.2), `GridInterpretation::Recorded(GridMeaning)`, `GridMeaning::guess_like_vision`, `CorrectionSpec::inverse_meaning`, the V18 reader and writer, and the profile. A V17 miniature converted with its meaning reads back to its V17 positions, bit for bit.
+2. **tauri's sink** (`feat/lbl-grid-meaning`, `d57476f`): it holds the forward grid that `WriteCorrectionData` brings and records the meaning.
+3. **The converter**: it decides from V17's forward grid.
+4. **The reference conversion was regenerated**: `DONE`. Both lasers record galvo codes of 20 bits to absolute mm, decided from forward maxima of 376,323 and 377,411 against 2,400. The query's positions equal the composed stages, bit for bit, on 100 of 100 lasers.
+
+The `Decided_By` word for a meaning that was not guessed is `supplied` (the adapter's guard keeps layout words unique in the adapter, and "given" is common prose there).
 
 ## 6. Shape and payload size (measured)
 
